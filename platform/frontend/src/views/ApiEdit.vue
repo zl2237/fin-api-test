@@ -1128,9 +1128,25 @@ function onKeydown(e: KeyboardEvent) {
 .seg-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  /* 允许换行：半宽块内 label 已占 100px，窄面板时提示文字换到下一行，
+     不再顶出 crypto-block 背景边框（1280/1180 宽度实测曾溢出 36/86px） */
+  flex-wrap: wrap;
+  gap: 4px 10px;
 }
-@media (max-width: 1100px) {
+/* el-input-number 宽 150px 且原生 input 的自动最小宽不可收缩，
+   双保险显式允许收缩并封顶容器宽，避免溢出 crypto-block */
+.seg-row :deep(.el-input-number) {
+  width: 150px;
+  max-width: 100%;
+  min-width: 0;
+}
+.seg-row :deep(.el-input-number .el-input__inner) {
+  min-width: 0;
+}
+/* 双列仅在每块 ≥~350px 时成立；1350 以下（含 125%/150% DPI 缩放的 1920 屏）
+   右栏宽度已不够两块并排，label-width 100px + 分段控件会把内容顶出块外，
+   提前改单列（原 1100 断点实际复现溢出的区间是 1100~1350） */
+@media (max-width: 1350px) {
   .crypto-row {
     grid-template-columns: 1fr;
   }
