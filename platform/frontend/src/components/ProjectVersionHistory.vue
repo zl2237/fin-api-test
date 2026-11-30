@@ -7,8 +7,8 @@
     :close-on-click-modal="false"
     @open="loadVersions"
   >
+    <!-- 快照含全部接口+用例、不含环境；可随时回滚或对比 -->
     <div class="pv-toolbar">
-      <span class="pv-hint">手动保存项目快照（含全部接口+用例，不含环境），可随时回滚或对比。</span>
       <el-button type="primary" @click="onOpenCreate">保存新版本</el-button>
     </div>
 
@@ -406,10 +406,6 @@ function onShowFieldDiff(sectionKey: string, item: { key: string; base: any; tar
   align-items: center;
   justify-content: space-between;
   margin-bottom: 12px;
-}
-.pv-hint {
-  font-size: 13px;
-  color: var(--app-text-muted);
 }
 .pv-ver {
   font-weight: 600;

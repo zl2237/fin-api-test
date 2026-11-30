@@ -51,9 +51,8 @@ function confirm() {
 
 <template>
   <el-dialog v-model="visible" title="批量执行" width="min(560px, 92vw)" align-center :close-on-click-modal="false">
-    <div class="batch-run-tip">
-      为每个用例设置执行次数，并发数 1 = 逐个串行执行（避免并发问题），&gt;1 并行（同环境共享登录）。绑定数据集的用例每轮按数据行展开。
-    </div>
+    <!-- 执行次数按用例设置；并发 1=串行（避免并发问题），>1 并行（同环境共享
+         登录）；绑定数据集的用例每轮按数据行展开 -->
     <div class="batch-run-concurrency">
       <span class="batch-run-count-label">并发数</span>
       <el-input-number v-model="concurrency" :min="1" :max="16" size="small" />
@@ -78,12 +77,6 @@ function confirm() {
 
 <style scoped>
 /* 原 CaseList scoped 样式迁移 */
-.batch-run-tip {
-  font-size: 12px;
-  color: var(--app-text-muted);
-  margin-bottom: 10px;
-  line-height: 1.5;
-}
 .batch-run-concurrency {
   display: flex;
   align-items: center;

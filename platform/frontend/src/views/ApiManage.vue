@@ -377,9 +377,7 @@
                     <el-icon style="margin-right: 4px;"><Upload /></el-icon>
                     选择 HAR 文件
                   </el-button>
-                  <template #tip>
-                    <div class="el-upload__tip">浏览器开发者工具 → Network → 右键 → Save all as HAR，直接上传</div>
-                  </template>
+                  <!-- HAR 获取：浏览器开发者工具 → Network → 右键 → Save all as HAR -->
                 </el-upload>
               </el-form-item>
             </el-form>

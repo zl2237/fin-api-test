@@ -1,9 +1,9 @@
 <template>
   <div class="npt">
     <div class="npt-section">
+      <!-- 未配置字段按类型发空值占位；数组字段支持 list.*.字段 通配取值 -->
       <div class="npt-head">
         <span class="npt-title">请求体参数（body）</span>
-        <span class="npt-sub">未配置字段按类型发空值占位；数组字段支持 <code>list.*.字段</code> 通配取值</span>
         <el-input
           v-model="bodyKeyword"
           size="small"
@@ -77,9 +77,9 @@
     </div>
 
     <div class="npt-section">
+      <!-- 节点参数压过环境公共头与接口模板头（headers 优先级） -->
       <div class="npt-head">
         <span class="npt-title">请求头参数（headers）</span>
-        <span class="npt-sub">节点参数压过环境公共头与接口模板头</span>
         <el-input
           v-model="headerKeyword"
           size="small"
@@ -334,10 +334,6 @@ function removeRow(scope: 'body' | 'headers', idx: number) {
 .npt-title {
   font-weight: 600;
   font-size: 13px;
-}
-.npt-sub {
-  font-size: 12px;
-  color: var(--app-text-muted);
 }
 .npt-add {
   margin-top: 8px;

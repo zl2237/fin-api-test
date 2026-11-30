@@ -504,9 +504,9 @@
       @imported="onImported"
     />
 
-    <!-- 组合弹窗：拖拽调整拼接顺序，复制式生成新用例 -->
+    <!-- 组合弹窗：拖拽调整拼接顺序（自上而下依次执行），复制式生成新用例
+         （不影响原用例）；前段提取的变量后段可直接引用 -->
     <el-dialog v-model="combineVisible" title="组合用例" width="540px" align-center :close-on-click-modal="false">
-      <div class="combine-tip">拖拽调整拼接顺序（自上而下依次执行）；组合将复制生成新用例，不影响原用例。前段提取的变量后段可直接引用。</div>
       <div ref="combineListRef" class="combine-list">
         <div v-for="c in combineItems" :key="c.id" class="combine-item">
           <el-tooltip content="拖拽排序" placement="top" popper-class="app-tip">
@@ -1350,12 +1350,6 @@ function onGlobalKey(e: KeyboardEvent) {
   background: var(--app-active) !important;
 }
 /* ===== 组合弹窗 ===== */
-.combine-tip {
-  font-size: 12px;
-  color: var(--app-text-muted);
-  margin-bottom: 10px;
-  line-height: 1.5;
-}
 .combine-list {
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-sm);

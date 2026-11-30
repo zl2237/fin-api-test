@@ -210,9 +210,9 @@
           </template>
         </div>
 
-        <!-- 通知配置（双渠道：企微机器人 + 邮件；方案执行另有聚合通知） -->
+        <!-- 通知配置（双渠道：企微机器人 + 邮件；用例单条与方案聚合通知共用本配置） -->
         <div class="card-section">
-          <div class="section-head"><span class="title">通知配置</span><span class="sub">用例单条与方案聚合通知共用本配置</span></div>
+          <div class="section-head"><span class="title">通知配置</span></div>
           <div class="form-grid">
             <el-form-item label="企微机器人 Webhook" class="col-2">
               <el-input v-model="formData.notify_config.wecom_webhook" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx" />
@@ -265,11 +265,11 @@
           </div>
         </div>
 
-        <!-- 加密配置（接口级加密传输的密钥库：名称多对，接口加密配置按名称引用） -->
+        <!-- 加密配置（接口级加密传输的密钥库：名称多对，接口加密配置按名称引用；
+             测试/生产密钥分环境录入、禁止共用） -->
         <div class="card-section">
           <div class="section-head">
             <span class="title">加密配置</span>
-            <span class="sub">名称供接口「加密配置」引用；测试/生产密钥分环境录入，禁止共用</span>
             <span class="grow" />
             <el-tooltip v-if="!isEdit" content="保存后可测试加解密" placement="top">
               <el-button size="small" disabled>测试加解密</el-button>
@@ -310,11 +310,10 @@
           <el-button size="small" @click="addKeyPair">+ 添加密钥对</el-button>
         </div>
 
-        <!-- 公共请求头 -->
+        <!-- 公共请求头（所有接口请求自动携带） -->
         <div class="card-section">
           <div class="section-head">
             <span class="title">公共请求头</span>
-            <span class="sub">所有接口请求自动携带</span>
           </div>
           <KeyValueTable
             v-model="formData.common_headers"
@@ -796,10 +795,6 @@ function onKeydown(e: KeyboardEvent) {
   font-size: 14px;
   font-weight: 600;
   color: var(--app-text);
-}
-.section-head .sub {
-  font-size: 12px;
-  color: var(--app-text-muted);
 }
 .section-head .grow {
   flex: 1;

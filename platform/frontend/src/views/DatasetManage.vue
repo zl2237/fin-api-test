@@ -1,11 +1,9 @@
 <template>
   <div class="page">
+    <!-- 数据集 = 一套完整节点入参取值，多数据集即多场景；入参在各节点 tab 内配置 -->
     <div class="page-head">
       <div class="head-left">
         <span class="page-title">数据集</span>
-      </div>
-      <div class="head-right">
-        <span class="head-tip">每个数据集是一套完整的节点入参取值，多数据集即多场景；入参在各节点 tab 内配置</span>
       </div>
     </div>
 
@@ -847,10 +845,6 @@ watch(() => store.currentProjectId, () => {
   flex-direction: column;
   height: 100%;
   background: var(--app-bg);
-}
-.head-tip {
-  font-size: 12px;
-  color: var(--app-text-muted);
 }
 /* 左用例列表 + 右该用例数据集（用例维度 master-detail） */
 .case-icon {

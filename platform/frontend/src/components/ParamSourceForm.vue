@@ -60,7 +60,8 @@
           placeholder='JSON 值，如 [{"user_id":"60"}]'
           @change="commitConstantText"
         />
-        <p class="psf-hint">对象/数组常量：合法 JSON 保存；数组元素可放 <code>{"source":"ref",...}</code> 引用（运行时逐元素求值）</p>
+        <!-- 对象/数组常量按合法 JSON 保存；数组元素可为 {"source":"ref",...}
+             引用（运行时逐元素求值） -->
       </template>
     </template>
 
@@ -138,7 +139,7 @@
           <SqlRefMenu :groups="refGroups" nested @insert="onSqlInsert" />
         </span>
       </div>
-      <p class="psf-hint">SQL 在其余参数解析完成后执行，结果注册为 <code>本节点.参数路径</code> 供下游引用</p>
+      <!-- SQL 在其余参数解析完成后执行，结果注册为 本节点.参数路径 供下游引用 -->
     </template>
   </div>
 </template>

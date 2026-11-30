@@ -112,9 +112,7 @@
                 <el-icon style="margin-right: 4px;"><Upload /></el-icon>
                 选择 HAR 文件
               </el-button>
-              <template #tip>
-                <div class="el-upload__tip">浏览器开发者工具 → Network → 右键 → Save all as HAR，直接上传</div>
-              </template>
+              <!-- HAR 获取：浏览器开发者工具 → Network → 右键 → Save all as HAR -->
             </el-upload>
           </el-tab-pane>
 
@@ -250,23 +248,23 @@
 
       <!-- 右侧：字段级请求模板 -->
       <div class="fields-panel">
+        <!-- 字段 key 支持点号嵌套路径；示例值支持函数调用（timestamp_ms()、
+             now(format=...)），调试发送时自动求值；执行取值以数据集入参为准 -->
         <div class="panel-title">
           请求字段配置
-          <span class="panel-hint">支持点号嵌套路径；示例值支持函数调用（如 timestamp_ms()、now(format=%Y-%m-%d)），调试发送时自动求值；执行取值以数据集入参为准</span>
           <el-button text size="small" class="help-link" @click="store.openCoreCapability('expression')">
             <el-icon><QuestionFilled /></el-icon> 表达式帮助
           </el-button>
         </div>
         <FieldTable v-model="formData.fields" />
 
-        <!-- 契约模板（Q2 2026-11-03）：同接口字段 key 子集，
-             供编排节点/数据集节点绑定各自的契约校验口径（同接口多入参形态） -->
+        <!-- 契约模板（Q2 2026-11-03）：同接口字段 key 子集，供编排节点/数据集节点绑定
+             各自的契约校验口径（同接口多入参形态，如 check/submit 各建模板）。
+             绑定节点按模板口径校验：模板内全 must、模板外参数按契约外判定；
+             未绑定 = 全量字段 -->
         <template v-if="isEdit">
           <el-divider content-position="left">契约模板</el-divider>
           <div class="tpl-bar">
-            <span class="panel-hint">
-              同接口多入参形态（如 check/submit）可各建模板；绑定节点按模板口径校验（模板内全 must、模板外参数算契约外），未绑定=全量字段
-            </span>
             <el-button size="small" type="primary" plain @click="openTplDialog()">新建模板</el-button>
           </div>
           <el-table :data="tplList" size="small" border empty-text="暂无模板；同接口入参形态唯一时无需维护">
@@ -289,21 +287,20 @@
           </el-table>
         </template>
 
-        <!-- 加密配置（接口级开关；密钥材料在环境「加密配置」按名称引用） -->
+        <!-- 加密配置（接口级开关；密钥材料在环境「加密配置」按名称引用）
+             请求 encrypt=加密信封（海关 requestCipher：内层 JSON 整体 RSA 分段
+             加密，单段上限随密钥位数、2048 位=245B，密文拼接后整体一次 Base64）；
+             sign=参数签名（亿海融：data=Base64(JSON) 不加密 + 私钥 RSA-MD5 签名）。
+             仅支持 POST JSON（GET/form/file 不适用）；明文仍落报告，重放按当前
+             配置自动重新加密/签名；请求/响应开关关闭 = 明文直发/明文处理；
+             响应解密仅对端回密文时开（解密结果整体替换响应体，断言直接打业务
+             字段）；响应验签在用例断言中配置 -->
         <el-divider content-position="left">加密配置</el-divider>
-        <div class="crypto-bar">
-          <span class="panel-hint">
-            请求支持两种模式：「加密信封」整体 RSA 分段加密（海关 requestCipher）、「参数签名」data=Base64(JSON) 不加密 + 私钥 RSA-MD5 签名（亿海融）；明文仍落报告，重放自动重新加密/签名；密钥对录入在环境「加密配置」；响应验签在用例断言中添加
-          </span>
-        </div>
         <div class="crypto-row">
           <div class="crypto-block">
             <div class="crypto-title">
               请求加密/签名
               <el-switch v-model="cryptoForm.reqEnabled" size="small" />
-              <el-tooltip content="加密信封：内层 JSON 整体 RSA 分段加密（每段上限随密钥位数，2048 位=245 字节），密文拼接后整体一次 Base64；参数签名：载荷 JSON→Base64 不加密，另加私钥 RSA-MD5 签名字段（签名需要私钥）；仅支持 POST JSON——GET/form/file 不适用" placement="top">
-                <el-icon class="lbl-help"><QuestionFilled /></el-icon>
-              </el-tooltip>
             </div>
             <template v-if="cryptoForm.reqEnabled">
               <el-form label-width="100px" class="crypto-form">
@@ -322,10 +319,10 @@
                   </el-form-item>
                   <el-collapse class="crypto-adv">
                     <el-collapse-item title="高级" name="adv">
+                      <!-- 分段大小默认 244；单段上限随密钥位数（2048 位=245） -->
                       <el-form-item label="分段大小">
                         <div class="seg-row">
                           <el-input-number v-model="cryptoForm.segmentSize" :min="1" :max="245" controls-position="right" />
-                          <span class="panel-hint">默认 244；单段上限随密钥位数（2048 位=245）</span>
                         </div>
                       </el-form-item>
                     </el-collapse-item>
@@ -344,15 +341,11 @@
                 </template>
               </el-form>
             </template>
-            <div v-else class="crypto-off-tip">关闭：按明文 JSON 发送</div>
           </div>
           <div class="crypto-block">
             <div class="crypto-title">
               响应解密
               <el-switch v-model="cryptoForm.respEnabled" size="small" />
-              <el-tooltip content="对方响应为密文时才开启（当前海关接口响应为明文，勿开）；解密结果整体替换响应体，断言直接打业务字段" placement="top">
-                <el-icon class="lbl-help"><QuestionFilled /></el-icon>
-              </el-tooltip>
             </div>
             <template v-if="cryptoForm.respEnabled">
               <el-form label-width="100px" class="crypto-form">
@@ -370,13 +363,14 @@
                 </el-form-item>
               </el-form>
             </template>
-            <div v-else class="crypto-off-tip">关闭：响应按明文处理</div>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- 契约模板新建/编辑：名称 + 从接口字段清单勾选 key（即时持久化，不走表单 dirty 语义） -->
+    <!-- 契约模板新建/编辑：名称 + 从接口字段清单勾选 key（即时持久化，不走表单
+         dirty 语义）。模板字段全为必配，模板外参数按契约外判定；字段清单含
+         未保存改动时，新勾的未保存字段需先保存接口才生效 -->
     <el-dialog
       v-model="tplDlgVisible"
       :title="tplEditing ? '编辑契约模板' : '新建契约模板'"
@@ -394,9 +388,6 @@
               {{ colLabel(f.key) }}
             </el-checkbox>
           </el-checkbox-group>
-          <p class="tpl-keys-tip">
-            按接口字段清单勾选；模板字段全为必配，模板外参数按契约外判定。字段清单含未保存改动时，新勾的未保存字段需先保存接口。
-          </p>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -1051,10 +1042,6 @@ function onKeydown(e: KeyboardEvent) {
   gap: 12px;
   margin-bottom: 10px;
 }
-.tpl-bar .panel-hint {
-  flex: 1;
-  min-width: 0;
-}
 .tpl-key-tag {
   margin: 2px 4px 2px 0;
   font-family: var(--app-font-mono, monospace);
@@ -1064,17 +1051,7 @@ function onKeydown(e: KeyboardEvent) {
   flex-wrap: wrap;
   gap: 4px 16px;
 }
-.tpl-keys-tip {
-  width: 100%;
-  margin: 8px 0 0;
-  font-size: 12px;
-  color: var(--app-text-muted);
-  line-height: 1.6;
-}
 /* ===== 加密配置 ===== */
-.crypto-bar {
-  margin-bottom: 10px;
-}
 .crypto-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1095,11 +1072,6 @@ function onKeydown(e: KeyboardEvent) {
   font-weight: 600;
   color: var(--app-text);
 }
-.crypto-title .lbl-help {
-  font-size: 12px;
-  color: var(--app-text-faint);
-  cursor: help;
-}
 .crypto-form .el-form-item {
   margin-bottom: 10px;
 }
@@ -1107,11 +1079,6 @@ function onKeydown(e: KeyboardEvent) {
    label-width 已提到 100px，此处再兜底禁折行 */
 .crypto-form :deep(.el-form-item__label) {
   white-space: nowrap;
-}
-.crypto-off-tip {
-  font-size: 12px;
-  color: var(--app-text-muted);
-  padding: 2px 0 6px;
 }
 .crypto-adv {
   border: none;
@@ -1163,11 +1130,6 @@ function onKeydown(e: KeyboardEvent) {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.panel-hint {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--app-text-muted);
 }
 .help-link {
   margin-left: auto;

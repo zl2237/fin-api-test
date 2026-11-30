@@ -271,7 +271,8 @@
                 <div class="section-title">
                   传输密文
                   <el-tag size="small" type="info" effect="plain">已加密传输</el-tag>
-                  <span class="cipher-hint">实际发出的密文（正文保持明文；重放按当前加密配置重新加密）</span>
+                  <!-- 正文保持明文；重放按当前加密配置重新加密 -->
+                  <span class="cipher-hint">实际发出的密文</span>
                 </div>
                 <pre class="cipher-pre">{{ truncateCipher(currentStep.cipher_snapshot.request) }}</pre>
               </div>

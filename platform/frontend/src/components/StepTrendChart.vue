@@ -4,7 +4,8 @@
   <el-card shadow="never" :class="['trend-card', { compact }]" @mouseleave="hideTrendTip">
     <div class="trend-head" :class="{ 'is-compact': compact }">
       <span class="trend-title">{{ compact ? '耗时趋势' : '步骤响应耗时趋势' }}</span>
-      <span class="trend-sub">{{ compact ? `最大 ${trendMax} · 平均 ${trendAvg} ms` : `单位 ms，最大 ${trendMax} ms，平均 ${trendAvg} ms；悬浮或点击节点查看步骤` }}</span>
+      <!-- 悬浮或点击节点查看步骤详情 -->
+      <span class="trend-sub">{{ compact ? `最大 ${trendMax} · 平均 ${trendAvg} ms` : `单位 ms，最大 ${trendMax} ms，平均 ${trendAvg} ms` }}</span>
     </div>
     <!-- vector-effect 等比保护：none 拉伸会把数据点拉成椭圆、轴文字变形 -->
     <svg class="trend-svg" :viewBox="`0 0 ${geo.w} ${geo.h}`" preserveAspectRatio="none">

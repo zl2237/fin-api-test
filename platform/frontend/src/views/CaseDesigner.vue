@@ -150,9 +150,8 @@
             </button>
           </el-tooltip>
         </div>
-        <div class="canvas-hint">
-          提示：点击接口添加节点；单击选中、双击或 Enter 打开配置；Delete 删除选中节点；Ctrl+C/V 复制粘贴；Ctrl+S 保存用例；双击连线删除。
-        </div>
+        <!-- 画布操作：点击接口添加节点；单击选中、双击/Enter 打开配置；
+             Delete 删除选中节点；Ctrl+C/V 复制粘贴；Ctrl+S 保存用例；双击连线删除 -->
       </div>
     </div>
 
@@ -1051,17 +1050,6 @@ watch(() => store.currentProjectId, async (pid) => {
 .dirty-tip {
   font-size: 12px;
   color: var(--app-text-muted);
-}
-.canvas-hint {
-  font-size: 12px;
-  color: var(--app-text-muted);
-  padding: 0 4px;
-  /* 快捷键提示降噪折衷：0.85（纯辅助信息，hover 全亮；0.55 版本有效对比过低） */
-  opacity: 0.85;
-  transition: opacity 0.15s ease;
-}
-.canvas-hint:hover {
-  opacity: 1;
 }
 /* 保存按钮未保存标记：呼吸圆点 + 轻微描边强调，保存完成即消失 */
 .dirty-dot {
