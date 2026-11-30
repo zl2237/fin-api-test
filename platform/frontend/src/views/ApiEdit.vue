@@ -1039,6 +1039,10 @@ function onKeydown(e: KeyboardEvent) {
   padding: 20px;
   box-shadow: var(--app-shadow-sm);
   min-width: 0;
+  /* 滚动 flex 容器里子项默认只拉伸到容器【可视】高度：矮视口（浏览器缩放
+     >100%、低分屏）下加密配置区会穿出卡片底边（实测 125% 穿出 196px）。
+     fit-content 让卡片随内容长高；窗口更高时仍按拉伸填满，100% 视觉不变 */
+  min-height: fit-content;
 }
 .tpl-bar {
   display: flex;
