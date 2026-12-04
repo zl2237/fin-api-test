@@ -35,6 +35,7 @@ const routes = [
       { path: 'tools/hash', name: 'HashTool', component: () => import('@/views/tools/HashTool.vue'), meta: { title: '哈希计算' } },
       { path: 'tools/uuid', name: 'UuidTool', component: () => import('@/views/tools/UuidTool.vue'), meta: { title: 'UUID 生成' } },
       { path: 'tools/jwt', name: 'JwtTool', component: () => import('@/views/tools/JwtTool.vue'), meta: { title: 'JWT 解码' } },
+      { path: 'tools/unique-code', name: 'UniqueCodeTool', component: () => import('@/views/tools/UniqueCodeTool.vue'), meta: { title: '不重复码生成' } },
       { path: 'files', name: 'FileCenter', component: () => import('@/views/FileCenter.vue'), meta: { title: '文件中心' } },
       { path: 'api-keys', name: 'ApiKeys', component: () => import('@/views/ApiKeys.vue'), meta: { title: 'API 密钥' } },
       { path: 'users', name: 'UserManage', component: () => import('@/views/UserManage.vue'), meta: { title: '用户管理', requireAdmin: true } },
