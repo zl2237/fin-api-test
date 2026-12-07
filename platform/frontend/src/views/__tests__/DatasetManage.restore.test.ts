@@ -2,6 +2,13 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createApp } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
+// 本文件每个用例都要真实挂载重视图（DatasetManage + Element Plus 全量注册），首个用例还独自承担
+// 冷启动的依赖图转换与导入。默认 5s 超时在满载的 CI 跑步机上一击即穿，把 frontend-lint 标红、
+// 拦住整条部署（2026-12-07 复现：本机 8 个逻辑核压满后，A) 实测 12.8s 超时，3/3 必挂；
+// 空载则稳定通过）。这里断言的是「记忆恢复」语义而非耗时，整文件放宽到 2 分钟——
+// 真卡死仍会在上限处失败，不是掩盖问题。
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 })
+
 /**
  * 复现调查：流水线部署后（用户刷新页面）数据集页「上次访问记忆」失效，
  * 总是回落到列表首个用例（后端 id 倒序 = 最大 ID 用例）。
