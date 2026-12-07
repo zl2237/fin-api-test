@@ -294,6 +294,77 @@ class TestExecuteStartedAt:
         assert record.ended_at >= record.started_at
 
 
+class TestLoginFailureSurfaced:
+    """登录取不到 token 时执行必须当场失败并说明原因（不打桩 login，走真实登录编排）。
+
+    2026-12-04 线上案例：平台自测项目的环境 token_jsonpath 与登录响应结构不匹配，引擎
+    静默放行，占位鉴权头被发给被测系统，报告里只剩目标系统的 401，看不出是登录配置的问题。
+    """
+
+    def _run(self, monkeypatch, token_jsonpath):
+        import app.engine.dag_executor as de
+        from app.models import ExecutionRecord
+        from app.services.token_cache import EnvTokenCache
+
+        class MergeableDb(FakeDb):
+            def merge(self, obj):
+                return obj
+
+            def __contains__(self, obj):
+                return False
+
+        class LoginClient:
+            """HttpClient 替身：登录接口返回顶层 {token, user}（平台自身 /api/auth/login 的形状）"""
+            session = None
+
+            def __init__(self):
+                self.headers = {"Content-Type": "application/json"}
+                self.post_calls = []
+
+            def set_header(self, name, value):
+                self.headers[name] = value
+
+            def set_auth_expire_codes(self, codes):
+                pass
+
+            def post(self, path, json=None):
+                self.post_calls.append(path)
+                return {"token": "T", "user": {"id": 1}}
+
+            def set_token_refresh_callback(self, cb):
+                pass
+
+        EnvTokenCache._tokens.clear()
+        client = LoginClient()
+        monkeypatch.setattr(de, "build_http_client", lambda env: client)
+        monkeypatch.setattr(de, "build_db_client", lambda env: None)
+        monkeypatch.setattr(de, "send_notify", lambda *a, **kw: None)
+        record = ExecutionRecord(case_id=1, env_id=28, status="running")
+        env = SimpleNamespace(id=28, variables={}, timeout=5, login_config={
+            "login_path": "/api/auth/login", "login_body": {"username": "u", "password": "p"},
+            "token_jsonpath": token_jsonpath, "auth_header_value_template": "Bearer ${token}"})
+        case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
+        try:
+            de.DagExecutor(MergeableDb(), case, env, execution_record=record).execute()
+        finally:
+            EnvTokenCache._tokens.clear()
+        return record, client
+
+    def test_token_not_extracted_fails_execution_with_reason(self, monkeypatch):
+        record, client = self._run(monkeypatch, "$.data.token")
+        assert record.status == "failed"
+        err = record.summary["error"]
+        assert err.startswith("登录失败：")
+        assert "未从登录响应提取到 token" in err
+        assert "$.data.token" in err
+        assert client.post_calls == ["/api/auth/login"]  # 止步于登录，业务请求一个没发
+
+    def test_token_extracted_proceeds(self, monkeypatch):
+        record, client = self._run(monkeypatch, "$.token")
+        assert record.status == "success"
+        assert client.headers["Authorization"] == "Bearer T"
+
+
 class TestPlanNotifySuppression:
     """方案成员记录不逐条通知：plan_id 非空 → 跳过单条通知（方案聚合通知接管）。"""
 

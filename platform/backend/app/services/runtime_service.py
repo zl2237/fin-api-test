@@ -89,6 +89,8 @@ def login(client: HttpClient, env) -> None:
 
     - 登录时带占位鉴权头跳过验证码校验，成功后用真实 token 覆盖
     - 首次登录失败抛 RuntimeError（上层统一捕获记为执行失败）
+    - 取不到 token（登录响应结构与 token_jsonpath 不匹配、或 token 为空白）同样按登录失败
+      处理，错误信息点名 token_jsonpath——不再静默放行把占位鉴权头发给被测系统
     - token 共享模式（login_config.token_share_mode，默认 shared）：
       - shared：环境级共享 token（EnvTokenCache）。同环境并行执行复用一次登录，
         401 时条件重登（已被他人刷新则直接复用），消除单会话系统下的乒乓互踢
@@ -271,20 +273,33 @@ def login(client: HttpClient, env) -> None:
         return _extract_by_jsonpath(resp, token_jsonpath)
 
     def _attempt_login_with_token_retry():
-        """token 模式的验证码重试：未取到 token（识别错被服务端拒）也重试。"""
+        """token 模式的登录尝试：取不到 token 一律按登录失败处理，绝不静默放行。
+
+        - 未启用验证码：登录响应里取不到（非空白）token = 登录配置有问题（token_jsonpath
+          与响应结构不匹配），立即抛错。2026-12-04 之前此处静默返回 None：占位鉴权头
+          skip-captcha-placeholder 被原样发给被测系统，现场只看到目标系统的 401，
+          环境页「测试登录」还报成功，排查十分绕（线上案例：平台自测项目）。
+        - 启用验证码：未取到 token 多半是识别错被服务端拒，取新验证码重试；用尽仍无则抛错。
+        """
         last_exc: BaseException | None = None
         for i in range(captcha_attempts if captcha_enabled else 1):
             try:
                 token = _attempt_login()
-                if token is not None or not captcha_enabled:
-                    return token
-                last_exc = RuntimeError(f"未从响应提取到 token（{token_jsonpath}）")
-                print(f"[验证码] 第 {i + 1} 次未取到 token，取新验证码重试")
             except Exception as e:
                 last_exc = e
                 if not captcha_enabled or i == captcha_attempts - 1:
                     raise
                 print(f"[验证码] 第 {i + 1} 次登录异常，取新验证码重试: {e}")
+                continue
+            if token is not None and str(token).strip():
+                return token
+            no_token = RuntimeError(
+                f"未从登录响应提取到 token（token_jsonpath={token_jsonpath}），"
+                f"请核对环境登录配置的「token 提取路径」与登录接口的实际返回结构")
+            if not captcha_enabled:
+                raise no_token
+            last_exc = no_token
+            print(f"[验证码] 第 {i + 1} 次未取到 token，取新验证码重试")
         assert last_exc is not None
         raise last_exc
 

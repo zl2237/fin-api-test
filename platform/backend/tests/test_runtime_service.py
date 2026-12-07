@@ -274,15 +274,40 @@ class TestLogin:
         result = client.refresh_callback()
         assert result is None
 
-    def test_login_token_not_extracted_no_header_overwrite(self):
-        # 响应里没有 token → 不覆盖占位头（保留占位值）
+    def test_login_token_not_extracted_fails_loudly(self):
+        # 登录响应里取不到 token（token_jsonpath 与响应结构不匹配）= 登录配置有问题，必须当场报错。
+        # 此前静默返回 None：占位头 skip-captcha-placeholder 被原样发给被测系统，用户只看到
+        # 目标系统的 401，环境页「测试登录」还报成功（2026-12-04 线上案例：平台自测项目 401）
         env = _env(login_config={"login_body": {"u": 1}, "token_jsonpath": "$.data.token"})
-        client = FakeClient(post_resp={"data": {}})  # 无 token
+        client = FakeClient(post_resp={"token": "T", "user": {}})  # token 在顶层，$.data.token 取不到
+        with pytest.raises(RuntimeError) as ei:
+            login(client, env)
+        msg = str(ei.value)
+        assert msg.startswith("登录失败：")
+        assert "未从登录响应提取到 token" in msg
+        assert "$.data.token" in msg  # 点名出问题的取值路径
+        # 登录失败即中止：不注册刷新回调，占位头不会流向业务请求；None 不入共享缓存
+        assert client.refresh_callback is None
+        assert EnvTokenCache.get(env.id) is None
+
+    def test_login_recovers_after_token_jsonpath_fixed(self):
+        # 登录失败不留残留状态：修正取值路径后重新登录即恢复
+        env = _env(login_config={"login_body": {"u": 1}, "token_jsonpath": "$.data.token"})
+        client = FakeClient(post_resp={"token": "T"})
+        with pytest.raises(RuntimeError, match="未从登录响应提取到 token"):
+            login(client, env)
+        env.login_config["token_jsonpath"] = "$.token"
         login(client, env)
-        # 占位头仍在
-        assert client.headers["Authorization"] == "skip-captcha-placeholder"
-        # 仍注册了刷新回调
+        assert client.headers["Authorization"] == "T"
         assert client.refresh_callback is not None
+
+    @pytest.mark.parametrize("blank", ["", "   "])
+    def test_login_blank_token_fails_loudly(self, blank):
+        # 空白 token 同样视为没取到（此前 _apply_token 跳过赋值，占位头留在请求上）
+        env = _env(login_config={"login_body": {"u": 1}, "token_jsonpath": "$.token"})
+        client = FakeClient(post_resp={"token": blank})
+        with pytest.raises(RuntimeError, match="未从登录响应提取到 token"):
+            login(client, env)
 
 
 class TestTokenShareMode:
