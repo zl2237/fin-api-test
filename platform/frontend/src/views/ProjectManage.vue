@@ -295,7 +295,7 @@ async function onSwitch(row: Project) {
 async function onRemove(row: Project) {
   try {
     await ElMessageBox.confirm(
-      `确认删除项目「${row.name}」？关联的接口/用例/环境将一并删除，此操作不可恢复`,
+      `确认删除项目「${row.name}」？项目下的环境、接口（含契约模板）、用例、数据集、执行记录、执行方案、定时任务、版本快照、文件、字段字典、API 密钥会一并删除，此操作不可恢复`,
       '删除项目',
       { type: 'warning', confirmButtonText: '删除' },
     )
