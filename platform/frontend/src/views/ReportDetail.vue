@@ -109,7 +109,7 @@
     <el-card v-if="failedSteps.length" shadow="never" class="fail-summary">
       <div class="fail-summary-head">
         <el-icon class="fail-icon"><CircleCloseFilled /></el-icon>
-        失败摘要 · {{ failedSteps.length }} 个步骤未通过（点击跳转）
+        失败摘要 · {{ failedCount }} 个步骤失败<template v-if="notRunCount">，{{ notRunCount }} 个被阻断未执行</template>（点击跳转）
       </div>
       <div
         v-for="fs in failedSteps"
@@ -122,7 +122,7 @@
           <span class="fs-name">{{ fs.api_name || fs.node_id || '未命名步骤' }}</span>
         </el-tooltip>
         <span class="fs-why">{{ fs.why }}</span>
-        <span class="fs-count">{{ fs.failCount }} 条断言失败</span>
+        <span v-if="fs.note" class="fs-count">{{ fs.note }}</span>
       </div>
     </el-card>
 
@@ -478,6 +478,7 @@ import BurstFx from '@/components/BurstFx.vue'
 import { execApi, caseApi, type ExecutionRecord, type StepRecord } from '@/api'
 import { CALLBACK_PREFILL_KEY } from '@/constants/tools'
 import { generateReportFilename } from '@/utils/reportFilename'
+import { quickRun, quickRunLocation, quickRunMessage } from '@/utils/runCase'
 import { execStatusType as stepType, execStatusText as statusText } from '@/utils/format'
 import { useExecutionRunner } from '@/composables/useExecutionRunner'
 
@@ -533,9 +534,12 @@ async function onRerun() {
   }
   rerunning.value = true
   try {
-    const rec = await caseApi.execute(record.value.case_id)
-    ElMessage.success('已触发重跑，正在跳转到新报告')
-    router.replace(`/reports/${rec.id}`)
+    // 分流见 utils/runCase：未绑定数据集直达新报告；绑定了数据集则按当前绑定全部各跑一次，
+    // 到执行记录看结果（此前一律单次执行，绑定多套数据集的用例在这里必然报错）
+    const caseId = record.value.case_id
+    const run = await quickRun(caseId)
+    ElMessage.success(quickRunMessage(run))
+    router.replace(quickRunLocation(caseId, run))
   } catch (e: any) {
     ElMessage.error(e.message || '重跑失败')
   } finally {
@@ -592,19 +596,30 @@ const displaySteps = computed(() => {
   return list
 })
 
-// 失败摘要卡数据：失败步骤 + 原始序号 + 首条失败断言原因（与导出报告 fail-card 同构）
+// 失败摘要卡数据：未通过的步骤 + 原始序号 + 首条原因（与导出报告 fail-card 同构）。
+// 「失败」与「未执行（被阻断 / 跳过）」分开数：一条登录失败会让后面所有被阻断的步骤
+// 都进这张卡，合并成「31 个步骤未通过」会让人以为有 31 个问题。
 const failedSteps = computed(() =>
   steps.value
     .map((s, index) => {
       if (s.status === 'success') return null
+      const notRun = s.status === 'skipped' || s.status === 'blocked'
       const failedAsserts = (s.assertions ?? []).filter((a) => !a.result)
-      const why = failedAsserts.length
-        ? (failedAsserts[0].message || failedAsserts[0].rule_type)
-        : (s.status ? statusText(s.status) : '失败')
-      return { ...s, index, why, failCount: failedAsserts.length }
+      // 没有断言记录的失败多半是请求层失败（超时 / 连接 / 业务码 / 鉴权）：原因在响应体的 error 里
+      const requestError = (s.response_body as { error?: unknown } | null)?.error
+      const errorText = typeof requestError === 'string' && requestError ? requestError : ''
+      const why = notRun
+        ? statusText(s.status)
+        : failedAsserts.length
+          ? (failedAsserts[0].message || failedAsserts[0].rule_type)
+          : (errorText || (s.status ? statusText(s.status) : '失败'))
+      const note = notRun ? '未执行' : failedAsserts.length ? `${failedAsserts.length} 条断言失败` : errorText ? '请求失败' : ''
+      return { ...s, index, why, failCount: failedAsserts.length, notRun, note }
     })
     .filter((x): x is NonNullable<typeof x> => x !== null),
 )
+const failedCount = computed(() => failedSteps.value.filter((s) => !s.notRun).length)
+const notRunCount = computed(() => failedSteps.value.filter((s) => s.notRun).length)
 
 /** 失败摘要卡跳转：清筛选保可见 + 选中 + 联动详情 Tab 定位到断言 */
 function jumpToStep(fs: (typeof failedSteps.value)[number]) {

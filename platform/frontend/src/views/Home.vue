@@ -213,9 +213,10 @@ import { useRouter } from 'vue-router'
 import { ArrowRight, Refresh, VideoPlay, Loading, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useAppStore } from '@/stores'
-import { caseApi, homeApi } from '@/api'
+import { homeApi } from '@/api'
 import type { HomeRecentExec } from '@/api'
 import { formatTime, formatRelativeTime, execStatusText as statusText, execStatusType as statusTagType } from '@/utils/format'
+import { quickRun, quickRunLocation, quickRunMessage } from '@/utils/runCase'
 import { useCountUp } from '@/composables/useCountUp'
 import EmptyState from '@/components/EmptyState.vue'
 import HomeGuideDrawer from '@/components/HomeGuideDrawer.vue'
@@ -303,9 +304,11 @@ const runningId = ref<number | null>(null)
 async function runCase(c: { id: number; name: string }) {
   runningId.value = c.id
   try {
-    const rec = await caseApi.execute(c.id)
-    ElMessage.success('已开始执行，正在跳转报告')
-    router.push(`/reports/${rec.id}`)
+    // 分流见 utils/runCase：未绑定数据集直达报告；绑定了数据集则全部绑定集各跑一次，
+    // 到执行记录看结果（此前一律单次执行，绑定多套数据集的用例必然报错）
+    const run = await quickRun(c.id)
+    ElMessage.success(quickRunMessage(run))
+    router.push(quickRunLocation(c.id, run))
   } catch (e: any) {
     ElMessage.error(e?.message || '执行失败')
   } finally {
