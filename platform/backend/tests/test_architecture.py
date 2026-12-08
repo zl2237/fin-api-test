@@ -38,7 +38,7 @@ DELAYED_IMPORT_BASELINE = {
     "app/auth.py": 1,
     "app/crud/executions.py": 1,
     "app/crud/legacy.py": 1,
-    "app/database.py": 6,
+    "app/database.py": 5,
     "app/engine/assertion_engine.py": 1,
     "app/engine/dag_executor.py": 1,
     "app/engine/events.py": 1,

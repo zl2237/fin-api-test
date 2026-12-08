@@ -18,6 +18,8 @@ os.environ.setdefault("DB_PASSWORD", "test")
 # 测试进程不加载开发机上的 .env：core/settings.py 在导入时读它，不关掉的话
 # 本机 .env 里的配置会漏进测试，结果因机器而异
 os.environ.setdefault("PYTHON_DOTENV_DISABLED", "1")
+# 文档入口默认关闭；测试进程显式打开，用来验证「打开时」的真实应用（关闭时另建最小应用验证）
+os.environ.setdefault("DOCS_ENABLED", "true")
 
 # 仓库根加入 sys.path（与 app/path_setup.py 同法）：app.services.notifier 等模块
 # 延迟 import 的 utils.wecom_util 依赖根目录在路径上；不注入的话测试环境下

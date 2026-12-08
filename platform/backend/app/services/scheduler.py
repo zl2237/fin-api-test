@@ -83,6 +83,11 @@ class SchedulerService:
     def available(self) -> bool:
         return APSCHEDULER_AVAILABLE
 
+    @property
+    def running(self) -> bool:
+        """调度器已启动（与 available 区分：装了但没启动 / 已关闭时为 False）"""
+        return self._scheduler is not None
+
     def start(self) -> None:
         """启动调度器并从业务表全量加载启用中的定时任务（应用 startup 时调用）"""
         if not APSCHEDULER_AVAILABLE:

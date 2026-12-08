@@ -26,7 +26,7 @@ class TestDefaults:
         assert (s.jwt_secret_key, s.db_password) == ("", "")
         assert (s.db_host, s.db_port, s.db_user, s.db_name, s.db_ssl) == ("127.0.0.1", 3306, "root", "fin_api_test", False)
         assert s.cors_origins == ("http://localhost:5173",)
-        assert (s.docs_enabled, s.web_concurrency, s.single_worker) == (True, 1, True)
+        assert (s.docs_enabled, s.web_concurrency, s.single_worker) == (False, 1, True)
         assert (s.admin_initial_password, s.register_enabled) == (None, False)
         assert (s.upload_root, s.max_upload_size_mb) == ("uploads", 50)
         assert (s.log_format, s.log_level, s.log_http_traffic) == ("text", "INFO", False)

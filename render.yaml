@@ -8,11 +8,13 @@ services:
     dockerContext: . # 仓库根：镜像内需包含 utils/ 等仓库根模块，且目录层级与仓库一致
     plan: free
     region: singapore # 离中国大陆最近的可用节点
-    healthCheckPath: /docs
-    autoDeploy: true # push 到 main 自动部署
+    healthCheckPath: /api/health # 免登录；数据库不可用时返回 503。原来指向 /docs，而文档入口现在默认关闭
+    autoDeploy: true # push 到 master 自动部署
     envVars:
       - key: JWT_SECRET_KEY
         generateValue: true # Render 自动生成随机密钥
+      - key: DOCS_ENABLED
+        value: "false" # 公开实例不开放 /docs 与 /openapi.json（默认已是关闭，这里写明）
       - key: DB_SSL
         value: "true" # TiDB Serverless 强制 TLS
       - key: DB_HOST # 以下为 TiDB Serverless 连接参数，创建 Blueprint 时填写

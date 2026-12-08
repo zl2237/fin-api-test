@@ -4,7 +4,7 @@ SQLAlchemy 引擎与会话工厂（仅支持 MySQL）。
 连接参数来自 core/settings.py（DB_HOST / DB_PORT / DB_USER / DB_PASSWORD / DB_NAME / DB_SSL），
 本文件不再自己读环境变量。
 """
-from sqlalchemy import URL, create_engine
+from sqlalchemy import URL, create_engine, inspect
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .core.settings import settings
@@ -70,6 +70,11 @@ def get_db():
         db.close()
 
 
+def _register_models() -> None:
+    """把全部 ORM 模型注册到 Base.metadata。models 反向依赖本模块的 Base，只能延迟导入。"""
+    from . import models  # noqa: F401
+
+
 def init_db():
     """数据库初始化：智能 Alembic 迁移。
 
@@ -81,12 +86,10 @@ def init_db():
     from pathlib import Path
 
     from alembic.config import Config
-    from sqlalchemy import inspect
 
     from alembic import command
 
-    from . import models  # noqa: F401  触发模型注册
-
+    _register_models()
     alembic_cfg = Config(str(Path(__file__).parent.parent / "alembic.ini"))
     existing_tables = set(inspect(engine).get_table_names())
 
@@ -101,3 +104,32 @@ def init_db():
     else:
         # 已迁移库：执行增量迁移
         command.upgrade(alembic_cfg, "head")
+
+
+# 最近一次结构对账的结果。启动时算一次（迁移跑完之后），/api/health 读它
+last_schema_check: dict = {"ok": True, "missing_tables": [], "missing_columns": {}}
+
+
+def check_schema() -> dict:
+    """比对模型与库结构，只找「模型里有、库里没有」的表和列；结果写进 last_schema_check 并返回。
+
+    模型改了却没写迁移时，服务照常启动，要到第一个触达新列的接口才 500（审计 REL-16）。
+    启动时对一次账：有出入就记警告日志（带表名、列名）。库里有、模型里没有的表和列
+    不算问题（退役列、遗留表）。"""
+    _register_models()
+    inspector = inspect(engine)
+    existing = set(inspector.get_table_names())
+    missing_tables: list[str] = []
+    missing_columns: dict[str, list[str]] = {}
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing:
+            missing_tables.append(table.name)
+            continue
+        db_columns = {column["name"] for column in inspector.get_columns(table.name)}
+        absent = sorted(column.name for column in table.columns if column.name not in db_columns)
+        if absent:
+            missing_columns[table.name] = absent
+    result = {"ok": not missing_tables and not missing_columns,
+              "missing_tables": missing_tables, "missing_columns": missing_columns}
+    last_schema_check.update(result)
+    return result

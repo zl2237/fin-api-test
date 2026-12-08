@@ -25,10 +25,11 @@ from fastapi.staticfiles import StaticFiles
 
 from . import auth as auth_module
 from . import models
+from .core import APP_VERSION
 from .core.errors import register_error_handlers
 from .core.settings import settings
 from .crud.executions import fail_stale_running_executions
-from .database import SessionLocal, init_db
+from .database import SessionLocal, check_schema, init_db
 from .json_safe import BigintSafeJSONResponse
 from .routers import (
     api_keys,
@@ -39,6 +40,7 @@ from .routers import (
     executions,
     field_dictionaries,
     files,
+    health,
     home,
     operation_logs,
     plans,
@@ -54,10 +56,21 @@ from .services.scheduler import scheduler_service
 
 logger = logging.getLogger(__name__)
 
+
+
+def _docs_urls(docs_enabled: bool) -> dict:
+    """交互式文档与 OpenAPI 的地址。它们免登录可达（安全审计 S15）：公开实例用
+    DOCS_ENABLED=false 整个关掉，内网保留。"""
+    if docs_enabled:
+        return {"docs_url": "/docs", "redoc_url": "/redoc", "openapi_url": "/openapi.json"}
+    return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
+
 app = FastAPI(
     title="fin-api-test 平台",
     description="API 测试平台：DAG 编排 + 可视化断言/提取 + 结构化报告",
-    version="0.1.0",
+    version=APP_VERSION,
+    **_docs_urls(settings.docs_enabled),
     # 自定义响应类：把超出 JS 安全整数范围的大整数（如雪花 ID）序列化为字符串，
     # 避免前端 JSON.parse 精度丢失（343557272766513152 → 343557272766513150）
     default_response_class=BigintSafeJSONResponse,
@@ -116,6 +129,7 @@ def on_startup():
                   log_http_traffic=settings.log_http_traffic)
     _check_config()
     init_db()
+    _check_schema()
     _ensure_default_admin()
     _cleanup_old_executions()
     # 启动对账：单 worker 部署下，库里残留的 running 记录只可能属于上一个进程
@@ -124,6 +138,16 @@ def on_startup():
         _reconcile_running_executions()
     # 定时任务调度器：未安装 APScheduler 时优雅降级（available=False，功能关闭不报错）
     scheduler_service.start()
+
+
+def _check_schema():
+    """迁移跑完之后对一次账：模型里有、库里没有的表和列说明迁移没写到最新。
+    不中断启动（那会让一次发版直接下线），但必须留下带表名列名的警告，/api/health 里也能看出来。"""
+    result = check_schema()
+    if not result["ok"]:
+        logger.warning("[结构对账] 模型与库结构不一致（迁移没写到最新？）。缺表：%s；缺列：%s",
+                       result["missing_tables"], result["missing_columns"])
+    return result
 
 
 def _reconcile_running_executions():
@@ -221,9 +245,11 @@ _HAS_FRONTEND = (_FRONTEND_DIST / "index.html").is_file()
 def root():
     if _HAS_FRONTEND:
         return FileResponse(_FRONTEND_DIST / "index.html")
-    return {"name": "fin-api-test 平台", "docs": "/docs"}
+    return {"name": "fin-api-test 平台", "version": APP_VERSION,
+            "health": "/api/health", "docs": "/docs" if settings.docs_enabled else None}
 
 
+app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(api_keys.router)
 app.include_router(users.router)
