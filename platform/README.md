@@ -35,7 +35,7 @@ mysql -u root -p -e "CREATE DATABASE fin_api_test DEFAULT CHARSET utf8mb4"
 # 2. 配置后端
 cd platform/backend
 cp .env.example .env   # 填写 DB_PASSWORD 与 JWT_SECRET_KEY
-pip install -r requirements.txt
+pip install --require-hashes -r requirements.lock   # 与部署、CI 装的是同一份依赖（带哈希校验）
 python -m uvicorn app.main:app --port 8000   # 自动迁移建表 + 创建 admin 账号
 
 # 3. 启动前端
@@ -43,7 +43,8 @@ cd platform/frontend
 npm install && npm run dev
 ```
 
-访问 http://localhost:5173 · 初始管理员 `admin` 的口令在首次启动时随机生成（见后端启动日志，只显示一次；可用环境变量 `ADMIN_INITIAL_PASSWORD` 预先指定），首次登录强制改密 · Swagger http://127.0.0.1:8000/docs
+访问 http://localhost:5173 · 初始管理员 `admin` 的口令在首次启动时随机生成（见后端启动日志，只显示一次；可用环境变量 `ADMIN_INITIAL_PASSWORD` 预先指定），首次登录强制改密 · 交互式文档默认关闭，本地开发在 `.env` 里设 `DOCS_ENABLED=true` 后访问 http://127.0.0.1:8000/docs · 健康检查 `GET /api/health`（免登录）
+全部环境变量只有一个出处：[`app/core/settings.py`](backend/app/core/settings.py)，清单与说明见 [`.env.example`](backend/.env.example)。
 
 ## Architecture
 
@@ -109,12 +110,21 @@ npm install && npm run dev
 ## Testing
 
 ```bash
+# 依赖：生产依赖按锁文件安装，开发 / 测试工具另有一份清单
+pip install --require-hashes -r platform/backend/requirements.lock
+pip install -r platform/backend/requirements-dev.txt
+
 cd platform/backend
-python -m pytest tests/ -q          # 842 passed
+python -m pytest tests/ -q          # 1365 passed
 python -m ruff check --select F .   # 与 CI backend-lint 同口径
+python -m mypy app                  # 与 CI backend-check 同口径（0 错误基线）
+python ../../scripts/export_openapi.py --check   # 接口变了要重新导出 openapi.json
 cd ../frontend && npx vue-tsc --noEmit   # 与 CI frontend-lint 同口径
-cd ../frontend && npm run test            # vitest 188 passed
+cd ../frontend && npm run test            # vitest 361 passed
 ```
+
+提交时本地钩子会自动跑类型检查、ruff 与前端单测（`.pre-commit-config.yaml`）。
+改了 `requirements.txt` 之后要重新生成锁文件，方法见 [`scripts/check_lock.py`](../scripts/check_lock.py) 的文件头。
 
 测试布局（fake-db 单测，不依赖真实 MySQL）：
 

@@ -10,9 +10,12 @@ cd fin-api-test
 
 # 后端（Python 3.12+）
 python -m venv .venv && .venv\Scripts\activate      # Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt -r platform/backend/requirements.txt pytest ruff
+pip install -r requirements.txt                                    # 仓库根的遗留 pytest 框架
+pip install --require-hashes -r platform/backend/requirements.lock  # 平台生产依赖：与部署装的是同一份
+pip install -r platform/backend/requirements-dev.txt               # 测试与类型检查工具
+pre-commit install                                                 # 本地提交前检查（可选）
 cd platform/backend
-cp .env.example .env        # 填写本机 MySQL 与 JWT_SECRET_KEY
+cp .env.example .env        # 填写本机 MySQL 与 JWT_SECRET_KEY；本地要看 /docs 需 DOCS_ENABLED=true
 python -m uvicorn app.main:app --port 8000
 
 # 前端（Node 20+）
@@ -23,13 +26,27 @@ npm install && npm run dev   # http://localhost:5173
 ## 提交前自查（与 CI 同口径）
 
 ```bash
+# 仓库根
+python scripts/check_lock.py                    # 改过依赖？锁文件要覆盖 requirements.txt 且带哈希
+
 # platform/backend 下
-python -m pytest tests -q                 # 全量 fake-db 单测
-python -m ruff check --select F platform/backend
+python -m pytest tests -q                 # 全量 fake-db 单测（内存 SQLite，开外键约束）
+python -m ruff check --select F .
+python -m mypy app
+python ../../scripts/export_openapi.py --check   # 接口有变动：去掉 --check 重新导出并提交 openapi.json
 
 # platform/frontend 下
 npx vue-tsc --noEmit
+npm run test
 ```
+
+装了 pre-commit 的话，提交时会自动跑其中的类型检查、ruff、前端单测和密钥指纹扫描。
+
+## 排障入口
+
+- 健康检查：`GET /api/health`（免登录）——数据库不可用返回 503；模型与库结构有出入时状态为 `degraded`
+- 日志：统一进标准输出；每个请求带 `X-Request-ID`（响应头里能拿到），报错时提供给管理员即可在日志里对上
+- 配置：全部环境变量只在 `platform/backend/app/core/settings.py` 里读取与校验，清单见 `.env.example`
 
 ## 架构约定（由测试守卫，提交前请确认未破坏）
 
