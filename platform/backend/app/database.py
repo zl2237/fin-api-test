@@ -1,17 +1,13 @@
 """
 SQLAlchemy 引擎与会话工厂（仅支持 MySQL）。
 
-环境变量：
-    DB_HOST（默认 127.0.0.1）
-    DB_PORT（默认 3306）
-    DB_USER（默认 root）
-    DB_PASSWORD（必填）
-    DB_NAME（默认 fin_api_test）
+连接参数来自 core/settings.py（DB_HOST / DB_PORT / DB_USER / DB_PASSWORD / DB_NAME / DB_SSL），
+本文件不再自己读环境变量。
 """
-import os
-
 from sqlalchemy import URL, create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+from .core.settings import settings
 
 
 def _build_mysql_url() -> URL:
@@ -20,18 +16,17 @@ def _build_mysql_url() -> URL:
     URL.create 以结构化字段传参，无需手动 URL 编码——用户名/密码中的
     特殊字符（空格、@、:、%、/ 等）由 SQLAlchemy 正确处理。
     """
-    password = os.getenv("DB_PASSWORD", "")
-    if not password:
+    if not settings.db_password:
         raise RuntimeError(
             "[database] 未设置 DB_PASSWORD 环境变量，请配置后重启"
         )
     return URL.create(
         "mysql+pymysql",
-        username=os.getenv("DB_USER", "root"),
-        password=password,  # 原始字符串直接传入，无需转义
-        host=os.getenv("DB_HOST", "127.0.0.1"),
-        port=int(os.getenv("DB_PORT", "3306")),
-        database=os.getenv("DB_NAME", "fin_api_test"),
+        username=settings.db_user,
+        password=settings.db_password,  # 原始字符串直接传入，无需转义
+        host=settings.db_host,
+        port=settings.db_port,
+        database=settings.db_name,
         query={"charset": "utf8mb4"},
     )
 
@@ -41,7 +36,7 @@ DATABASE_URL = _build_mysql_url()
 
 def _connect_args() -> dict:
     """TiDB Cloud 等 TLS-only 云数据库：DB_SSL=true 时启用系统 CA 校验的 TLS 连接"""
-    if os.getenv("DB_SSL", "").strip().lower() in {"1", "true", "yes"}:
+    if settings.db_ssl:
         import ssl
 
         return {"ssl": ssl.create_default_context()}

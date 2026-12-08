@@ -4,14 +4,14 @@
 
 硬规则（没有基线，违反即失败）
 - `app/core/` 不得依赖任何业务模块：它是基础设施包，被所有人依赖，一旦反向依赖就成环
+- 环境变量只许 `app/core/settings.py` 读：散在各处读的话，配置项没有清单、改一个要在
+  全仓库找，也测不了
 - 只许 `app/path_setup.py` 改 `sys.path`
 - 测试不得自己建 SQLite 引擎：一律走 conftest 的 `make_sqlite_engine`（外键约束默认打开）
 
 棘轮规则（带基线）
 - `print` 调用、函数内延迟 import：每个文件的数量必须与基线完全相等。变少时测试会失败
   并提示把基线调低——基线不跟着降，下次回涨就发现不了；变多直接失败
-- 自己读环境变量的文件：只能变少，清零之后这条规则变成硬规则。环境变量散在各处读的话，
-  配置项没有清单、改一个要在全仓库找，也测不了——统一收进 `app/core/settings.py`
 """
 import ast
 from pathlib import Path
@@ -66,18 +66,6 @@ DELAYED_IMPORT_BASELINE = {
     "app/services/plan_executor.py": 4,
     "app/services/replay_service.py": 1,
     "app/services/runtime_service.py": 4,
-}
-
-# 还在自己读环境变量的文件（位置：行号）。只能变少；清零后把这条规则改成硬规则。
-# 散在各处读的话，配置项没有清单、改一个要在全仓库找，也测不了——统一收进 core/settings.py。
-ENV_READ_BASELINE = {
-    "app/auth.py": [24],
-    "app/database.py": [23, 30, 32, 33, 34, 44],
-    "app/main.py": [16, 67, 110, 131, 184],
-    "app/routers/auth.py": [19],
-    "app/routers/files.py": [31],
-    "app/services/file_helpers.py": [9],
-    "app/services/scheduler.py": [88],
 }
 
 
@@ -182,6 +170,15 @@ class TestHardRules:
                 offenders[rel] = hits
         assert offenders == {}, f"app/core 是基础设施包，不得反向依赖业务模块: {offenders}"
 
+    def test_only_settings_reads_environment_variables(self):
+        offenders = {}
+        for path in _py_files(APP):
+            rel = path.relative_to(BACKEND).as_posix()
+            lines = env_reads(path.read_text(encoding="utf-8"))
+            if lines and rel != SETTINGS:
+                offenders[rel] = lines
+        assert offenders == {}, f"环境变量只能在 {SETTINGS} 里读: {offenders}"
+
     def test_only_path_setup_touches_sys_path(self):
         offenders = {}
         for path in _py_files(APP):
@@ -212,21 +209,9 @@ class TestRatchets:
         )
 
     def test_baseline_lists_real_files(self):
-        known = set(PRINT_BASELINE) | set(DELAYED_IMPORT_BASELINE) | set(ENV_READ_BASELINE)
+        known = set(PRINT_BASELINE) | set(DELAYED_IMPORT_BASELINE)
         missing = sorted(f for f in known if not (BACKEND / f).is_file())
         assert missing == [], "基线里有已经不存在的文件，删掉它们"
-
-    def test_environment_reads_shrink_with_the_baseline(self):
-        offenders = {}
-        for path in _py_files(APP):
-            rel = path.relative_to(BACKEND).as_posix()
-            lines = env_reads(path.read_text(encoding="utf-8"))
-            if lines and rel != SETTINGS:
-                offenders[rel] = lines
-        assert offenders == ENV_READ_BASELINE, (
-            f"环境变量只应在 {SETTINGS} 里读。有新增：删掉它。只是变少：把基线更新为\n{offenders!r}"
-            + ("\n（基线已清零：把这条规则并进上面的硬规则）" if not offenders else "")
-        )
 
 
 class TestTheGuardItselfCanFail:

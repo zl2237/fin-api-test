@@ -21,7 +21,6 @@
 job id 规范：schedule-{schedule_id}（单用例定时）/ plan-{plan_id}（方案内嵌定时），
 与业务表主键一一对应；reload 双源扫描两张业务表全量重建。
 """
-import os
 import threading
 from datetime import datetime, timedelta
 
@@ -40,6 +39,7 @@ TZ = "Asia/Shanghai"
 MISFIRE_GRACE = 60  # 秒：错过超过 60s 的触发直接丢弃，不补跑
 
 from .. import models
+from ..core.settings import settings
 from ..crud.executions import _RUNNING_ZOMBIE_HOURS
 from ..database import SessionLocal
 from .execution_launcher import build_launch_plan, commit_launch
@@ -85,7 +85,7 @@ class SchedulerService:
         if not APSCHEDULER_AVAILABLE:
             print("[定时任务] 未安装 APScheduler，定时执行功能已关闭（pip install APScheduler 后重启启用）")
             return
-        if os.getenv("WEB_CONCURRENCY", "1") not in ("1", ""):
+        if not settings.single_worker:
             print("[定时任务][警告] 检测到多 worker 部署，定时任务会重复触发！请保持单 worker 或将调度独立部署")
         with self._lock:
             if self._scheduler is not None:

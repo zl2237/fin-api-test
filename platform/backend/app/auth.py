@@ -8,7 +8,6 @@ import base64
 import hashlib
 import hmac
 import json
-import os
 import secrets
 import time
 from datetime import datetime
@@ -18,10 +17,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from . import models
+from .core.settings import settings
 from .database import get_db
 
-# Token 签名密钥：必须从环境变量 JWT_SECRET_KEY 读取，启动时由 main.py 校验
-_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "")
+# Token 签名密钥（JWT_SECRET_KEY）：启动时由 core/settings.py 的 problems() 校验非空
+_SECRET_KEY = settings.jwt_secret_key
 
 # Token 有效期：7 天
 _TOKEN_EXPIRE_SECONDS = 7 * 24 * 3600

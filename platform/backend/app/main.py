@@ -9,13 +9,9 @@ fin-api-test 平台后端入口。
     # 方式二：通过系统环境变量
     set JWT_SECRET_KEY=你的随机密钥
     python -m uvicorn app.main:app --reload --port 8000
+
+环境变量全部在 core/settings.py 里读取和校验（.env 也在那里加载）。
 """
-# 必须在导入 database/auth 之前加载 .env，否则环境变量读不到
-from dotenv import load_dotenv
-
-load_dotenv()
-
-import os
 import re
 import secrets
 import sys
@@ -29,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import auth as auth_module
 from . import models
+from .core.settings import settings
 from .crud.executions import fail_stale_running_executions
 from .database import SessionLocal, init_db
 from .json_safe import BigintSafeJSONResponse
@@ -62,12 +59,11 @@ app = FastAPI(
     default_response_class=BigintSafeJSONResponse,
 )
 
-# CORS 白名单：从环境变量读取，逗号分隔；未配置时默认仅允许本地前端开发
+# CORS 白名单（CORS_ORIGINS，逗号分隔）：未配置时默认仅允许本地前端开发
 # 注意：allow_origins 不能用 "*" 与 allow_credentials=True 同时使用，浏览器会拒绝
-_cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_cors_origins,
+    allow_origins=list(settings.cors_origins),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -105,30 +101,25 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     return JSONResponse(status_code=422, content={"detail": "；".join(parts) or "请求参数校验失败"})
 
 
-def _check_secret_key():
-    """启动前校验 JWT 密钥：未设置则抛错中断启动，避免用默认空密钥跑起来"""
-    if not os.getenv("JWT_SECRET_KEY"):
-        msg = (
-            "\n[启动失败] 未设置 JWT_SECRET_KEY 环境变量。\n"
-            "请生成一个随机密钥并设置环境变量后重启：\n"
-            "  Windows (PowerShell): $env:JWT_SECRET_KEY='你的随机密钥'\n"
-            "  Windows (CMD):        set JWT_SECRET_KEY=你的随机密钥\n"
-            "  Linux/Mac:            export JWT_SECRET_KEY='你的随机密钥'\n"
-            "可用 Python 生成：python -c \"import secrets; print(secrets.token_hex(32))\"\n"
-        )
+def _check_config():
+    """启动前校验配置：有问题就中断启动（例如没设 JWT 密钥，不能拿空密钥跑起来）。
+    所有问题一次列全——改一个、重启、再报下一个，是最折磨人的失败方式。"""
+    problems = settings.problems()
+    if problems:
+        msg = "\n[启动失败] 配置不正确：\n" + "\n".join(f"  - {p}" for p in problems) + "\n"
         sys.stderr.write(msg)
         raise RuntimeError(msg)
 
 
 @app.on_event("startup")
 def on_startup():
-    _check_secret_key()
+    _check_config()
     init_db()
     _ensure_default_admin()
     _cleanup_old_executions()
     # 启动对账：单 worker 部署下，库里残留的 running 记录只可能属于上一个进程
     # （执行线程已随进程消失）。多 worker 时不做——别的进程可能真有执行在跑
-    if os.getenv("WEB_CONCURRENCY", "1") in ("1", ""):
+    if settings.single_worker:
         _reconcile_running_executions()
     # 定时任务调度器：未安装 APScheduler 时优雅降级（available=False，功能关闭不报错）
     scheduler_service.start()
@@ -181,7 +172,7 @@ def _initial_admin_password() -> tuple[str, bool]:
     返回 (口令, 是否随机生成)。随机口令保证同时含字母与数字（满足强度规则）。
     不再使用固定默认值 admin123——它写在公开仓库里，且强制改密过去只靠前端
     （安全审计 S5）。"""
-    configured = os.getenv("ADMIN_INITIAL_PASSWORD")
+    configured = settings.admin_initial_password
     if configured:
         return configured, False
     for _ in range(64):
