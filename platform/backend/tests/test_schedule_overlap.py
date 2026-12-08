@@ -2,8 +2,10 @@
 
 - 防重叠：APScheduler 的 max_instances=1 只约束触发函数本身（它把执行提交给线程池
   就返回）。此前间隔小于执行时长时，同一个用例被并发叠加执行（写接口重复提交）。
+  单用例定时与方案定时各有一份执行级检查；单用例的「检查 → 建记录」持用例级锁。
 - 启动对账：进程重启会杀掉执行线程，上一次运行遗留的 running 记录永远等不到收尾。
 """
+import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -48,12 +50,26 @@ def case(db):
                                    interval_minutes=5, enabled=True, created_by=1)
     db.add(schedule)
     db.commit()
-    return SimpleNamespace(case_id=case.id, case_name=case.name, schedule_id=schedule.id)
+    return SimpleNamespace(case_id=case.id, case_name=case.name, schedule_id=schedule.id,
+                           project_id=project.id, env_id=env.id)
 
 
-def _record(db, case_id, *, trigger="schedule", status="running", started=None):
+@pytest.fixture()
+def plan(db, case):
+    """配了间隔定时的执行方案，成员是上面那个用例"""
+    row = models.ExecutionPlan(project_id=case.project_id, name="夜间方案", created_by=1,
+                               schedule_type="interval", schedule_interval_minutes=30,
+                               schedule_enabled=True, enabled=True)
+    db.add(row)
+    db.flush()
+    db.add(models.ExecutionPlanItem(plan_id=row.id, case_id=case.case_id, run_count=1))
+    db.commit()
+    return row.id
+
+
+def _record(db, case_id, *, trigger="schedule", status="running", started=None, plan_id=None):
     db.add(models.ExecutionRecord(
-        case_id=case_id, status=status, trigger_type=trigger,
+        case_id=case_id, status=status, trigger_type=trigger, plan_id=plan_id,
         started_at=started or datetime.now(), ended_at=datetime.now() if status != "running" else None,
         summary={"total": 1, "passed": 0, "failed": 1},
     ))
@@ -114,6 +130,110 @@ class TestScheduleOverlap:
         _run(engine, case.schedule_id)
 
         assert len(launcher) == 1
+
+
+class TestConcurrentTriggersOfOneCase:
+    def test_second_trigger_waits_for_the_first_to_commit_then_skips(self, engine, db, case, monkeypatch):
+        """同一个用例的两个定时任务同时触发（或与「立即执行」撞车）：第二个触发必须等第一个
+        建完记录再检查。各查各的话两个都查到「没有在跑」，各自建记录——检查形同虚设。"""
+        env_id = db.query(models.TestSchedule).one().env_id
+        twin = models.TestSchedule(case_id=case.case_id, env_id=env_id, schedule_type="daily",
+                                   daily_time="08:00", enabled=True, created_by=1)
+        db.add(twin)
+        db.commit()
+        first_parked = threading.Event()
+        release_first = threading.Event()
+        launched = []
+
+        def build(db_, case_, user_id, *, trigger_type="manual", **kwargs):
+            if not first_parked.is_set():
+                first_parked.set()
+                assert release_first.wait(5), "第一个触发一直没被放行"
+            _record(db_, case_.id, trigger=trigger_type)  # 真实路径：每条记录一次提交
+            launched.append(threading.current_thread().name)
+            return SimpleNamespace(records=[], specs=[])
+
+        monkeypatch.setattr(sched_mod, "build_launch_plan", build)
+        monkeypatch.setattr(sched_mod, "commit_launch", lambda plans, concurrency=4: None)
+
+        # MySQL / TiDB 的一致性读是快照读：检查之前必须先结束本会话早先的读事务，
+        # 否则看不到等锁期间别的触发提交的记录。这里记下每次检查时本会话是否提交过
+        commits = {}
+        real_factory = sessionmaker(bind=engine)
+        real_check = sched_mod._has_running_schedule_execution
+        checked_after_commit = []
+
+        def session_factory():
+            session = real_factory()
+            real_commit = session.commit
+
+            def counted_commit():
+                name = threading.current_thread().name
+                commits[name] = commits.get(name, 0) + 1
+                real_commit()
+
+            session.commit = counted_commit
+            return session
+
+        def check(db_, case_id):
+            checked_after_commit.append(commits.get(threading.current_thread().name, 0) >= 1)
+            return real_check(db_, case_id)
+
+        monkeypatch.setattr(sched_mod, "SessionLocal", session_factory)
+        monkeypatch.setattr(sched_mod, "_has_running_schedule_execution", check)
+        first = threading.Thread(target=sched_mod._run_schedule_job, args=(case.schedule_id,), name="trigger-1")
+        second = threading.Thread(target=sched_mod._run_schedule_job, args=(twin.id,), name="trigger-2")
+
+        first.start()
+        assert first_parked.wait(5)
+        second.start()
+        second.join(0.5)
+        assert launched == []  # 第一个还停在建记录之前，第二个被挡在检查外
+
+        release_first.set()
+        first.join(5)
+        second.join(5)
+        assert launched == ["trigger-1"]  # 第二个等第一个提交后才检查：查到在跑，跳过
+        assert checked_after_commit == [True, True]
+        assert db.query(models.ExecutionRecord).filter(models.ExecutionRecord.status == "running").count() == 1
+
+
+@pytest.fixture()
+def plan_runner(monkeypatch):
+    """替身：不真正执行方案，只记录是否触发"""
+    calls = []
+    monkeypatch.setattr(sched_mod, "run_plan",
+                        lambda db, plan, user_id, *, trigger_type="plan": calls.append(trigger_type))
+    return calls
+
+
+class TestPlanScheduleOverlap:
+    """方案定时同样防叠加：方案耗时超过间隔时，上一轮还没结束不再起下一轮"""
+
+    def test_skips_round_while_previous_plan_schedule_execution_is_running(self, engine, db, case, plan, plan_runner, monkeypatch):
+        _record(db, case.case_id, trigger="plan_schedule", plan_id=plan, started=datetime.now() - timedelta(minutes=1))
+        monkeypatch.setattr(sched_mod, "SessionLocal", sessionmaker(bind=engine))
+
+        sched_mod._run_plan_job(plan)
+
+        assert plan_runner == []
+
+    def test_launches_when_previous_plan_schedule_execution_has_finished(self, engine, db, case, plan, plan_runner, monkeypatch):
+        _record(db, case.case_id, trigger="plan_schedule", plan_id=plan, status="failed",
+                started=datetime.now() - timedelta(minutes=1))
+        monkeypatch.setattr(sched_mod, "SessionLocal", sessionmaker(bind=engine))
+
+        sched_mod._run_plan_job(plan)
+
+        assert plan_runner == ["plan_schedule"]
+
+    def test_launches_when_only_a_manual_plan_run_is_running(self, engine, db, case, plan, plan_runner, monkeypatch):
+        _record(db, case.case_id, trigger="plan", plan_id=plan)
+        monkeypatch.setattr(sched_mod, "SessionLocal", sessionmaker(bind=engine))
+
+        sched_mod._run_plan_job(plan)
+
+        assert plan_runner == ["plan_schedule"]
 
 
 class TestStartupReconciliation:

@@ -6,8 +6,10 @@
 - 优雅降级：未安装 APScheduler 时调度功能整体关闭（available=False），
   路由层返回明确错误，其余功能不受影响（同 DBClient 降级模式）
 - 重叠保护（两层）：APScheduler 的 max_instances=1 + coalesce=True 只约束触发函数本身
-  （它把执行提交给线程池就返回），真正防叠加的是 _run_schedule_job 里的执行级检查——
-  同一用例上一轮定时执行尚未结束时跳过本轮（2026-12-08 补，此前间隔小于执行时长会并发叠加）
+  （它把执行提交给线程池就返回），真正防叠加的是触发函数里的执行级检查——
+  同一用例 / 同一方案上一轮定时执行尚未结束时跳过本轮（2026-12-08 补，此前间隔小于
+  执行时长会并发叠加）。单用例定时的「检查 → 建记录」持用例级锁：同一个用例可以配多个
+  定时任务，也可能与「立即执行」同时触发
 - 错过不补跑：misfire_grace_time=60s，重启窗口内错过的触发直接丢弃
   （MeterSphere 同款语义）
 - 时区固定 Asia/Shanghai，用户配置按本地时间理解
@@ -50,6 +52,21 @@ def _job_id(schedule_id: int) -> str:
 
 def _plan_job_id(plan_id: int) -> str:
     return f"plan-{plan_id}"
+
+
+# 用例级发射锁（见 _run_schedule_job）：防叠加检查与建记录之间不能被同用例的另一个触发插进来。
+# 单进程部署下进程内锁就够；条目数 = 配过定时任务的用例数，不回收
+_launch_locks_guard = threading.Lock()
+_launch_locks: dict[int, threading.Lock] = {}
+
+
+def _case_launch_lock(case_id: int) -> threading.Lock:
+    with _launch_locks_guard:
+        lock = _launch_locks.get(case_id)
+        if lock is None:
+            lock = threading.Lock()
+            _launch_locks[case_id] = lock
+        return lock
 
 
 class SchedulerService:
@@ -325,53 +342,83 @@ def _has_running_schedule_execution(db: Session, case_id: int) -> bool:
     ).first() is not None
 
 
+def _has_running_plan_execution(db: Session, plan_id: int) -> bool:
+    """该方案是否还有「由方案定时触发、尚未结束」的执行（语义同单用例定时的防重叠）。"""
+    window_start = datetime.now() - timedelta(hours=_RUNNING_ZOMBIE_HOURS)
+    return db.query(models.ExecutionRecord.id).filter(
+        models.ExecutionRecord.plan_id == plan_id,
+        models.ExecutionRecord.trigger_type == "plan_schedule",
+        models.ExecutionRecord.status == "running",
+        models.ExecutionRecord.started_at >= window_start,
+    ).first() is not None
+
+
 def _run_schedule_job(schedule_id: int) -> None:
     """定时触发动作：加载 schedule → 校验用例存在 → 创建执行记录 → 提交线程池。
 
     与手动执行同一条编排路径（execution_launcher），TokenCache 共享登录统一生效。
     环境严格绑定：执行环境取 case.env_id（schedule 上的 env_id 已废止）。
-    用例已被删除时静默禁用该 schedule 并移除 job（自愈，不报错刷屏）。
+    自愈（不报错刷屏）：定时任务行已不存在 → 移除 job；用例已被删除 → 禁用该 schedule 并移除 job。
+
+    「检查 → 建记录」持用例级锁（_launch_scheduled_case）：同一个用例可以配多个定时任务
+    （两个任务的触发时刻对得上时天天同时触发），也可能与「立即执行」撞车。不加锁的话两个
+    触发各自查到「没有在跑」再分别建记录，防重叠检查就形同虚设。
     """
     db = SessionLocal()
     try:
         schedule = db.query(models.TestSchedule).filter(models.TestSchedule.id == schedule_id).first()
         if not schedule:
-            return
-        if not schedule.enabled:
+            # 业务行已删而 job 漏删（删除流程在事务提交后才移除 job，中间进程退出就会留下）
             scheduler_service.remove(schedule_id)
             return
-        case = db.query(models.TestCase).filter(models.TestCase.id == schedule.case_id).first()
-        if not case:
-            # 引用用例已删除：自愈——禁用并移除
-            schedule.enabled = False
-            schedule.next_run_at = None
-            db.commit()
-            scheduler_service.remove(schedule_id)
-            print(f"[定时任务] schedule#{schedule_id} 引用的用例已删除，已自动禁用")
-            return
-        # 防重叠：上一轮由定时触发的执行还没结束就跳过本轮。
-        # APScheduler 的 max_instances=1 管不到这里——本函数把执行提交给线程池就返回了，
-        # 真正耗时的执行在别的线程里，间隔小于执行时长时同一个用例会被并发叠加执行
-        # （写接口重复提交）。
-        if _has_running_schedule_execution(db, case.id):
-            print(f"[定时任务] schedule#{schedule_id} 用例「{case.name}」上一轮定时执行尚未结束，跳过本轮")
-            return
-        # 记录最近触发时间；执行人归属 schedule 创建者（审计可追溯）
-        schedule.last_run_at = datetime.now()
-        db.commit()
-        # 数据驱动（周期8）：绑定数据集的用例按行展开，每行一条 trigger_type=schedule 记录；
-        # 多行批量失败聚合成一条通知（与手动执行同策略，编排统一在 execution_launcher）
-        try:
-            assert schedule.created_by is not None  # 定时任务必由用户创建
-            plan = build_launch_plan(db, case, schedule.created_by,
-                                     trigger_type="schedule")
-            commit_launch([plan])
-        except ValueError as e:
-            print(f"[定时任务] schedule#{schedule_id} 数据集不可执行，跳过本轮: {e}")
+        with _case_launch_lock(schedule.case_id):
+            _launch_scheduled_case(db, schedule_id)
     except Exception as e:
         print(f"[定时任务] schedule#{schedule_id} 触发失败: {e}")
     finally:
         db.close()
+
+
+def _launch_scheduled_case(db: Session, schedule_id: int) -> None:
+    """持用例级锁发射一轮：重新读任务与用例 → 防重叠检查 → 建记录 → 提交线程池。"""
+    # 等锁期间别的触发可能已经提交了执行记录。MySQL / TiDB 的一致性读是快照读：本会话读
+    # 任务行时已经取了快照，沿用它看不到之后提交的记录——先结束读事务，再重新读。
+    db.commit()
+    schedule = db.query(models.TestSchedule).filter(models.TestSchedule.id == schedule_id).first()
+    if not schedule:
+        scheduler_service.remove(schedule_id)
+        return
+    if not schedule.enabled:
+        scheduler_service.remove(schedule_id)
+        return
+    case = db.query(models.TestCase).filter(models.TestCase.id == schedule.case_id).first()
+    if not case:
+        # 引用用例已删除：自愈——禁用并移除
+        schedule.enabled = False
+        schedule.next_run_at = None
+        db.commit()
+        scheduler_service.remove(schedule_id)
+        print(f"[定时任务] schedule#{schedule_id} 引用的用例已删除，已自动禁用")
+        return
+    # 防重叠：上一轮由定时触发的执行还没结束就跳过本轮。
+    # APScheduler 的 max_instances=1 管不到这里——本函数把执行提交给线程池就返回了，
+    # 真正耗时的执行在别的线程里，间隔小于执行时长时同一个用例会被并发叠加执行
+    # （写接口重复提交）。
+    if _has_running_schedule_execution(db, case.id):
+        print(f"[定时任务] schedule#{schedule_id} 用例「{case.name}」上一轮定时执行尚未结束，跳过本轮")
+        return
+    # 记录最近触发时间；执行人归属 schedule 创建者（审计可追溯）
+    schedule.last_run_at = datetime.now()
+    db.commit()
+    # 数据驱动（周期8）：绑定数据集的用例按行展开，每行一条 trigger_type=schedule 记录；
+    # 多行批量失败聚合成一条通知（与手动执行同策略，编排统一在 execution_launcher）
+    try:
+        assert schedule.created_by is not None  # 定时任务必由用户创建
+        plan = build_launch_plan(db, case, schedule.created_by,
+                                 trigger_type="schedule")
+        commit_launch([plan])
+    except ValueError as e:
+        print(f"[定时任务] schedule#{schedule_id} 数据集不可执行，跳过本轮: {e}")
 
 
 def _run_plan_job(plan_id: int) -> None:
@@ -390,6 +437,10 @@ def _run_plan_job(plan_id: int) -> None:
             return
         if not plan.enabled or not plan.schedule_enabled:
             print(f"[方案定时] plan#{plan_id} 方案/定时开关已关，跳过本轮")
+            return
+        # 防重叠（同单用例定时）：上一轮方案定时执行还没结束就跳过本轮
+        if _has_running_plan_execution(db, plan.id):
+            print(f"[方案定时] plan#{plan_id} 上一轮方案定时执行尚未结束，跳过本轮")
             return
         assert plan.created_by is not None  # 方案必由用户创建
         run_plan(db, plan, plan.created_by, trigger_type="plan_schedule")

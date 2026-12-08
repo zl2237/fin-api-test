@@ -210,12 +210,17 @@ class TestRunScheduleJob:
 
         assert patched.committed == []
 
-    def test_schedule_missing_silent(self, patched, monkeypatch):
+    def test_schedule_missing_removes_stale_job(self, patched, monkeypatch):
+        """定时任务行已删而 job 漏删（删除流程在事务提交后才移除 job）：触发时自愈移除。
+        不移除的话它每次触发都空转，直到下次重启整体重载。"""
+        removed = []
+        monkeypatch.setattr(sched_mod.scheduler_service, "remove", removed.append)
         db = self._mk_db(sched_mod, None)
         monkeypatch.setattr(sched_mod, "SessionLocal", lambda: db)
 
         sched_mod._run_schedule_job(404)  # 不应抛错
 
+        assert removed == [404]
         assert patched.built == []
         assert patched.committed == []
 
