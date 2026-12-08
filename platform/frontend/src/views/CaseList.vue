@@ -104,11 +104,18 @@
       </aside>
 
       <div class="group-main">
-        <!-- 页面级加载失败：内联错误块 + 重试（不用 toast 一闪而过） -->
-        <div v-if="loadError" class="app-load-error">
+        <!-- 分组树加载失败：列表照常可用，只在上方提示 + 重试（不能顶掉列表） -->
+        <div v-if="groupsError" class="app-load-error" style="margin-bottom: 12px">
           <el-icon><WarningFilled /></el-icon>
-          <span>{{ loadError }}</span>
-          <el-button size="small" @click="load">重试</el-button>
+          <span>{{ groupsError }}</span>
+          <el-button size="small" @click="reloadAll">重试</el-button>
+        </div>
+
+        <!-- 列表加载失败：整块换成内联错误块 + 重试（不用 toast 一闪而过） -->
+        <div v-if="listError" class="app-load-error">
+          <el-icon><WarningFilled /></el-icon>
+          <span>{{ listError }}</span>
+          <el-button size="small" @click="reloadAll">重试</el-button>
         </div>
 
         <EmptyState v-else-if="!loading && !list.length" description="暂无用例">
@@ -136,8 +143,8 @@
             <el-table-column prop="id" label="ID" width="70" sortable="custom" />
             <el-table-column prop="name" label="用例名称" min-width="180" show-overflow-tooltip sortable="custom">
               <template #default="{ row }">
-                <el-tooltip v-if="hasEnabledSchedule(row.id)" content="已配置定时任务" placement="top">
-                  <el-icon class="schedule-mark"><Timer /></el-icon>
+                <el-tooltip v-if="scheduleMark(row.id)" :content="scheduleMarkText(row.id)" placement="top">
+                  <el-icon class="schedule-mark" :class="{ 'is-disabled': scheduleMark(row.id) === 'disabled' }"><Timer /></el-icon>
                 </el-tooltip>{{ row.name }}
                 <!-- 跨系统用例徽标：节点引用了其它项目接口（派生归属>1），tooltip 列出涉及项目 -->
                 <el-tooltip
@@ -303,8 +310,8 @@
             <el-table-column prop="id" label="ID" width="70" sortable="custom" />
             <el-table-column prop="name" label="用例名称" min-width="180" show-overflow-tooltip sortable="custom">
               <template #default="{ row }">
-                <el-tooltip v-if="hasEnabledSchedule(row.id)" content="已配置定时任务" placement="top">
-                  <el-icon class="schedule-mark"><Timer /></el-icon>
+                <el-tooltip v-if="scheduleMark(row.id)" :content="scheduleMarkText(row.id)" placement="top">
+                  <el-icon class="schedule-mark" :class="{ 'is-disabled': scheduleMark(row.id) === 'disabled' }"><Timer /></el-icon>
                 </el-tooltip>{{ row.name }}
                 <!-- 跨系统用例徽标：节点引用了其它项目接口（派生归属>1），tooltip 列出涉及项目 -->
                 <el-tooltip
@@ -598,6 +605,7 @@ import { useFaviconStatus } from '@/composables/useFaviconStatus'
 import { useExecutionRunner } from '@/composables/useExecutionRunner'
 import { debounce } from '@/utils/ui'
 import { useClientSort } from '@/composables/useClientSort'
+import { useLoadErrors } from '@/composables/useLoadErrors'
 import EmptyState from '@/components/EmptyState.vue'
 
 const favicon = useFaviconStatus()
@@ -608,7 +616,7 @@ const router = useRouter()
 // 执行轮询统一走 useExecutionRunner（定时器注册/卸载清理/超时策略单点管理）
 const runner = useExecutionRunner()
 const list = ref<TestCase[]>([])
-const loadError = ref('')
+const { listError, groupsError, resetList, failList, failGroups, clearGroups } = useLoadErrors()
 const groups = ref<CaseGroup[]>([])
 const users = ref<SimpleUser[]>([])
 const filterCreator = ref<number | null>(null)
@@ -900,12 +908,12 @@ async function onImported() {
 async function load() {
   if (!store.currentProjectId) return
   loading.value = true
-  loadError.value = ''
+  resetList()
   try {
     list.value = await caseApi.list(store.currentProjectId, filterCreator.value ?? undefined, filterUpdater.value ?? undefined)
   } catch (e: any) {
     // 页面级失败：内联错误块 + 重试
-    loadError.value = e?.message || '加载失败'
+    failList(e?.message)
   } finally {
     loading.value = false
   }
@@ -921,11 +929,24 @@ async function loadUsers() {
 
 async function loadGroups() {
   if (!store.currentProjectId) return
-  groups.value = await caseGroupApi.list(store.currentProjectId)
+  try {
+    groups.value = await caseGroupApi.list(store.currentProjectId)
+    clearGroups()
+  } catch (e: any) {
+    // 分组树加载失败不能静默成空白：并入页面级错误块（与用例列表加载失败同一个出口）。
+    // 此前这里没有 try/catch，接口失败时左侧分组树空白、控制台未处理拒绝，页面没有任何提示
+    groups.value = []
+    failGroups(e?.message)
+  }
   // 无记忆时默认全部展开
   applyDefaultExpand()
   // 重置分页
   pageMap.value = {}
+}
+
+/** 错误块的「重试」：列表与分组一起重载（只重载用例的话，分组加载失败时树会继续空着） */
+async function reloadAll() {
+  await Promise.all([load(), loadGroups()])
 }
 
 function openCreate() {
@@ -1093,7 +1114,7 @@ async function onRemove(row: TestCase) {
   // 对齐 ApiManage 的删除交互：取消静默（不产生 unhandled rejection），失败有提示
   try {
     await ElMessageBox.confirm(
-      `确认删除用例「${row.name}」？其编排、绑定的数据集与定时任务将一并删除，此操作不可恢复`,
+      `确认删除用例「${row.name}」？它的编排、数据集、定时任务和执行记录（含报告）会一并删除，此操作不可恢复`,
       '删除用例',
       { type: 'warning', confirmButtonText: '删除' },
     )
@@ -1104,6 +1125,7 @@ async function onRemove(row: TestCase) {
     await caseApi.remove(row.id)
     ElMessage.success('已删除')
     load()
+    loadSchedules()  // 定时任务随用例删除：图标标识同步消失
   } catch (e: any) {
     ElMessage.error(e.message || '删除失败')
   }
@@ -1119,9 +1141,16 @@ const caseSchedules = computed(() =>
   scheduleCase.value ? schedules.value.filter(s => s.case_id === scheduleCase.value!.id) : [],
 )
 
-// 用例名称列的图标标识：存在启用中的定时任务才显示
-function hasEnabledSchedule(caseId: number): boolean {
-  return schedules.value.some(s => s.case_id === caseId && s.enabled)
+/** 用例名称列的定时任务标识：启用中亮色；全部停用时置灰。
+ *  停用的任务此前直接不显示图标，用户以为任务被删了。 */
+function scheduleMark(caseId: number): 'enabled' | 'disabled' | null {
+  const mine = schedules.value.filter(s => s.case_id === caseId)
+  if (!mine.length) return null
+  return mine.some(s => s.enabled) ? 'enabled' : 'disabled'
+}
+
+function scheduleMarkText(caseId: number): string {
+  return scheduleMark(caseId) === 'enabled' ? '已配置定时任务' : '定时任务已停用'
 }
 
 // 跨系统徽标 tooltip：涉及项目名（store.projects 只含可见项目，未知兜底 #id）
@@ -1398,6 +1427,11 @@ function onGlobalKey(e: KeyboardEvent) {
   color: var(--el-color-warning);
   margin-right: 4px;
   vertical-align: -2px;
+}
+/* 定时任务全部停用：图标置灰（任务还在，只是不触发） */
+.schedule-mark.is-disabled {
+  color: var(--el-color-info);
+  opacity: 0.75;
 }
 /* 最近执行列的「从未执行」弱化样式 */
 .last-exec-none {
