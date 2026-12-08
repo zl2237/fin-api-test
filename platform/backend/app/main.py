@@ -16,6 +16,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import os
+import re
+import secrets
 import sys
 from pathlib import Path
 
@@ -69,6 +71,22 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    """基础安全响应头（安全审计 S13）。
+
+    - X-Content-Type-Options: 浏览器不得嗅探类型（下载/预览的文件按声明的类型处理）
+    - X-Frame-Options: 管理界面禁止被嵌进 iframe（防点击劫持）
+    - Referrer-Policy: 同源即可，不向外站泄露完整地址
+    CSP 暂不加：Element Plus 与 Vite 产物大量使用内联样式，需要先梳理再收紧。
+    """
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
 
 
 @app.exception_handler(RequestValidationError)
@@ -138,20 +156,47 @@ def _cleanup_old_executions(days: int = 30):
         db.close()
 
 
+def _initial_admin_password() -> tuple[str, bool]:
+    """初始管理员口令：优先取环境变量 ADMIN_INITIAL_PASSWORD，未配置则随机生成。
+
+    返回 (口令, 是否随机生成)。随机口令保证同时含字母与数字（满足强度规则）。
+    不再使用固定默认值 admin123——它写在公开仓库里，且强制改密过去只靠前端
+    （安全审计 S5）。"""
+    configured = os.getenv("ADMIN_INITIAL_PASSWORD")
+    if configured:
+        return configured, False
+    for _ in range(64):
+        candidate = secrets.token_urlsafe(12)
+        if re.search(r"[A-Za-z]", candidate) and re.search(r"[0-9]", candidate):
+            return candidate, True
+    return "Fin" + secrets.token_hex(6), True  # 理论上走不到的兜底
+
+
 def _ensure_default_admin():
-    """首次启动且无用户时，创建默认 admin 账号（admin / admin123）"""
+    """首次启动且无用户时，创建初始管理员 admin。
+
+    口令见 _initial_admin_password；随机生成的口令只在启动日志里显示这一次。
+    该账号 must_change_password=True，且后端强制改密（auth._require_password_changed）：
+    改密之前，除登录、取当前用户、改密、头像外的接口一律 403。"""
     db = SessionLocal()
     try:
         if db.query(models.User).count() == 0:
+            password, generated = _initial_admin_password()
+            ok, msg = auth_module.validate_password_strength(password)
+            if not ok:
+                raise RuntimeError(f"[启动失败] ADMIN_INITIAL_PASSWORD 不符合口令规则：{msg}")
             admin = models.User(
                 username="admin",
-                password_hash=auth_module.hash_password("admin123"),
+                password_hash=auth_module.hash_password(password),
                 name="管理员",
                 role="admin",
                 must_change_password=True,
             )
             db.add(admin)
             db.commit()
+            if generated:
+                print("[启动] 已创建初始管理员 admin，初始密码（只显示这一次，请登录后立即修改）：")
+                print(f"       {password}")
     finally:
         db.close()
 

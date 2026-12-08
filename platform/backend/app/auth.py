@@ -13,7 +13,7 @@ import secrets
 import time
 from datetime import datetime
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -149,15 +149,43 @@ def resolve_api_key_user(db: Session, raw_key: str) -> tuple[models.User, models
 
 
 # ============ FastAPI 依赖 ============
+# 强制改密期间仍可访问的路径：登录本身、取当前用户、改密、头像。
+# 其余接口一律 403——此前 must_change_password 只靠前端路由守卫，
+# 拿到初始口令的人直接调 API 畅通无阻（安全审计 S5）。
+_PASSWORD_CHANGE_EXEMPT = ("/api/auth/login", "/api/auth/me", "/api/auth/change-password")
+_PASSWORD_CHANGE_EXEMPT_PREFIX = ("/api/auth/avatar",)
+PASSWORD_CHANGE_REQUIRED_REASON = "password_change_required"
+
+
+def _require_password_changed(user: models.User, request: Request | None) -> None:
+    """must_change_password 为真时，除豁免路径外的请求一律拒绝。
+
+    响应头 X-Fin-Auth-Reason 供前端识别后跳改密页。拿不到请求对象（单测直调）
+    时按不豁免处理：宁可多拦，不放过。"""
+    if not getattr(user, "must_change_password", False):
+        return
+    path = request.url.path if request is not None else ""
+    if path in _PASSWORD_CHANGE_EXEMPT or path.startswith(_PASSWORD_CHANGE_EXEMPT_PREFIX):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="请先修改初始密码后再使用",
+        headers={"X-Fin-Auth-Reason": PASSWORD_CHANGE_REQUIRED_REASON},
+    )
+
+
 def get_current_user(
     cred: HTTPAuthorizationCredentials | None = Depends(_bearer),
     x_api_key: str | None = Header(None, alias="X-API-Key"),
     db: Session = Depends(get_db),
+    request: Request = None,  # type: ignore[assignment]
 ) -> models.User:
     """鉴权双通道：API 密钥（Bearer fin_* 或 X-API-Key 头）→ JWT。
 
     密钥认证即创建人身份（member 密钥只有 member 权限）；
-    非密钥凭据走原 JWT 路径，行为不变。
+    非密钥凭据走原 JWT 路径。两条通道都受强制改密约束（见 _require_password_changed）。
+
+    request 由 FastAPI 按类型注解注入；默认值只是让单测可以省略（省略时不豁免任何路径）。
     """
     raw_key: str | None = None
     if x_api_key:
@@ -168,6 +196,7 @@ def get_current_user(
         resolved = resolve_api_key_user(db, raw_key)
         if resolved is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="API 密钥无效或已吊销")
+        _require_password_changed(resolved[0], request)
         return resolved[0]
     if cred is None or not cred.credentials:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="未登录或登录已过期")
@@ -177,6 +206,7 @@ def get_current_user(
     user = db.query(models.User).filter(models.User.id == payload.get("uid")).first()
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户不存在")
+    _require_password_changed(user, request)
     return user
 
 
