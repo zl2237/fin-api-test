@@ -28,14 +28,11 @@ PATH_SETUP = "app/path_setup.py"
 PRINT_BASELINE = {
     "app/crud/executions.py": 1,
     "app/engine/dag_executor.py": 10,
-    "app/main.py": 6,
+    "app/main.py": 2,  # 只剩初始管理员口令那两行：有意直接打印，不进日志
     "app/routers/files.py": 2,
     "app/services/dataset_service.py": 1,
     "app/services/file_helpers.py": 1,
-    "app/services/notifier.py": 12,
     "app/services/request_sender.py": 1,
-    "app/services/runtime_service.py": 13,
-    "app/services/scheduler.py": 13,
 }
 DELAYED_IMPORT_BASELINE = {
     "app/auth.py": 1,

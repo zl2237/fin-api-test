@@ -13,6 +13,7 @@ fin-api-test 平台后端入口。
 环境变量全部在 core/settings.py 里读取和校验（.env 也在那里加载）。
 """
 import re
+import logging
 import secrets
 import sys
 from pathlib import Path
@@ -48,7 +49,10 @@ from .routers import (
     users,
     versions,
 )
+from .core.logging import RequestContextMiddleware, setup_logging
 from .services.scheduler import scheduler_service
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="fin-api-test 平台",
@@ -86,6 +90,10 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
+# 请求 ID + 访问日志（core/logging.py）。最后注册 = 最外层：异常处理器产生的响应也经过它
+app.add_middleware(RequestContextMiddleware)
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     """422 参数校验错误折叠为中文一句话。
@@ -113,6 +121,9 @@ def _check_config():
 
 @app.on_event("startup")
 def on_startup():
+    # 最先做：后面每一步的日志都要经过统一出口（级别、格式、请求 ID、脱敏）
+    setup_logging(log_format=settings.log_format, level=settings.log_level,
+                  log_http_traffic=settings.log_http_traffic)
     _check_config()
     init_db()
     _ensure_default_admin()
@@ -131,9 +142,9 @@ def _reconcile_running_executions():
     try:
         count = fail_stale_running_executions(db)
         if count:
-            print(f"[启动对账] 上次运行遗留 {count} 条执行中记录，已标记为失败（可续跑）")
+            logger.info("[启动对账] 上次运行遗留 %s 条执行中记录，已标记为失败（可续跑）", count)
     except Exception as e:
-        print(f"[启动对账] 处理遗留执行记录失败（忽略）: {e}")
+        logger.warning("[启动对账] 处理遗留执行记录失败（忽略）: %s", e)
         db.rollback()
     finally:
         db.close()
@@ -158,9 +169,9 @@ def _cleanup_old_executions(days: int = 30):
             db.delete(exec_obj)
         if count > 0:
             db.commit()
-            print(f"[启动清理] 已自动清理 {count} 条 {days} 天前的执行记录")
+            logger.info("[启动清理] 已自动清理 %s 条 %s 天前的执行记录", count, days)
     except Exception as e:
-        print(f"[启动清理] 清理执行记录失败（忽略）: {e}")
+        logger.warning("[启动清理] 清理执行记录失败（忽略）: %s", e)
         db.rollback()
     finally:
         db.close()

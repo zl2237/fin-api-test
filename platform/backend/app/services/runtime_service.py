@@ -5,6 +5,7 @@
 """
 import io
 import time
+import logging
 from copy import deepcopy
 from typing import Any
 
@@ -14,6 +15,8 @@ from utils.http_client import HttpClient
 
 from .. import path_setup  # noqa: F401  确保 utils 可导入
 from .token_cache import EnvTokenCache
+
+logger = logging.getLogger(__name__)
 
 
 def _extract_by_jsonpath(data: Any, path: str) -> Any:
@@ -59,7 +62,7 @@ def _get_ocr():
                 # 旧版 ddddocr 无 show_ad 参数
                 _ocr_instance = ddddocr.DdddOcr()
         except Exception as e:
-            print(f"[验证码] ddddocr 不可用，跳过自动识别: {e}")
+            logger.warning("[验证码] ddddocr 不可用，跳过自动识别: %s", e)
             _ocr_instance = False
             return None
     return _ocr_instance
@@ -187,15 +190,15 @@ def login(client: HttpClient, env) -> None:
             img_resp = client.session.get(
                 client.base_url + captcha_url, headers=dict(client.headers), timeout=20)
             if img_resp.status_code != 200:
-                print(f"[验证码] 取图失败 HTTP {img_resp.status_code}")
+                logger.warning("[验证码] 取图失败 HTTP %s", img_resp.status_code)
                 return
             code = (ocr.classification(_preprocess_captcha(img_resp.content)) or "").replace(" ", "").strip()
             if code:
                 form[captcha_field] = code
             else:
-                print("[验证码] OCR 识别结果为空")
+                logger.warning("[验证码] OCR 识别结果为空")
         except Exception as e:
-            print(f"[验证码] 获取/识别失败（忽略）: {e}")
+            logger.warning("[验证码] 获取/识别失败（忽略）: %s", e)
 
     def _post_login_raw():
         """经 requests.Session 直发登录请求（绕过 HttpClient 的严格响应校验，
@@ -228,7 +231,7 @@ def login(client: HttpClient, env) -> None:
                 except Exception as e:
                     last_exc = e
                     if captcha_enabled and i < captcha_attempts - 1:
-                        print(f"[验证码] 第 {i + 1} 次登录失败，取新验证码重试: {e}")
+                        logger.warning("[验证码] 第 %s 次登录失败，取新验证码重试: %s", i + 1, e)
             assert last_exc is not None
             raise last_exc
         return wrapper
@@ -268,7 +271,7 @@ def login(client: HttpClient, env) -> None:
                 _do_login_session()
                 return True
             except Exception as e:
-                print(f"[token刷新] 重新登录失败（忽略）: {e}")
+                logger.warning("[token刷新] 重新登录失败（忽略）: %s", e)
                 return None
 
         client.set_token_refresh_callback(refresh_session)
@@ -310,7 +313,7 @@ def login(client: HttpClient, env) -> None:
                 last_exc = e
                 if not captcha_enabled or i == captcha_attempts - 1:
                     raise
-                print(f"[验证码] 第 {i + 1} 次登录异常，取新验证码重试: {e}")
+                logger.warning("[验证码] 第 %s 次登录异常，取新验证码重试: %s", i + 1, e)
                 continue
             if token is not None and str(token).strip():
                 return token
@@ -320,7 +323,7 @@ def login(client: HttpClient, env) -> None:
             if not captcha_enabled:
                 raise no_token
             last_exc = no_token
-            print(f"[验证码] 第 {i + 1} 次未取到 token，取新验证码重试")
+            logger.warning("[验证码] 第 %s 次未取到 token，取新验证码重试", i + 1)
         assert last_exc is not None
         raise last_exc
 
@@ -348,7 +351,7 @@ def login(client: HttpClient, env) -> None:
                 _apply_token(current["token"])
                 return current["token"]
             except Exception as e:
-                print(f"[token刷新] 重新登录失败（忽略）: {e}")
+                logger.warning("[token刷新] 重新登录失败（忽略）: %s", e)
                 return None
 
         client.set_token_refresh_callback(refresh)
@@ -382,7 +385,7 @@ def login(client: HttpClient, env) -> None:
             _apply_token(token)
             return token
         except Exception as e:
-            print(f"[token刷新] 重新登录失败（忽略）: {e}")
+            logger.warning("[token刷新] 重新登录失败（忽略）: %s", e)
             return None
 
     client.set_token_refresh_callback(refresh_shared)
@@ -409,13 +412,13 @@ def build_db_client(env):
         )
     except ImportError as e:
         # db_client 模块缺失（精简部署），降级为无 DB 模式
-        print(f"[DBClient] 导入失败，跳过 DB 能力: {e}")
+        logger.warning("[DBClient] 导入失败，跳过 DB 能力: %s", e)
         return None
     except (KeyError, ValueError, TypeError) as e:
         # 配置项缺失或类型错误
-        print(f"[DBClient] 配置异常，跳过 DB 能力: {e}")
+        logger.warning("[DBClient] 配置异常，跳过 DB 能力: %s", e)
         return None
     except Exception as e:
         # 连接失败等运行时异常
-        print(f"[DBClient] 初始化失败，跳过 DB 能力: {e}")
+        logger.warning("[DBClient] 初始化失败，跳过 DB 能力: %s", e)
         return None
