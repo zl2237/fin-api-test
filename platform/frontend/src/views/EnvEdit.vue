@@ -33,7 +33,7 @@
             <el-form-item>
               <template #label>
                 默认环境
-                <el-tooltip content="执行用例时自动选中" placement="top"><el-icon class="lbl-help"><QuestionFilled /></el-icon></el-tooltip>
+                <el-tooltip content="新建用例时默认选中它；跨系统节点未单独绑定环境时，用它所属接口所在项目的默认环境" placement="top"><el-icon class="lbl-help"><QuestionFilled /></el-icon></el-tooltip>
               </template>
               <el-switch v-model="formData.is_default" />
             </el-form-item>

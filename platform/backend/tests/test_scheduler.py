@@ -395,7 +395,7 @@ class TestRunPlanJob:
         monkeypatch.setattr(sched_mod, "SessionLocal", lambda: self._mk_db(plan))
 
         def boom(db, plan_, uid, *, trigger_type="plan"):
-            raise ValueError("成员「提单」未绑定执行环境，请先在用例编辑中选择")
+            raise ValueError("成员「提单」未绑定执行环境，请先在用例列表的「执行环境」列选择")
 
         monkeypatch.setattr(sched_mod, "run_plan", boom)
         sched_mod._run_plan_job(3)  # 不应抛出

@@ -46,7 +46,7 @@ def validate_plan_items(db, items: list) -> None:
 def _validate_item_launchable(db: Session, item: models.ExecutionPlanItem, case) -> None:
     """执行预检（无副作用）：环境绑定 + 数据集展开试算，口径与真实执行 100% 一致。"""
     if not case.env_id:
-        raise ValueError(f"成员「{case.name}」未绑定执行环境，请先在用例编辑中选择")
+        raise ValueError(f"成员「{case.name}」未绑定执行环境，请先在用例列表的「执行环境」列选择")
     if not crud.get_environment(db, case.env_id):
         raise ValueError(f"成员「{case.name}」绑定的环境已不存在（id={case.env_id}），请重新绑定")
     dataset_service.plan_case_expansion(db, case, dataset_ids=item.dataset_ids)

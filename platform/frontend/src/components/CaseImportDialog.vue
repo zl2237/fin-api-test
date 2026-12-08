@@ -231,7 +231,7 @@ const pagedCases = computed(() => {
             <el-option v-for="e in envs" :key="e.id" :label="e.name" :value="e.id" />
           </el-select>
         </div>
-        <div v-if="targetEnv === null" class="env-tip">不绑定时导入的用例无法直接执行，需在用例编辑中选择环境</div>
+        <div v-if="targetEnv === null" class="env-tip">不绑定时导入的用例无法直接执行，需在用例列表的「执行环境」列选择环境</div>
       </template>
     </div>
 
