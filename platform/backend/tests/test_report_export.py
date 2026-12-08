@@ -234,3 +234,34 @@ class TestExportReportHtml:
         # 步骤名与导航项同样有 title 悬浮
         assert '<span class="sp-name" title="下单">下单</span>' in html
         assert 'title="下单&#10;POST /order"' in html
+
+    # ===== 导出产物的转义（安全审计 S9）=====
+
+    def test_html_escapes_quotes_used_in_attribute_context(self):
+        """步骤名、路径既出现在文本节点，也出现在 title / data-* 属性值里。
+        被测系统返回的文案中一个 `"` 就能闭合属性、注入事件属性。"""
+        payload = 'x" onmouseover="alert(1)'
+        html = export_report_html(_Record(), [_Step(api_name=payload, api_path='/p" onfocus="alert(2)')])
+        assert 'onmouseover="alert' not in html
+        assert 'onfocus="alert' not in html
+        # 文本节点与属性值里的引号都已转义，原文无法闭合属性
+        assert 'x&quot; onmouseover=&quot;alert(1)' in html
+        assert '/p&quot; onfocus=&quot;alert(2)' in html
+
+    def test_html_single_quote_escaped_in_text_and_title(self):
+        html = export_report_html(_Record(), [_Step(api_name="it's")])
+        assert "it&#x27;s" in html
+        assert "it's" not in html
+
+    def test_csv_formula_prefix_neutralized(self):
+        """以 = + - @ 开头的单元格在 Excel 里会被当公式求值。"""
+        for payload in ('=HYPERLINK("http://evil.example","x")', "+cmd|' /C calc'!A0", "-2+3", "@SUM(1+1)"):
+            csv = export_steps_csv([_Step(api_name=payload)])
+            cell = "'" + payload
+            assert cell.replace('"', '""') in csv
+            assert "," + payload not in csv  # 没有被前置单引号的原始单元格
+
+    def test_csv_ordinary_values_not_prefixed(self):
+        csv = export_steps_csv([_Step(api_name="下单", api_path="/order")])
+        assert "'下单" not in csv
+        assert "'/order" not in csv
