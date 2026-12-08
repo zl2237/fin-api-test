@@ -3,11 +3,11 @@
 
 支持两套对接协议（密钥对配置在环境 cipher_config.key_pairs，名称多对，
 懒校验：发送时用到哪把才解析哪把。本模块是唯一加解密实现点）：
-- 海关 requestCipher（docs/调用加密说明.txt）：外层请求体仅一个字段
+- 海关 requestCipher（协议文档属外部交付资料，不入库）：外层请求体仅一个字段
   （默认 requestCipher），值为内层 JSON 的 RSA 密文；RSA/ECB/PKCS1Padding
   分段加密：明文每段最多 244 字节（协议约定，低于理论上限 245=256-11），
   每段密文固定 256 字节，全部密文按顺序拼接后【整体一次 Base64】——不得逐段 Base64
-- 亿海融参数签名（docs/亿海融加解密说明.txt）：请求 data 仅 JSON→Base64
+- 亿海融参数签名（协议文档属外部交付资料，不入库）：请求 data 仅 JSON→Base64
   不加密，sign 用请求方私钥 RSA-MD5 签名（PHP openssl_sign 语义，
   见 sign_to_base64）；响应 data 用请求方公钥分段加密。分段上限/密文块长
   按密钥位数自适应（2048 位 → 段 245/块 256；1024 位 → 段 117/块 128），
@@ -15,7 +15,7 @@
   英文 "Encryption failed"
 
 「响应解密」为可配能力（整体 body / 包裹字段两种模式）；
-回调验签（docs/回调验签说明.txt）：RSA2（SHA256withRSA）签名，待签串按对方
+回调验签（协议文档属外部交付资料，不入库）：RSA2（SHA256withRSA）签名，待签串按对方
 Fastjson2 序列化规则规范化后比对（见 canonicalize_callback）。
 """
 import base64

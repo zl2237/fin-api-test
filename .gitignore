@@ -78,3 +78,7 @@ architecture-reviews/
 data/*/auth/auth_data.yaml
 # 海关清关外部交付对接文档（含生产地址）
 docs/调用加密说明.txt
+# 外部系统的协议文档一律不入库（2026-12-08：下面三份曾误入库，其中一份含私钥）
+docs/回调验签说明.txt
+docs/查询报关单识别结果.txt
+docs/亿海融加解密说明.txt

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""回调验签规范化测试：金标向量逐字节对齐 docs/回调验签说明.txt 103-104 行。
+"""回调验签规范化测试：金标向量逐字节对齐对方协议文档给出的两条待签原串（文档不入库）。
 
 对方（Fastjson2 侧）规则：顶层剔除 sign/signType，其余键字典序 k=v&k=v 拼接；
 顶层 null→空串、数字十进制、布尔 true/false、字符串原样不 URL 编码；
@@ -17,7 +17,7 @@ from app.services.cipher_service import (
 )
 from utils.exceptions import CipherError
 
-# ===== 金标向量：回调验签说明.txt 103-104 行的两条真实待签原串（一字不改）=====
+# ===== 金标向量：对方回调验签协议文档里的两条真实待签原串（一字不改；文档不入库）=====
 GOLDEN_1 = ('batchNo=CUS-B-1000&items=[{"bizNo":"BIZ-1","decStatus":'
             '[{"status":"已结关","time":"2026-11-02 10:00:00"}],'
             '"declarationNo":"123456789012345678","queryFailReason":"",'

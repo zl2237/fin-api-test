@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """加密内核单测：分段加解密、参数签名、密钥双格式解析、报错文案、位数自适应。
 
-协议（docs/调用加密说明.txt）：RSA PKCS1v1.5 分段加密，明文每段 ≤244 字节、
+协议（协议文档属外部交付资料，不入库）：RSA PKCS1v1.5 分段加密，明文每段 ≤244 字节、
 每段密文 256 字节、全部拼接后整体一次 Base64（不得逐段 Base64）；
-参数签名（docs/亿海融加解密说明.txt）：私钥 RSA-MD5 签名（PHP openssl_sign
+参数签名（同上，文档不入库）：私钥 RSA-MD5 签名（PHP openssl_sign
 语义），请求 data 仅 JSON→Base64 不加密。
 """
 import base64
