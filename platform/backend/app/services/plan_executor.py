@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from .. import crud, models
 from . import dataset_service
-from .execution_launcher import build_launch_plan, commit_launch
+from .execution_launcher import build_launch_plan, commit_launch, fail_unlaunched_records
 
 # 与 executions 路由的批量执行同上限（routers/executions.py MAX_RUN_COUNT）
 MAX_RUN_COUNT = 9999
@@ -82,7 +82,12 @@ def run_plan(db: Session, plan: models.ExecutionPlan, user_id: int, *,
             run_count=item.run_count,
             plan_id=plan.id)))
 
-    commit_launch([p for _, p in plans], concurrency=plan.concurrency)
+    try:
+        commit_launch([p for _, p in plans], concurrency=plan.concurrency)
+    except Exception as e:
+        # 提交线程池失败：记录已落库为 running 却没有线程会执行，当场收尾成失败
+        fail_unlaunched_records(db, [p for _, p in plans], e)
+        raise
 
     plan.last_run_at = datetime.now()
     db.commit()

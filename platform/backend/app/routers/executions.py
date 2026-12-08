@@ -7,7 +7,12 @@ from .. import crud, models, schemas
 from ..auth import get_current_user
 from ..crud import executions as exec_domain
 from ..database import get_db
-from ..services.execution_launcher import build_launch_plan, commit_launch
+from ..services.execution_launcher import (
+    build_launch_plan,
+    commit_launch,
+    fail_unlaunched_records,
+    resolve_launch_items,
+)
 from ..services import replay_service
 
 router = APIRouter(prefix="/api", tags=["执行"])
@@ -80,11 +85,21 @@ def batch_execute(data: schemas.BatchExecutionCreate, db: Session = Depends(get_
             raise HTTPException(400, f"执行次数须在 1~{MAX_RUN_COUNT} 之间")
         counts = data.counts
 
-    plans = []
+    # 先校验、后建记录。此前逐个用例「建记录 → 下一个校验失败」，前面用例的记录
+    # 已经建成 running 却永远不会被提交执行，还会让这些用例在僵尸阈值内被保存拦截
+    launches: list[tuple] = []
     for case_id, run_count in zip(data.case_ids, counts):
         case = crud.get_testcase(db, case_id)
         if not case:
             raise HTTPException(404, f"用例不存在: {case_id}")
+        try:
+            resolve_launch_items(db, case)
+        except ValueError as e:
+            raise HTTPException(400, f"用例 {case.name}: {e}")
+        launches.append((case, run_count))
+
+    plans = []
+    for case, run_count in launches:
         try:
             plans.append(build_launch_plan(db, case, user.id,
                                            run_count=run_count))
@@ -92,7 +107,12 @@ def batch_execute(data: schemas.BatchExecutionCreate, db: Session = Depends(get_
             raise HTTPException(400, f"用例 {case.name}: {e}")
 
     # 全部用例平铺进一个批次专用线程池（并发数 = concurrency，1 即串行）
-    commit_launch(plans, concurrency=data.concurrency)
+    try:
+        commit_launch(plans, concurrency=data.concurrency)
+    except Exception as e:
+        # 提交线程池失败（如线程数耗尽）：记录已经落库为 running 却没有线程会执行，当场收尾
+        fail_unlaunched_records(db, plans, e)
+        raise
     return [record for plan in plans for record in plan.records]
 
 
