@@ -10,18 +10,14 @@ bug2 在 B 项目移动分组会连坐 A 项目视角掉未分组；本组测试
 - 数据集列表：跨系统用例的数据集在涉及项目可见（bug3）
 """
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app import crud, models
 
 
 @pytest.fixture()
-def db():
-    engine = create_engine("sqlite://",
-                           connect_args={"check_same_thread": False},
-                           poolclass=StaticPool)
+def db(make_sqlite_engine):
+    engine = make_sqlite_engine()
     models.Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
     yield session

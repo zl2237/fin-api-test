@@ -10,9 +10,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app import models
 from app.crud import executions as exec_domain
@@ -20,8 +18,8 @@ from app.services import scheduler as sched_mod
 
 
 @pytest.fixture()
-def engine():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+def engine(make_sqlite_engine):
+    engine = make_sqlite_engine()
     models.Base.metadata.create_all(engine)
     yield engine
     engine.dispose()

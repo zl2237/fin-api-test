@@ -10,9 +10,7 @@ import time
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app import models, schemas
 from app.engine import runner
@@ -21,12 +19,8 @@ from app.routers import executions as executions_router
 
 
 @pytest.fixture()
-def db():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-
-    @event.listens_for(engine, "connect")
-    def _enforce_foreign_keys(dbapi_conn, _record):
-        dbapi_conn.execute("PRAGMA foreign_keys=ON")
+def db(make_sqlite_engine):
+    engine = make_sqlite_engine()
 
     models.Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()

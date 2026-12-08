@@ -13,9 +13,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app import auth, models
 from app.auth import PASSWORD_CHANGE_REQUIRED_REASON
@@ -32,8 +30,8 @@ class _Req:
 
 
 @pytest.fixture()
-def db():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+def db(make_sqlite_engine):
+    engine = make_sqlite_engine()
     models.Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
     yield session
@@ -148,16 +146,16 @@ class TestInitialAdminPassword:
         monkeypatch.setenv("ADMIN_INITIAL_PASSWORD", "OpsChosen123")
         assert _auth_main()._initial_admin_password() == ("OpsChosen123", False)
 
-    @staticmethod
-    def _session_factory():
-        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    @pytest.fixture(name="session_factory")
+    def session_factory_fixture(self, make_sqlite_engine):
+        engine = make_sqlite_engine()
         models.Base.metadata.create_all(engine)
         return sessionmaker(bind=engine)
 
-    def test_first_start_creates_admin_with_printed_random_password(self, monkeypatch, capsys):
+    def test_first_start_creates_admin_with_printed_random_password(self, monkeypatch, capsys, session_factory):
         monkeypatch.delenv("ADMIN_INITIAL_PASSWORD", raising=False)
         main = _auth_main()
-        monkeypatch.setattr(main, "SessionLocal", self._session_factory())
+        monkeypatch.setattr(main, "SessionLocal", session_factory)
         main._ensure_default_admin()
         printed = capsys.readouterr().out
         password = printed.strip().splitlines()[-1].strip()
@@ -171,10 +169,10 @@ class TestInitialAdminPassword:
         finally:
             db.close()
 
-    def test_weak_configured_password_aborts_startup(self, monkeypatch):
+    def test_weak_configured_password_aborts_startup(self, monkeypatch, session_factory):
         monkeypatch.setenv("ADMIN_INITIAL_PASSWORD", "123")
         main = _auth_main()
-        monkeypatch.setattr(main, "SessionLocal", self._session_factory())
+        monkeypatch.setattr(main, "SessionLocal", session_factory)
         with pytest.raises(RuntimeError, match="口令规则"):
             main._ensure_default_admin()
         db = main.SessionLocal()
@@ -183,18 +181,17 @@ class TestInitialAdminPassword:
         finally:
             db.close()
 
-    def test_existing_users_left_untouched(self, monkeypatch):
+    def test_existing_users_left_untouched(self, monkeypatch, session_factory):
         main = _auth_main()
-        factory = self._session_factory()
-        monkeypatch.setattr(main, "SessionLocal", factory)
-        db = factory()
+        monkeypatch.setattr(main, "SessionLocal", session_factory)
+        db = session_factory()
         try:
             db.add(models.User(username="someone", password_hash="x", name="s", role="admin"))
             db.commit()
         finally:
             db.close()
         main._ensure_default_admin()
-        db = factory()
+        db = session_factory()
         try:
             assert [u.username for u in db.query(models.User).all()] == ["someone"]
         finally:
