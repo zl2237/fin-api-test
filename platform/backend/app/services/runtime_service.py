@@ -148,6 +148,26 @@ def login(client: HttpClient, env) -> None:
     if not login_body:
         return
 
+    # 重入防护：登录过程中发出的请求（登录接口自身）不允许再次触发「鉴权失效 → 重登」。
+    # 被测系统的登录接口对错误凭据常直接返回 401；登录请求若也走重登回调，就是
+    # 「重登的过程中再次重登」——shared 模式下同一线程在环境登录锁里重入（2026-12-08 之前
+    # 锁不可重入，整个环境的后续登录 / 刷新全部卡死，只能重启进程），isolated 模式下无限递归。
+    _state: dict[str, int] = {"logging_in": 0}
+
+    def _guard(attempt):
+        def wrapper():
+            _state["logging_in"] += 1
+            try:
+                return attempt()
+            finally:
+                _state["logging_in"] -= 1
+        return wrapper
+
+    def _reject_nested_relogin():
+        """重登回调的入口检查：此刻正处于登录过程内，直接抛错让登录请求以鉴权失败结束"""
+        if _state["logging_in"]:
+            raise RuntimeError("登录请求自身返回鉴权失效，已中止重登（请检查环境的登录配置与账号状态）")
+
     def _build_header_value(token: str) -> str:
         """按模板渲染鉴权头值"""
         return (auth_header_value_template
@@ -234,7 +254,7 @@ def login(client: HttpClient, env) -> None:
                         detail += f"（期望 {check_value!r}）"
                     raise RuntimeError(detail)
 
-        _do_login_session = _retry(_attempt_login_session)
+        _do_login_session = _guard(_retry(_attempt_login_session))
 
         try:
             _do_login_session()
@@ -242,6 +262,7 @@ def login(client: HttpClient, env) -> None:
             raise RuntimeError(f"登录失败：{e}") from e
 
         def refresh_session():
+            _reject_nested_relogin()
             # 401 等鉴权失效时重登刷 session cookie；失败返回 None 不污染调用方
             try:
                 _do_login_session()
@@ -303,7 +324,7 @@ def login(client: HttpClient, env) -> None:
         assert last_exc is not None
         raise last_exc
 
-    _do_login = _attempt_login_with_token_retry
+    _do_login = _guard(_attempt_login_with_token_retry)
 
     def _apply_token(token) -> None:
         if token:
@@ -321,6 +342,7 @@ def login(client: HttpClient, env) -> None:
             raise RuntimeError(f"登录失败：{e}") from e
 
         def refresh():
+            _reject_nested_relogin()
             try:
                 current["token"] = _do_login()
                 _apply_token(current["token"])
@@ -348,6 +370,7 @@ def login(client: HttpClient, env) -> None:
         _apply_token(token)
 
     def refresh_shared():
+        _reject_nested_relogin()
         # 401 条件重登：缓存 token 已被其他执行刷新则直接复用新值（不登录），
         # 仅当缓存仍是自己失效的那个 token 时才真正重登，消除乒乓互踢
         try:

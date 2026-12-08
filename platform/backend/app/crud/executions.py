@@ -69,6 +69,30 @@ def cleanup_old_records(db: Session, cutoff: datetime) -> int:
     return len(old_execs)
 
 
+INTERRUPTED_BY_RESTART = "服务重启，执行被中断；可在报告页「断点续跑」"
+
+
+def fail_stale_running_executions(db: Session) -> int:
+    """启动对账：把上一次进程遗留的 running 记录收尾成 failed，返回处理条数。
+
+    进程重启会杀掉执行线程，这些记录永远等不到线程的收尾写入。此前它们一直停在
+    running：报告页永远「执行中」，用例在僵尸阈值内被保存拦截，定时任务也被
+    「上一轮尚未结束」压住。失败原因写进 summary.error；编排指纹仍在的记录可以续跑。
+
+    只应在单 worker 部署的启动流程里调用——多 worker 时别的进程可能真有执行在跑。"""
+    stale = db.query(models.ExecutionRecord).filter(models.ExecutionRecord.status == "running").all()
+    now = datetime.now()
+    for record in stale:
+        record.status = "failed"
+        record.ended_at = now
+        record.summary = {**(record.summary or {}), "error": INTERRUPTED_BY_RESTART}
+    if stale:
+        db.commit()
+        for record in stale:
+            touch_case_last_exec(db, record)
+    return len(stale)
+
+
 def touch_case_last_exec(db: Session, record: models.ExecutionRecord) -> None:
     """执行终结后回写用例最近执行时间/结果（列表排序与一眼判读用）。
 

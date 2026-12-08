@@ -124,11 +124,15 @@ def combine_cases(db: Session, case_ids: list[int], name: str, group_id: int | N
         for old_id, new_id in id_map.items():
             nc = cfg_map.get(old_id)
             if nc:
+                # 节点级环境绑定与契约模板绑定随节点结构配置一起搬：
+                # 漏掉的话跨系统节点会回落到用例环境，请求打到错误的系统
                 config_payloads.append({
                     "node_id": new_id, "api_id": nc.api_id,
                     "post_extract": deepcopy(nc.post_extract or []),
                     "assertions": deepcopy(nc.assertions or []),
                     "wait_after_ms": nc.wait_after_ms or 0,
+                    "env_id": getattr(nc, "env_id", None),
+                    "contract_template_id": getattr(nc, "contract_template_id", None),
                 })
 
         # 源各 bound 数据集行的 per-node 入参配置：节点 ID 重映射（段间引用可跨段成立）
@@ -324,6 +328,8 @@ def split_case(
                 post_extract=deepcopy(nc.post_extract or []),
                 assertions=deepcopy(nc.assertions or []),
                 wait_after_ms=nc.wait_after_ms or 0,
+                env_id=getattr(nc, "env_id", None),
+                contract_template_id=getattr(nc, "contract_template_id", None),
             ))
 
     assert case.project_id is not None  # 用例必然属于某项目
@@ -340,10 +346,14 @@ def split_case(
     try:
         updated = crud.update_testcase(db, case, crud.schemas.TestCaseUpdate(
             dag_config={"nodes": old_nodes, "edges": old_edges},
+            # 留驻节点的配置原样保留（含节点级环境绑定与契约模板绑定）：
+            # update_testcase 会整体覆盖节点配置，这里少写一个字段就等于把绑定清空
             node_configs=[crud.schemas.NodeConfigIn(
                 node_id=nc.node_id, api_id=nc.api_id,
                 post_extract=nc.post_extract or [],
                 assertions=nc.assertions or [], wait_after_ms=nc.wait_after_ms or 0,
+                env_id=getattr(nc, "env_id", None),
+                contract_template_id=getattr(nc, "contract_template_id", None),
             ) for nc in (case.node_configs or []) if nc.node_id not in move_set],
         ), user_id)
     except Exception:

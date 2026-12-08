@@ -5,10 +5,11 @@
 后本文件内自洽可读，可在此用假 Session 补测试。对外接口经 crud 包显式
 re-export，旧引用 `crud.rollback_project_version` 等继续可用。
 """
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, inspect as sa_inspect, or_, text
 from sqlalchemy.orm import Session
 
 from .. import models
+from ..core.errors import ResourceInUseError
 from .legacy import get_user_name_map
 
 # ============ 快照构建 ============
@@ -27,6 +28,17 @@ def _snapshot_case_groups(db: Session, project_id: int) -> list[dict]:
 def _snapshot_apis(db: Session, project_id: int) -> list[dict]:
     apis = db.query(models.ApiDefinition).filter(models.ApiDefinition.project_id == project_id)\
         .order_by(models.ApiDefinition.sort_order, models.ApiDefinition.id).all()
+    # 契约模板是接口的子资源（外键无 ON DELETE）：不进快照的话，回滚时要么被外键挡住，
+    # 要么随接口一起消失，节点的模板绑定也就无处可指
+    templates_by_api: dict[int, list[dict]] = {}
+    api_ids = [a.id for a in apis]
+    if api_ids:
+        for t in db.query(models.ApiContractTemplate).filter(models.ApiContractTemplate.api_id.in_(api_ids))\
+                .order_by(models.ApiContractTemplate.id).all():
+            if t.api_id is None:  # 查询条件已排除；类型收窄
+                continue
+            templates_by_api.setdefault(t.api_id, []).append(
+                {"id": t.id, "name": t.name, "field_keys": t.field_keys or []})
     result = []
     for a in apis:
         result.append({
@@ -49,6 +61,7 @@ def _snapshot_apis(db: Session, project_id: int) -> list[dict]:
                     "remark": f.remark, "sort_order": f.sort_order,
                 } for f in (a.fields or [])
             ],
+            "templates": templates_by_api.get(a.id, []),
         })
     return result
 
@@ -65,12 +78,17 @@ def _snapshot_cases(db: Session, project_id: int) -> list[dict]:
             "description": c.description,
             "dag_config": c.dag_config or {"nodes": [], "edges": []},
             "sort_order": c.sort_order,
+            # 执行环境是用例属性：不进快照的话，回滚出来的用例全部「未绑定环境」，一个都跑不了
+            "env_id": c.env_id,
             "node_configs": [
                 {
                     "node_id": nc.node_id, "api_id": nc.api_id,
                     "post_extract": nc.post_extract or [],
                     "assertions": nc.assertions or [],
                     "wait_after_ms": nc.wait_after_ms or 0,
+                    # 跨系统编排的节点级环境绑定、契约模板绑定（2026-12-08 之前回滚即丢）
+                    "env_id": nc.env_id,
+                    "contract_template_id": nc.contract_template_id,
                 } for nc in (c.node_configs or [])
             ],
         }
@@ -144,6 +162,32 @@ def fill_version_audit_names(db: Session, versions: list) -> None:
 
 
 # ============ 版本对比 ============
+# 值是「字典列表」的字段：列表元素按键的同一条规则再对比一层
+_NESTED_DICT_LIST_KEYS = ("node_configs", "fields", "templates")
+
+
+def _comparable(base: dict, target: dict) -> tuple[dict, dict]:
+    """两个快照条目里参与对比的内容：两侧都有的键才算（id 不稳定，剔除）。
+
+    快照格式会演进——用例的 env_id、节点的 env_id / contract_template_id、接口的 templates
+    都是后来加进快照的。升级前打的版本里没有这些键，那是「当时没记录」，不是「内容不同」。
+    不剔除的话，升级后拿旧版本和新版本对比，每个用例、每个接口都会被标成「已修改」。
+    两侧都有的键照常逐值比较（新格式版本之间的绑定变化不会因此漏报）。"""
+    keys = (base.keys() & target.keys()) - {"id"}
+    b_cmp, t_cmp = {}, {}
+    for k in keys:
+        b_v, t_v = base[k], target[k]
+        if k in _NESTED_DICT_LIST_KEYS and isinstance(b_v, list) and isinstance(t_v, list) \
+                and len(b_v) == len(t_v):
+            pairs = [_comparable(b_item, t_item) if isinstance(b_item, dict) and isinstance(t_item, dict)
+                     else (b_item, t_item)
+                     for b_item, t_item in zip(b_v, t_v)]
+            b_cmp[k], t_cmp[k] = [p[0] for p in pairs], [p[1] for p in pairs]
+        else:
+            b_cmp[k], t_cmp[k] = b_v, t_v
+    return b_cmp, t_cmp
+
+
 def _diff_collection(base: list[dict], target: list[dict], key: str) -> dict:
     """对比两组快照列表，返回 added/removed/modified。
     匹配键：apis 用 code，cases/groups 用 name。modified 项附带字段级 diff。"""
@@ -156,12 +200,9 @@ def _diff_collection(base: list[dict], target: list[dict], key: str) -> dict:
         if k not in base_map:
             added.append({"key": k, "target": t})
         else:
-            b = base_map[k]
-            # 排除 id/group_id 等不稳定字段后对比内容
-            b_cmp = {kk: vv for kk, vv in b.items() if kk != "id"}
-            t_cmp = {kk: vv for kk, vv in t.items() if kk != "id"}
+            b_cmp, t_cmp = _comparable(base_map[k], t)
             if b_cmp != t_cmp:
-                modified.append({"key": k, "base": b, "target": t})
+                modified.append({"key": k, "base": base_map[k], "target": t})
     for k, b in base_map.items():
         if k not in target_map:
             removed.append({"key": k, "base": b})
@@ -181,6 +222,23 @@ def diff_project_versions(base: models.ProjectVersion, target: models.ProjectVer
 
 
 # ============ 回滚（高风险：删当前全部接口/用例/分组后按快照重建） ============
+def _referring_case_names(db: Session, project_id: int) -> list[str]:
+    """其它项目的用例里，节点引用了本项目接口或契约模板的用例名（跨系统编排）。"""
+    api_ids = [i for (i,) in db.query(models.ApiDefinition.id)
+               .filter(models.ApiDefinition.project_id == project_id).all()]
+    if not api_ids:
+        return []
+    refs = [models.CaseNodeConfig.api_id.in_(api_ids)]
+    template_ids = [i for (i,) in db.query(models.ApiContractTemplate.id)
+                    .filter(models.ApiContractTemplate.api_id.in_(api_ids)).all()]
+    if template_ids:
+        refs.append(models.CaseNodeConfig.contract_template_id.in_(template_ids))
+    rows = db.query(models.TestCase.name).join(
+        models.CaseNodeConfig, models.CaseNodeConfig.case_id == models.TestCase.id,
+    ).filter(models.TestCase.project_id != project_id, or_(*refs)).distinct().all()
+    return sorted({n for (n,) in rows})
+
+
 def rollback_project_version(
     db: Session,
     project: models.Project,
@@ -188,7 +246,17 @@ def rollback_project_version(
     user_id: int | None = None,
 ) -> None:
     """硬回滚项目到指定版本：删当前所有接口/用例/分组，用快照重建。
-    回滚前会自动打一个"回滚前快照"留痕，确保可恢复。"""
+    回滚前会自动打一个"回滚前快照"留痕，确保可恢复。
+
+    本项目的接口被其它项目的用例节点引用（跨系统编排）时整笔拒绝（ResourceInUseError）：
+    回滚要删掉全部接口再重建（id 换新），被引用的接口删不掉，对方节点的引用也无处可指。
+    检查放在打「回滚前快照」之前——否则每次被拒都多出一个版本。"""
+    foreign = _referring_case_names(db, project.id)
+    if foreign:
+        raise ResourceInUseError(
+            f"项目「{project.name}」的接口被其它项目的用例引用（{'、'.join(foreign[:5])}），无法回滚："
+            "回滚会删除并重建本项目的全部接口，这些用例的节点会随之失效")
+
     # 1. 回滚前留痕
     create_project_version(
         db, project.id,
@@ -268,15 +336,26 @@ def rollback_project_version(
         db.query(models.ExecutionPlanItem).filter(models.ExecutionPlanItem.case_id.in_(case_ids))\
             .delete(synchronize_session=False)
         # suite_members 遗留死表（旧「套件」功能残留，无 ORM 模型/无代码引用）：
-        # 两个外键均 RESTRICT 指向用例，不清行会挡住用例删除（1451）
-        db.execute(
-            text("DELETE FROM suite_members WHERE suite_case_id IN :ids OR member_case_id IN :ids")
-            .bindparams(bindparam("ids", expanding=True)),
-            {"ids": case_ids},
-        )
+        # 两个外键均 RESTRICT 指向用例，不清行会挡住用例删除（1451）。
+        # 它只存在于走过旧迁移的存量库里；按当前模型新建的库（全新部署走 create_all）
+        # 没有这张表，无条件执行会报「表不存在」，整个回滚失败——先判断表在不在。
+        # 用会话自己的连接去查：另开连接既多占一个连接池名额，也会打断当前事务
+        if sa_inspect(db.connection()).has_table("suite_members"):
+            db.execute(
+                text("DELETE FROM suite_members WHERE suite_case_id IN :ids OR member_case_id IN :ids")
+                .bindparams(bindparam("ids", expanding=True)),
+                {"ids": case_ids},
+            )
 
     api_ids = [a.id for a in db.query(models.ApiDefinition).filter(models.ApiDefinition.project_id == project.id).all()]
+    # 旧模板 id → 新模板 id（重建节点配置时转换 contract_template_id）
+    template_id_map: dict = {}
     if api_ids:
+        # 契约模板是接口的子资源，随接口一起删、一起按快照重建。它的外键没有 ON DELETE：
+        # 不先删，下面删接口时会撞外键约束——项目里有任何一个契约模板，回滚就整体失败。
+        # 被其它项目的节点引用的情况已在开头整笔拒绝
+        db.query(models.ApiContractTemplate).filter(models.ApiContractTemplate.api_id.in_(api_ids)) \
+            .delete(synchronize_session=False)
         db.query(models.ApiField).filter(models.ApiField.api_id.in_(api_ids)).delete(synchronize_session=False)
 
     db.query(models.TestCase).filter(models.TestCase.project_id == project.id).delete(synchronize_session=False)
@@ -361,6 +440,28 @@ def rollback_project_version(
                 remark=f.get("remark"),
                 sort_order=f.get("sort_order", 0),
             ))
+        # 重建契约模板（旧版本快照没有 templates 键：按空处理）
+        for t in a.get("templates") or []:
+            nt = models.ApiContractTemplate(api_id=na.id, name=t["name"], field_keys=t.get("field_keys") or [])
+            db.add(nt)
+            db.flush()
+            if t.get("id") is not None:
+                template_id_map[t["id"]] = nt.id
+
+    # 回滚期间环境可能已被删除：快照里的环境 id 只在仍然存在时才恢复绑定
+    existing_env_ids = {e_id for (e_id,) in db.query(models.Environment.id).all()}
+
+    # 跨系统节点引用的是其它项目的接口：回滚只重建本项目的接口，对方接口的 id 不变，原样保留。
+    # 不在本项目映射里就置空的话，回滚后跨系统节点全部「未绑定接口」。
+    snapshot_api_refs = {cfg.get("api_id") for c in snap.get("cases", [])
+                         for cfg in c.get("node_configs", [])} - {None}
+    kept_foreign_api_ids: set[int] = set()
+    outside_refs = snapshot_api_refs - set(api_id_map)
+    if outside_refs:
+        kept_foreign_api_ids = {
+            i for (i,) in db.query(models.ApiDefinition.id).filter(
+                models.ApiDefinition.id.in_(outside_refs),
+                models.ApiDefinition.project_id != project.id).all()}
 
     # 5. 重建用例（转换 group_id，node_configs 的 api_id 用映射转换）
     # 同时建立 name → new_case_id 映射：数据集/定时/方案成员/执行记录的归属
@@ -369,6 +470,7 @@ def rollback_project_version(
     for c in snap.get("cases", []):
         old_group_id = c.get("group_id")
         new_group_id = case_group_map.get(old_group_id) if old_group_id else None
+        case_env_id = c.get("env_id")
         nc = models.TestCase(
             project_id=project.id,
             group_id=new_group_id,
@@ -376,6 +478,7 @@ def rollback_project_version(
             description=c.get("description"),
             dag_config=c.get("dag_config", {"nodes": [], "edges": []}),
             sort_order=c.get("sort_order", 0),
+            env_id=case_env_id if case_env_id in existing_env_ids else None,
             created_by=user_id,
             updated_by=user_id,
         )
@@ -385,6 +488,9 @@ def rollback_project_version(
         for cfg in c.get("node_configs", []):
             old_api_id = cfg.get("api_id")
             new_api_id = api_id_map.get(old_api_id) if old_api_id else None
+            if new_api_id is None and old_api_id in kept_foreign_api_ids:
+                new_api_id = old_api_id  # 其它项目的接口：没被重建，id 不变
+            node_env_id = cfg.get("env_id")
             db.add(models.CaseNodeConfig(
                 case_id=nc.id,
                 node_id=cfg["node_id"],
@@ -392,6 +498,8 @@ def rollback_project_version(
                 post_extract=cfg.get("post_extract", []),
                 assertions=cfg.get("assertions", []),
                 wait_after_ms=cfg.get("wait_after_ms", 0) or 0,
+                env_id=node_env_id if node_env_id in existing_env_ids else None,
+                contract_template_id=template_id_map.get(cfg.get("contract_template_id")),
             ))
 
     # 5.1 重建数据集（原 id 复用 → data_set_rows.dataset_id 引用零转换）：

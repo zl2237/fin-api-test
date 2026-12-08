@@ -98,7 +98,8 @@ def fill_exec_names(db: Session, objs) -> None:
     for o in obj_list:
         cid = getattr(o, "case_id", None)
         o.case_name = case_map.get(cid)
-        o.env_name = env_map.get(getattr(o, "env_id", None))
+        # 环境已删除时回落到删除时写入的环境名快照（services/deletion_service.delete_environment）
+        o.env_name = env_map.get(getattr(o, "env_id", None)) or (getattr(o, "summary", None) or {}).get("env_name")
         o.plan_name = plan_map.get(getattr(o, "plan_id", None))
         proj_info = project_map.get(cid)
         o.project_id = proj_info[0] if proj_info else None
@@ -182,24 +183,9 @@ def _clear_datasets(db: Session, project_id: int | None = None, case_id: int | N
         models.DataSet.id.in_(ds_ids)).delete(synchronize_session=False)
 
 
-def delete_project(db: Session, project: models.Project):
-    """删除项目：数据集为用例私有，不在 ORM 级联链上（case_id / dataset_id 双外键），
-    先清项目名下数据集（含解绑）再走既有级联，防外键约束 500。"""
-    _clear_datasets(db, project_id=project.id)
-    # 执行记录 env_id → environments：项目环境删除前先解引用
-    # （记录本身随用例级联删，此处仅断开外键，历史记录将随项目整体消失）
-    env_ids = [i for (i,) in db.query(models.Environment.id).filter(
-        models.Environment.project_id == project.id).all()]
-    if env_ids:
-        db.query(models.ExecutionRecord).filter(
-            models.ExecutionRecord.env_id.in_(env_ids)).update(
-            {models.ExecutionRecord.env_id: None}, synchronize_session=False)
-        # 用例绑定环境同步解绑（严格绑定：环境没了用例需重新绑定才可执行）
-        db.query(models.TestCase).filter(
-            models.TestCase.env_id.in_(env_ids)).update(
-            {models.TestCase.env_id: None}, synchronize_session=False)
-    db.delete(project)
-    db.commit()
+# delete_project 已迁至 services/deletion_service.delete_project（2026-12-08）：
+# 项目名下还有字段字典、文件、文件分类、API 密钥、定时任务、执行方案、契约模板
+# 不在 ORM 级联链上，只清数据集远远不够——外键直接拒绝，项目删不掉。
 
 
 def reorder_projects(db: Session, items: list[dict], user_id: int | None = None) -> int:
@@ -255,13 +241,8 @@ def update_environment(db: Session, env: models.Environment, data: schemas.Envir
     return env
 
 
-def delete_environment(db: Session, env: models.Environment):
-    """删除环境：引用该环境的用例先解绑（执行入口将提示重新绑定），历史执行记录 env_id 保留"""
-    db.query(models.TestCase).filter(
-        models.TestCase.env_id == env.id).update(
-        {models.TestCase.env_id: None}, synchronize_session=False)
-    db.delete(env)
-    db.commit()
+# delete_environment 已迁至 services/deletion_service.delete_environment（2026-12-08）：
+# 历史执行记录与节点级环境绑定都以外键引用环境，只解绑用例级绑定会撞外键约束。
 
 
 def reorder_environments(db: Session, items: list[dict], user_id: int | None = None) -> int:
@@ -291,6 +272,8 @@ def copy_environment(db: Session, env: models.Environment) -> models.Environment
     ).first():
         n += 1
         new_name = f"{base_name}_{n}"
+    # 超时 / 重试 / 业务成功码必须一并带过去：此前漏拷，副本静默回到默认值
+    # （15 秒、不重试、成功码 200），目标系统约定不同的请求会全部被判业务失败
     obj = models.Environment(
         project_id=env.project_id,
         name=new_name,
@@ -300,6 +283,10 @@ def copy_environment(db: Session, env: models.Environment) -> models.Environment
         notify_config=env.notify_config or {},
         common_headers=env.common_headers or {},
         cipher_config=env.cipher_config,
+        success_codes=env.success_codes or "200",
+        timeout=env.timeout or 15,
+        node_retry_count=getattr(env, "node_retry_count", 0) or 0,
+        node_retry_interval=getattr(env, "node_retry_interval", 1) or 1,
         is_default=False,
     )
     db.add(obj)
@@ -520,6 +507,16 @@ def delete_api(db: Session, api: models.ApiDefinition):
         cases = db.query(models.TestCase).filter(models.TestCase.id.in_(case_id_list)).all() if case_id_list else []
         case_names = "、".join(c.name for c in cases) if cases else f"用例ID: {case_id_list}"
         raise ValueError(f"接口「{api.name}」被 {len(case_id_list)} 个用例引用（{case_names}），请先移除用例中的该节点后再删除")
+    # 契约模板是接口的子资源，随接口一并删除：外键没有 ON DELETE，不删会撞约束（接口删不掉）
+    template_ids = [t.id for t in db.query(models.ApiContractTemplate.id)
+                    .filter(models.ApiContractTemplate.api_id == api.id).all()]
+    if template_ids:
+        bound = db.query(models.CaseNodeConfig).filter(
+            models.CaseNodeConfig.contract_template_id.in_(template_ids)).count()
+        if bound:
+            raise ValueError(f"接口「{api.name}」的契约模板仍被 {bound} 个节点绑定，请先解除绑定后再删除")
+        db.query(models.ApiContractTemplate).filter(models.ApiContractTemplate.api_id == api.id) \
+            .delete(synchronize_session=False)
     db.delete(api)
     db.commit()
 
@@ -815,11 +812,19 @@ def update_testcase(db: Session, case: models.TestCase, data: schemas.TestCaseUp
     return case
 
 
-def delete_testcase(db: Session, case: models.TestCase):
-    """删除用例：其私有数据集（场景包）随宿主级联删除（含行 + 解绑），防外键约束 500。"""
+def delete_testcase(db: Session, case: models.TestCase) -> list[int]:
+    """删除用例：其私有数据集与定时任务随宿主一并删除，同一个事务。
+    返回需要调度器移除 job 的定时任务 id（由路由层在提交成功后处理）——
+    此前路由层先把定时任务删掉并提交，再删用例，两步不在一个事务里。"""
+    schedule_ids = [i for (i,) in db.query(models.TestSchedule.id)
+                    .filter(models.TestSchedule.case_id == case.id).all()]
+    if schedule_ids:
+        db.query(models.TestSchedule).filter(models.TestSchedule.id.in_(schedule_ids)) \
+            .delete(synchronize_session=False)
     _clear_datasets(db, case_id=case.id)
     db.delete(case)
     db.commit()
+    return schedule_ids
 
 
 def copy_testcase(db: Session, case: models.TestCase) -> models.TestCase:
@@ -845,7 +850,9 @@ def copy_testcase(db: Session, case: models.TestCase) -> models.TestCase:
     db.add(obj)
     db.commit()
     db.refresh(obj)
-    # 复制节点配置（结构层；入参配置随数据集行克隆）
+    # 复制节点配置（结构层；入参配置随数据集行克隆）。
+    # 节点级环境绑定与契约模板绑定必须带上：此前漏拷，跨系统用例的副本里
+    # 原本指向另一项目环境的节点会回落到用例环境 / 默认环境，请求打到错误的系统
     for nc in (case.node_configs or []):
         nnc = models.CaseNodeConfig(
             case_id=obj.id,
@@ -854,6 +861,8 @@ def copy_testcase(db: Session, case: models.TestCase) -> models.TestCase:
             post_extract=nc.post_extract or [],
             assertions=nc.assertions or [],
             wait_after_ms=nc.wait_after_ms or 0,
+            env_id=nc.env_id,
+            contract_template_id=nc.contract_template_id,
         )
         db.add(nnc)
     db.commit()

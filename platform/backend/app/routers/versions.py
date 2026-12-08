@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from .. import crud, models, schemas
 from ..auth import get_current_user
+from ..core.errors import ResourceInUseError
 from ..database import get_db
 
 router = APIRouter(tags=["项目版本"])
@@ -99,11 +100,19 @@ def rollback_version(version_id: int, db: Session = Depends(get_db), user: model
         raise HTTPException(404, "项目不存在")
     try:
         crud.rollback_project_version(db, project, v, user.id)
+    except ResourceInUseError as e:
+        # 契约模板被其它项目的用例节点引用：整笔回滚已撤销
+        db.rollback()
+        raise HTTPException(409, str(e))
     except Exception as e:
         db.rollback()
         import traceback
         traceback.print_exc()
         raise HTTPException(500, f"回滚失败：{e}")
+    # 回滚会删掉定时任务、再用新 id 重建：调度器里的 job 还挂在旧 id 上（每次触发空转），
+    # 新任务没有 job。整体重载一次（清孤儿 job、注册新任务），否则回滚后定时任务要等到重启才恢复
+    from ..services.scheduler import scheduler_service
+    scheduler_service.reload()
     crud.log_operation(db, user, "rollback", "project", project.id, f"回滚到 v{v.version_no}")
     return {"message": f"已回滚到 v{v.version_no}"}
 

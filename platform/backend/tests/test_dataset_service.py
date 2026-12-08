@@ -80,8 +80,13 @@ class TestDatasetCrud:
 # ============ 删除级联（case_id 外键防 500） ============
 
 class TestDeleteCascade:
-    """数据集不在 Project/TestCase 的 ORM 级联链上（case_id FK RESTRICT），
-    删用例/项目前须先清数据集及行——锁住 crud.delete_testcase / crud.delete_project 的清理顺序。"""
+    """数据集不在 TestCase 的 ORM 级联链上（case_id FK RESTRICT），
+    删用例前须先清数据集及行——锁住 crud.delete_testcase 的清理顺序。
+
+    项目的删除已迁到 services/deletion_service.delete_project（2026-12-08）：项目名下
+    还有字段字典、文件、API 密钥、定时任务、执行方案、契约模板不在级联链上，只清数据集
+    远远不够。对应的测试改为在开启外键约束的真实 SQLite 上验证结果，
+    见 tests/test_delete_integrity.py。"""
 
     def _db_spy(self, ds_ids):
         """替身 db：记录解绑/删行/删集/删宿主的顺序。
@@ -123,14 +128,6 @@ class TestDeleteCascade:
         legacy.delete_testcase(db, SimpleNamespace(id=11))
         assert calls[:2] == ["del:DataSetRow", "del:DataSet"]
         assert len(calls) == 4 and calls[2].startswith("del_host:") and calls[3] == "commit"
-
-    def test_delete_project_clears_project_datasets_first(self):
-        """删项目：先清项目名下数据集（行+集），再删项目（走既有 ORM 级联）"""
-        from app.crud import legacy
-        db, calls = self._db_spy(ds_ids=[7])
-        legacy.delete_project(db, SimpleNamespace(id=3))
-        assert calls[:2] == ["del:DataSetRow", "del:DataSet"]
-        assert calls[2].startswith("del_host:") and calls[-1] == "commit"
 
     def test_delete_testcase_without_datasets_skips_cleanup(self):
         """用例名下无数据集：不动 DataSet 表，直接删用例"""

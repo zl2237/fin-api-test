@@ -5,6 +5,14 @@ from utils.exceptions import DBQueryError
 
 logger = get_logger()
 
+# 连接与读写超时（秒）。pymysql 默认 connect_timeout=10、读写不超时：
+# 被测业务库一旦慢查询 / 锁等待 / 网络黑洞，执行线程会永久阻塞在 cursor.execute 上，
+# 「终止」只在节点边界生效，也就终止不了。这里的目的是把「无限」变成「有界」，
+# 所以读写上限取得宽（单个测试 SQL 跑几分钟仍可接受）；做成环境可配排在契约类型化那批。
+CONNECT_TIMEOUT_SECONDS = 10
+READ_TIMEOUT_SECONDS = 300
+WRITE_TIMEOUT_SECONDS = 300
+
 
 class DBClient:
     def __init__(self, host, port, user, password, database):
@@ -62,7 +70,10 @@ class DBClient:
                 password=self.password,
                 database=self.database,
                 cursorclass=DictCursor,
-                autocommit=True
+                autocommit=True,
+                connect_timeout=CONNECT_TIMEOUT_SECONDS,
+                read_timeout=READ_TIMEOUT_SECONDS,
+                write_timeout=WRITE_TIMEOUT_SECONDS,
             )
             logger.info("数据库连接创建成功")
         except Exception as e:

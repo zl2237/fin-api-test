@@ -3,7 +3,9 @@ from sqlalchemy.orm import Session
 
 from .. import crud, models, path_setup, schemas  # noqa: F401
 from ..auth import get_current_user
+from ..core.errors import ResourceInUseError
 from ..database import get_db
+from ..services import deletion_service
 # 环境里的凭证（数据库密码、登录口令、私钥等）不回显：下发一律走脱敏副本，
 # 更新入参里的占位符按库中原值还原（见 services/environment_secrets.py）
 from ..services.environment_secrets import masked_environment, restore_environment_update
@@ -56,15 +58,20 @@ def delete(env_id: int, db: Session = Depends(get_db), user: models.User = Depen
     obj = crud.get_environment(db, env_id)
     if not obj:
         raise HTTPException(404, "环境不存在")
-    # 清理共享 token 缓存与该环境的定时任务（先移 job——remove_by_env 需查业务行取 id，再删业务行）
+    env_id, env_name = obj.id, obj.name
+    try:
+        # 定时任务、历史执行记录的外键、用例级绑定在同一个事务里处理。
+        # 此前路由先把定时任务删掉并提交，再去删环境——环境删不掉时定时任务已经没了
+        result = deletion_service.delete_environment(db, obj)
+    except ResourceInUseError as e:
+        raise HTTPException(409, str(e))
+    # 数据库已提交后，再处理事务之外的两样东西：登录态缓存与调度器 job
     from ..services.scheduler import scheduler_service
     from ..services.token_cache import EnvTokenCache
     EnvTokenCache.invalidate(env_id)
-    scheduler_service.remove_by_env(env_id)
-    db.query(models.TestSchedule).filter(models.TestSchedule.env_id == env_id).delete()
-    db.commit()
-    crud.delete_environment(db, obj)
-    crud.log_operation(db, user, "delete", "environment", obj.id, obj.name)
+    for schedule_id in result.schedule_ids:
+        scheduler_service.remove(schedule_id)
+    crud.log_operation(db, user, "delete", "environment", env_id, env_name)
     return {"message": "已删除"}
 
 

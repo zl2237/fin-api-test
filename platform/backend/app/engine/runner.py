@@ -74,6 +74,20 @@ def run_execution_background(execution_id: int, case_id: int, env_id: int | None
         db.close()
 
 
+class LaunchSubmitError(RuntimeError):
+    """提交线程池失败（典型原因：系统线程耗尽，起不了新线程）。
+
+    submitted 是失败前已成功提交的条数。这些执行有线程在跑、会自行收尾，
+    调用方只能处理它们之后的记录（见 services/execution_launcher.fail_unlaunched_records）。
+    失败的那一次按「未提交」算——保守处理：它即使已经入队并在执行，状态也会被
+    执行线程在结束时覆盖。
+    """
+
+    def __init__(self, cause: BaseException, submitted: int):
+        super().__init__(str(cause))
+        self.submitted = submitted
+
+
 def submit_batch_execution(specs: list[ExecutionSpec],
                            concurrency: int = DEFAULT_CONCURRENCY) -> None:
     """提交批量并行执行到线程池（非阻塞）。specs 为空则什么都不做。
@@ -82,11 +96,21 @@ def submit_batch_execution(specs: list[ExecutionSpec],
     concurrency=1 时逐个串行（一个结束再下一个），>1 并行。环境为每 spec
     自带（用例严格绑定），批次可混环境；同环境并发下的登录互踢由
     EnvTokenCache 共享 token 方案消除（见 services/token_cache.py）。
+
+    提交可能进行到一半失败（起不了新线程）：此时抛 LaunchSubmitError，带上已提交条数。
+    已入队的任务照常执行完。
     """
     if not specs:
         return
     pool = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix=f"case-c{concurrency}")
-    for spec in specs:
-        pool.submit(run_execution_background, spec.execution_id, spec.case_id, spec.env_id,
-                    spec.dataset_row)
-    pool.shutdown(wait=False)  # 提交完即关闭，已提交任务继续执行完
+    submitted = 0
+    try:
+        for spec in specs:
+            pool.submit(run_execution_background, spec.execution_id, spec.case_id, spec.env_id,
+                        spec.dataset_row)
+            submitted += 1
+    except Exception as e:
+        raise LaunchSubmitError(e, submitted) from e
+    finally:
+        # 提交完（或中途失败）即关闭：已入队的任务继续执行完
+        pool.shutdown(wait=False)
