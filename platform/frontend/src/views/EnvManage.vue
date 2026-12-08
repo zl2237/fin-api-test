@@ -289,7 +289,7 @@ async function onCopy(row: Environment) {
 async function onRemove(row: Environment) {
   try {
     await ElMessageBox.confirm(
-      `确认删除环境「${row.name}」？引用该环境的定时任务将失效，此操作不可恢复`,
+      `确认删除环境「${row.name}」？绑定该环境的用例会被解绑（需重新绑定才能执行），引用该环境的定时任务会一并删除；历史执行记录保留。此操作不可恢复`,
       '删除环境',
       { type: 'warning', confirmButtonText: '删除' },
     )

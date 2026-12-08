@@ -62,7 +62,7 @@ def create(data: schemas.TestScheduleCreate, db: Session = Depends(get_db), user
     if not case:
         raise HTTPException(404, "用例不存在")
     if not getattr(case, "env_id", None):
-        raise HTTPException(400, f"用例「{case.name}」未绑定执行环境，请先在用例编辑中选择")
+        raise HTTPException(400, f"用例「{case.name}」未绑定执行环境，请先在用例列表的「执行环境」列选择")
 
     obj = models.TestSchedule(
         case_id=data.case_id, env_id=case.env_id,  # 快照（执行以 case.env_id 为准）

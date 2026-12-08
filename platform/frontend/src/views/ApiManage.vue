@@ -103,10 +103,18 @@
       </aside>
 
       <div class="group-main">
-        <div v-if="loadError" class="app-load-error" style="margin-bottom: 12px">
+        <!-- 分组树加载失败：列表照常可用，只在上方提示 + 重试（不能顶掉列表） -->
+        <div v-if="groupsError" class="app-load-error" style="margin-bottom: 12px">
           <el-icon><WarningFilled /></el-icon>
-          <span>{{ loadError }}</span>
-          <el-button size="small" @click="loadApis">重试</el-button>
+          <span>{{ groupsError }}</span>
+          <el-button size="small" @click="reloadAll">重试</el-button>
+        </div>
+
+        <!-- 列表加载失败：整块换成内联错误块 + 重试 -->
+        <div v-if="listError" class="app-load-error" style="margin-bottom: 12px">
+          <el-icon><WarningFilled /></el-icon>
+          <span>{{ listError }}</span>
+          <el-button size="small" @click="reloadAll">重试</el-button>
         </div>
 
         <EmptyState v-else-if="!loading && !apis.length" description="暂无接口">
@@ -491,6 +499,7 @@ import { Rank, Upload, Folder, Search, CaretRight, WarningFilled, ArrowDown, Edi
 import { useGroupedTable, setGroupSwitchNotifier } from '@/composables/useGroupedTable'
 import { useGroupMasterDetail } from '@/composables/useGroupMasterDetail'
 import { useClientSort } from '@/composables/useClientSort'
+import { useLoadErrors } from '@/composables/useLoadErrors'
 import GroupManageDialog from '@/components/GroupManageDialog.vue'
 import BatchMoveDialog from '@/components/BatchMoveDialog.vue'
 import { debounce } from '@/utils/ui'
@@ -502,7 +511,7 @@ const apis = ref<ApiDef[]>([])
 const groups = ref<ApiGroup[]>([])
 const users = ref<SimpleUser[]>([])
 const loading = ref(false)
-const loadError = ref('')
+const { listError, groupsError, resetList, failList, failGroups, clearGroups } = useLoadErrors()
 const filterCreator = ref<number | null>(null)
 const filterUpdater = ref<number | null>(null)
 const keyword = ref('')
@@ -859,11 +868,11 @@ function methodTag(method: string) {
 async function loadApis() {
   if (!currentProjectId.value) return
   loading.value = true
-  loadError.value = ''
+  resetList()
   try {
     apis.value = await apiApi.list(currentProjectId.value, filterCreator.value ?? undefined, filterUpdater.value ?? undefined)
   } catch (e: any) {
-    loadError.value = e?.message || '加载失败'
+    failList(e?.message)
   } finally {
     loading.value = false
   }
@@ -879,11 +888,24 @@ async function loadUsers() {
 
 async function loadGroups() {
   if (!currentProjectId.value) return
-  groups.value = await apiGroupApi.list(currentProjectId.value)
+  try {
+    groups.value = await apiGroupApi.list(currentProjectId.value)
+    clearGroups()
+  } catch (e: any) {
+    // 分组树加载失败不能静默成空白：并入页面级错误块（与接口加载失败同一个出口），
+    // 否则接口列表有数据、左侧分组树却空着，页面没有任何提示
+    groups.value = []
+    failGroups(e?.message)
+  }
   // 无记忆时默认全部展开
   applyDefaultExpand()
   // 重置分页
   pageMap.value = {}
+}
+
+/** 错误块的「重试」：列表与分组一起重载（只重载接口的话，分组加载失败时树会继续空着） */
+async function reloadAll() {
+  await Promise.all([loadApis(), loadGroups()])
 }
 
 function onCreate() {
@@ -907,7 +929,7 @@ async function onCopy(row: ApiDef) {
 async function onDelete(row: ApiDef) {
   try {
     await ElMessageBox.confirm(
-      `确认删除接口「${row.name}」？此操作不可恢复；若被用例编排引用，需先移除相关节点`,
+      `确认删除接口「${row.name}」？它的契约模板会一并删除，此操作不可恢复；若被用例编排引用，需先移除相关节点`,
       '删除接口',
       { type: 'warning', confirmButtonText: '删除' },
     )

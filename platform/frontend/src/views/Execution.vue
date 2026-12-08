@@ -45,6 +45,7 @@
         <el-select v-model="filterStatus" style="width: 140px" placeholder="状态" clearable>
           <el-option label="通过" value="success" />
           <el-option label="失败" value="failed" />
+          <el-option label="已终止" value="terminated" />
           <el-option label="执行中" value="running" />
         </el-select>
         <el-date-picker
@@ -506,7 +507,7 @@ function openCleanup() {
 async function onCleanup() {
   try {
     await ElMessageBox.confirm(
-      `确认删除 ${cleanupDays.value} 天前的所有执行记录？此操作不可恢复`,
+      `确认删除 ${cleanupDays.value} 天前的所有执行记录？范围是全部项目，记录连同步骤、断言明细一起删除，此操作不可恢复`,
       '清理旧执行记录',
       { type: 'warning', confirmButtonText: '确认清理' },
     )

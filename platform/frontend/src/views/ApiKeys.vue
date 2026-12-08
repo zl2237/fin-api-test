@@ -120,6 +120,7 @@ import { WarningFilled } from '@element-plus/icons-vue'
 import { apiKeyApi, type ApiKeyCreated, type ApiKeyItem } from '@/api'
 import { useAppStore } from '@/stores'
 import { formatTime } from '@/utils/format'
+import { copyText } from '@/utils/clipboard'
 import EmptyState from '@/components/EmptyState.vue'
 
 const store = useAppStore()
@@ -152,7 +153,9 @@ async function load() {
   try {
     keys.value = await apiKeyApi.list(filterProjectId.value ?? undefined)
   } catch (e: any) {
-    loadError.value = e?.response?.data?.detail || e?.message || '加载失败'
+    // 拦截器已把后端 detail 规整进 e.message（见 api/index.ts 的 ApiError 契约）；
+    // 读 e.response.data.detail 只会得到 undefined，具体原因全部丢失
+    loadError.value = e?.message || '加载失败'
   } finally {
     loading.value = false
   }
@@ -175,7 +178,7 @@ async function onCreate() {
     ElMessage.success('密钥已创建')
     await load()
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail || '创建失败')
+    ElMessage.error(e?.message || '创建失败')
   } finally {
     creating.value = false
   }
@@ -183,12 +186,8 @@ async function onCreate() {
 
 async function copyKey() {
   if (!createdKey.value) return
-  try {
-    await navigator.clipboard.writeText(createdKey.value.api_key)
-    ElMessage.success('已复制到剪贴板')
-  } catch {
-    ElMessage.warning('复制失败，请手动选择复制')
-  }
+  // 线上以 http://IP 访问时 navigator.clipboard 不存在：走带降级的统一复制入口
+  await copyText(createdKey.value.api_key, '已复制到剪贴板')
 }
 
 async function onRevoke(row: ApiKeyItem) {
@@ -197,7 +196,7 @@ async function onRevoke(row: ApiKeyItem) {
     ElMessage.success(`已吊销「${row.name}」`)
     await load()
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail || '吊销失败')
+    ElMessage.error(e?.message || '吊销失败')
   }
 }
 
