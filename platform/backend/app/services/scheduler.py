@@ -5,8 +5,9 @@
   启动时检测 WEB_CONCURRENCY>1 打警告（多 worker 会重复触发）
 - 优雅降级：未安装 APScheduler 时调度功能整体关闭（available=False），
   路由层返回明确错误，其余功能不受影响（同 DBClient 降级模式）
-- 重叠保护：max_instances=1 + coalesce=True——上轮未跑完时本轮跳过合并，
-  不会堆积执行
+- 重叠保护（两层）：APScheduler 的 max_instances=1 + coalesce=True 只约束触发函数本身
+  （它把执行提交给线程池就返回），真正防叠加的是 _run_schedule_job 里的执行级检查——
+  同一用例上一轮定时执行尚未结束时跳过本轮（2026-12-08 补，此前间隔小于执行时长会并发叠加）
 - 错过不补跑：misfire_grace_time=60s，重启窗口内错过的触发直接丢弃
   （MeterSphere 同款语义）
 - 时区固定 Asia/Shanghai，用户配置按本地时间理解
@@ -20,7 +21,9 @@ job id 规范：schedule-{schedule_id}（单用例定时）/ plan-{plan_id}（�
 """
 import os
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
+
+from sqlalchemy.orm import Session
 
 try:
     from apscheduler.schedulers.background import BackgroundScheduler
@@ -35,6 +38,7 @@ TZ = "Asia/Shanghai"
 MISFIRE_GRACE = 60  # 秒：错过超过 60s 的触发直接丢弃，不补跑
 
 from .. import models
+from ..crud.executions import _RUNNING_ZOMBIE_HOURS
 from ..database import SessionLocal
 from .execution_launcher import build_launch_plan, commit_launch
 from .plan_executor import run_plan
@@ -306,6 +310,21 @@ def _validate_schedule_payload(schedule_type, interval_minutes, daily_time) -> N
             raise ValueError("每日时刻格式应为 HH:MM（24小时制）")
 
 
+def _has_running_schedule_execution(db: Session, case_id: int) -> bool:
+    """该用例是否还有「由定时触发、尚未结束」的执行。
+
+    定时执行记录的 trigger_type 固定为 schedule；同一用例的多个定时任务因此互斥
+    （它们跑的是同一个用例，叠加执行没有意义）。只看僵尸阈值内开始的记录：
+    更早的 running 是线程失联留下的僵尸，不该永久压住这个用例的后续调度。"""
+    window_start = datetime.now() - timedelta(hours=_RUNNING_ZOMBIE_HOURS)
+    return db.query(models.ExecutionRecord.id).filter(
+        models.ExecutionRecord.case_id == case_id,
+        models.ExecutionRecord.trigger_type == "schedule",
+        models.ExecutionRecord.status == "running",
+        models.ExecutionRecord.started_at >= window_start,
+    ).first() is not None
+
+
 def _run_schedule_job(schedule_id: int) -> None:
     """定时触发动作：加载 schedule → 校验用例存在 → 创建执行记录 → 提交线程池。
 
@@ -329,6 +348,13 @@ def _run_schedule_job(schedule_id: int) -> None:
             db.commit()
             scheduler_service.remove(schedule_id)
             print(f"[定时任务] schedule#{schedule_id} 引用的用例已删除，已自动禁用")
+            return
+        # 防重叠：上一轮由定时触发的执行还没结束就跳过本轮。
+        # APScheduler 的 max_instances=1 管不到这里——本函数把执行提交给线程池就返回了，
+        # 真正耗时的执行在别的线程里，间隔小于执行时长时同一个用例会被并发叠加执行
+        # （写接口重复提交）。
+        if _has_running_schedule_execution(db, case.id):
+            print(f"[定时任务] schedule#{schedule_id} 用例「{case.name}」上一轮定时执行尚未结束，跳过本轮")
             return
         # 记录最近触发时间；执行人归属 schedule 创建者（审计可追溯）
         schedule.last_run_at = datetime.now()

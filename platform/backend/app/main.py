@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import auth as auth_module
 from . import models
+from .crud.executions import fail_stale_running_executions
 from .database import SessionLocal, init_db
 from .json_safe import BigintSafeJSONResponse
 from .routers import (
@@ -125,8 +126,26 @@ def on_startup():
     init_db()
     _ensure_default_admin()
     _cleanup_old_executions()
+    # 启动对账：单 worker 部署下，库里残留的 running 记录只可能属于上一个进程
+    # （执行线程已随进程消失）。多 worker 时不做——别的进程可能真有执行在跑
+    if os.getenv("WEB_CONCURRENCY", "1") in ("1", ""):
+        _reconcile_running_executions()
     # 定时任务调度器：未安装 APScheduler 时优雅降级（available=False，功能关闭不报错）
     scheduler_service.start()
+
+
+def _reconcile_running_executions():
+    """启动时把上次进程遗留的「执行中」记录收尾成失败（否则永远停在执行中）"""
+    db = SessionLocal()
+    try:
+        count = fail_stale_running_executions(db)
+        if count:
+            print(f"[启动对账] 上次运行遗留 {count} 条执行中记录，已标记为失败（可续跑）")
+    except Exception as e:
+        print(f"[启动对账] 处理遗留执行记录失败（忽略）: {e}")
+        db.rollback()
+    finally:
+        db.close()
 
 
 @app.on_event("shutdown")

@@ -156,7 +156,8 @@ class TestRunScheduleJob:
         monkeypatch.setattr(sched_mod, "commit_launch", fake_commit)
         return SimpleNamespace(built=built, committed=committed)
 
-    def _mk_db(self, sched_mod_alias, schedule, case=object(), env=object()):
+    def _mk_db(self, sched_mod_alias, schedule, case=SimpleNamespace(id=11), env=object()):
+        """默认用例带 id：触发前要按用例 id 查「上一轮定时执行是否仍在跑」（防重叠）"""
         return FakeDb({
             sched_mod_alias.models.TestSchedule: schedule,
             sched_mod_alias.models.TestCase: case,
