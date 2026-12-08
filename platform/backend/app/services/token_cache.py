@@ -15,6 +15,12 @@
 
 边界：缓存仅在进程内（与 APScheduler 同一单进程部署假设）；多 worker 部署时
 退化为每 worker 各自缓存——仍无乒乓（同 worker 内共享），只是多登几次。
+
+锁用可重入锁（2026-12-08）：登录动作是在持锁期间发出的，若登录请求本身又触发
+「鉴权失效 → 重登」回调（登录接口对错误凭据返回 401 是常见约定），同一个线程会
+再次进来拿同一把锁——不可重入锁在这里永久阻塞，整个环境的后续登录 / 刷新全部卡死，
+只能重启进程。登录请求已另行关闭自动重登（runtime_service._attempt_login），
+可重入锁是第二道保险。
 """
 import threading
 from collections import defaultdict
@@ -24,7 +30,7 @@ from collections.abc import Callable
 class EnvTokenCache:
     """环境级 token 缓存（线程安全，进程内）"""
 
-    _locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
+    _locks: dict[int, threading.RLock] = defaultdict(threading.RLock)
     _tokens: dict[int, str] = {}
 
     @classmethod
