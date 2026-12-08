@@ -18,6 +18,7 @@ from ..crud import executions as exec_domain
 from ..engine.runner import (
     DEFAULT_CONCURRENCY,
     ExecutionSpec,
+    LaunchSubmitError,
     submit_batch_execution,
 )
 from . import dataset_service
@@ -96,13 +97,22 @@ def fail_unlaunched_records(db: Session, plans: list[LaunchPlan], error: Excepti
     """提交线程池失败后的收尾：记录已经落库为 running，却没有线程会执行它们。
 
     不收尾的话它们会一直停在「执行中」（直到被当成僵尸），用例在这期间还被保存拦截。
-    当场标成失败并写明原因，用例的「最近执行」统计一并更新。"""
+    当场标成失败并写明原因，用例的「最近执行」统计一并更新。
+
+    提交进行到一半失败时（LaunchSubmitError），失败前已提交的记录有线程在跑：把它们标成
+    失败，一个正在执行的用例就会在报告页显示失败，「执行中禁止保存」的拦截也跟着失效。
+    这些记录不动，由执行线程自己收尾。"""
     from datetime import datetime
 
+    # 已提交的条数在最前面（记录顺序与提交顺序一致）
+    skip = error.submitted if isinstance(error, LaunchSubmitError) else 0
     db.rollback()  # 丢开提交失败时留下的会话状态，再逐条改写
     reason = f"执行提交失败：{error}"
     for plan in plans:
         for record in plan.records:
+            if skip > 0:
+                skip -= 1
+                continue
             record.status = "failed"
             record.ended_at = datetime.now()
             record.summary = {**(record.summary or {}), "error": reason}

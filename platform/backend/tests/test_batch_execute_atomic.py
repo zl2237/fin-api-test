@@ -6,6 +6,8 @@
 
 在开启外键约束的 SQLite 上走真实路由函数；只把「提交线程池」换成记录器。
 """
+import time
+
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine, event
@@ -13,6 +15,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app import models, schemas
+from app.engine import runner
+from app.engine.runner import LaunchSubmitError
 from app.routers import executions as executions_router
 
 
@@ -162,3 +166,70 @@ class TestPlanSubmitFailure:
         assert records[0].summary["error"].startswith("执行提交失败")
         assert db.query(models.TestCase).one().last_exec_status == "failed"
         assert db.query(models.ExecutionPlan).one().last_run_at is None  # 没真正跑起来，不记最近执行时间
+
+
+class _PoolOutOfThreads:
+    """线程池替身：前 ok 次 submit 成功，之后起不了线程（系统线程耗尽）。不执行任何任务。"""
+
+    def __init__(self, ok):
+        self.ok = ok
+        self.shutdown_calls = 0
+
+    def submit(self, fn, *args):
+        if self.ok <= 0:
+            raise RuntimeError("can't start new thread")
+        self.ok -= 1
+
+    def shutdown(self, wait=True):
+        self.shutdown_calls += 1
+
+
+class TestSubmitFailsMidway:
+    """提交进行到一半失败：已提交的记录有线程在跑，只收尾没提交的那些。
+
+    此前只要提交抛错，整批记录（包括已经在执行的）都被标成失败。"""
+
+    @pytest.mark.parametrize("submitted,expected", [
+        (1, ["running", "failed", "failed"]),
+        (2, ["running", "running", "failed"]),
+        (0, ["failed", "failed", "failed"]),  # 一条都没提交出去：整批收尾
+    ])
+    def test_only_records_never_submitted_are_failed(self, db, user, env, monkeypatch, submitted, expected):
+        cases = [_case(db, env, name) for name in ("用例A", "用例B", "用例C")]
+        pool = _PoolOutOfThreads(submitted)
+        monkeypatch.setattr(runner, "ThreadPoolExecutor", lambda **kwargs: pool)
+
+        with pytest.raises(LaunchSubmitError) as exc:
+            executions_router.batch_execute(
+                schemas.BatchExecutionCreate(case_ids=[c.id for c in cases], counts=None, concurrency=4), db, user)
+
+        assert exc.value.submitted == submitted
+        assert "can't start new thread" in str(exc.value)
+        assert [r.status for r in _records(db)] == expected
+        for record in (r for r in _records(db) if r.status == "failed"):
+            assert record.summary["error"].startswith("执行提交失败")
+            assert record.ended_at is not None
+        assert pool.shutdown_calls == 1  # 中途失败也要关闭线程池，否则它永远不会被回收
+
+    def test_submit_error_keeps_the_cause_for_callers(self, db, user, env, monkeypatch):
+        """调用方按 RuntimeError 处理提交失败：包装后类型不变、原因不丢"""
+        case = _case(db, env, "用例A")
+        monkeypatch.setattr(runner, "ThreadPoolExecutor", lambda **kwargs: _PoolOutOfThreads(0))
+
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            executions_router.batch_execute(
+                schemas.BatchExecutionCreate(case_ids=[case.id], counts=None, concurrency=4), db, user)
+
+    def test_real_pool_executes_every_submitted_spec(self, monkeypatch):
+        """正常路径不受影响：每条 spec 恰好被执行一次（并发数小于条数时排队执行）"""
+        done = []
+        monkeypatch.setattr(runner, "run_execution_background",
+                            lambda execution_id, *_args: done.append(execution_id))
+        specs = [runner.ExecutionSpec(execution_id=i, case_id=1, env_id=1) for i in range(6)]
+
+        runner.submit_batch_execution(specs, concurrency=3)
+
+        deadline = time.time() + 10
+        while len(done) < 6 and time.time() < deadline:
+            time.sleep(0.01)
+        assert sorted(done) == list(range(6))
