@@ -2,6 +2,7 @@
 
 在导入 app 模块前设置必要环境变量，避免 database.py / auth.py 模块加载失败。
 """
+import logging
 import os
 import sys
 from pathlib import Path
@@ -56,3 +57,56 @@ def make_sqlite_engine_fixture():
             session.close()
     """
     return _memory_sqlite_engine
+
+
+@pytest.fixture()
+def restore_root_logger():
+    """core/logging.setup_logging 会接管根 logger（启动流程里会调用）：测完还原，不影响 pytest 的日志捕获。"""
+    root = logging.getLogger()
+    access = logging.getLogger("uvicorn.access")
+    saved = (list(root.handlers), root.level, access.propagate, logging.getLogger("utils.http_client").level)
+    yield
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+    for handler in saved[0]:
+        root.addHandler(handler)
+    root.setLevel(saved[1])
+    access.propagate = saved[2]
+    logging.getLogger("utils.http_client").setLevel(saved[3])
+
+
+@pytest.fixture()
+def app_client(make_sqlite_engine, monkeypatch):
+    """真实应用（app.main:app）跑在一次性 SQLite 库上；请求一律视为已登录的管理员 tester。
+
+    走完整的栈：请求 ID 与访问日志中间件、全局错误处理器、各路由。只有两样被替换：
+    数据库（SessionLocal → 内存 SQLite，开外键约束）和登录（get_current_user → 替身用户）。
+    不触发 startup；需要启动流程的测试自己 `with client:`（见 tests/test_startup.py）。
+    """
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy.orm import sessionmaker
+
+    from app import database, models
+    from app.auth import get_current_user
+    from app.engine import runner
+    from app.main import app
+    from app.services import replay_service, scheduler
+
+    engine = make_sqlite_engine()
+    models.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    # get_db 每次请求从 database.SessionLocal 取会话；后台执行、重放、调度器各自按名导入了它
+    for module in (database, runner, replay_service, scheduler):
+        monkeypatch.setattr(module, "SessionLocal", factory)
+    monkeypatch.setattr(database, "engine", engine)
+
+    user = models.User(id=1, username="tester", name="测试员", role="admin")
+    app.dependency_overrides[get_current_user] = lambda: user
+    try:
+        yield SimpleNamespace(app=app, client=TestClient(app, raise_server_exceptions=False),
+                              factory=factory, engine=engine, user=user, get_current_user=get_current_user)
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        engine.dispose()

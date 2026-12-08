@@ -22,23 +22,6 @@ from app.core.logging import (
 )
 
 
-@pytest.fixture()
-def restore_root_logger():
-    """setup_logging 会接管根 logger：测完还原，不影响 pytest 自己的日志捕获。"""
-    root = logging.getLogger()
-    saved = (list(root.handlers), root.level, logging.getLogger("uvicorn.access").propagate,
-             logging.getLogger("utils.http_client").level)
-    yield
-    for handler in list(root.handlers):
-        root.removeHandler(handler)
-    for handler, level, access_propagate, traffic_level in [saved]:
-        for h in handler:
-            root.addHandler(h)
-        root.setLevel(level)
-        logging.getLogger("uvicorn.access").propagate = access_propagate
-        logging.getLogger("utils.http_client").setLevel(traffic_level)
-
-
 class TestRedact:
     @pytest.mark.parametrize("raw, expected", [
         ('{"password": "p@ss w0rd", "user": "bob"}', '{"password": "***", "user": "bob"}'),
