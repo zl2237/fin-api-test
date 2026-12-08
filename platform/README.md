@@ -43,7 +43,7 @@ cd platform/frontend
 npm install && npm run dev
 ```
 
-访问 http://localhost:5173 · 默认账号 `admin` / `admin123`（首登强制改密）· Swagger http://127.0.0.1:8000/docs
+访问 http://localhost:5173 · 初始管理员 `admin` 的口令在首次启动时随机生成（见后端启动日志，只显示一次；可用环境变量 `ADMIN_INITIAL_PASSWORD` 预先指定），首次登录强制改密 · Swagger http://127.0.0.1:8000/docs
 
 ## Architecture
 

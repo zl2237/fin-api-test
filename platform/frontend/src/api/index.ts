@@ -91,6 +91,15 @@ http.interceptors.response.use(
         window.location.href = '/login'
       }
     }
+    // 强制改密期间（must_change_password），后端对其余接口返回 403 并带此响应头
+    // （见 app/auth.py）。token 仍然有效，直接送去改密页，改完由路由守卫放行。
+    if (
+      status === 403 &&
+      error?.response?.headers?.['x-fin-auth-reason'] === 'password_change_required' &&
+      !window.location.pathname.includes('/change-password')
+    ) {
+      window.location.href = '/change-password'
+    }
     // blob 请求（文件下载/导出）失败时 body 是 Blob，需读文本后解析出后端 detail；
     // 解析完再统一 reject，保证调用方 catch 到的仍是 ApiError
     const rejectWithMsg = (msg: string) => Promise.reject(new ApiError(msg, status))

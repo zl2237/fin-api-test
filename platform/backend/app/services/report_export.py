@@ -10,15 +10,24 @@ HTML 报告为档案风（Dossier）导航布局（左侧卷内目录 + 右侧�
 - 自带深浅双套 CSS 变量（prefers-color-scheme：纸面档案 / 暗夜档案），--primary 保留系统蓝
 - 单文件自包含，双击即可在浏览器打开
 """
+import html
 import json
 from datetime import datetime
 from typing import Any
 
 # ============ CSV ============
 
+# Excel / WPS / LibreOffice 把以这些字符开头的单元格当公式求值；被测系统返回的
+# 文本会原样进入导出的 CSV（断言实际值、步骤名、路径），前置单引号使其保持为文本
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
 def _csv_escape(v: Any) -> str:
-    """CSV 值转义：含逗号/引号/换行的值加引号包裹，内部引号翻倍"""
+    """CSV 值转义：含逗号/引号/换行的值加引号包裹，内部引号翻倍；
+    以公式引导符开头的值前置单引号（防 CSV 公式注入）"""
     s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
+    if s[:1] in _FORMULA_PREFIXES:
+        s = "'" + s
     if any(c in s for c in (",", '"', "\n", "\r")):
         return '"' + s.replace('"', '""') + '"'
     return s
@@ -63,11 +72,14 @@ def export_steps_csv(steps: list[Any]) -> str:
 # ============ HTML ============
 
 def _esc(s: Any) -> str:
-    """HTML 转义"""
+    """HTML 转义，连引号一起转。
+
+    转义结果既出现在文本节点，也出现在双引号属性值里（title / data-name /
+    data-path）。引号不转义时，被测系统返回的错误文案里一个 `"` 就能闭合属性、
+    注入事件属性（安全审计 S9）。"""
     if s is None:
         return ""
-    return (str(s).replace("&", "&amp;").replace("<", "&lt;")
-            .replace(">", "&gt;"))
+    return html.escape(str(s), quote=True)
 
 
 def _fmt_json(v: Any) -> str:

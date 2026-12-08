@@ -6,6 +6,7 @@ datasets CRUD+导入全打、绑定执行展开、记录含 dataset_row、跨项
 
 运行：python scripts/selftest_datasets.py（需后端已启动于 127.0.0.1:8765）
 """
+import os
 import sys
 
 import requests
@@ -20,7 +21,12 @@ def check(name, cond, detail=""):
 
 
 def login():
-    r = requests.post(f"{BASE}/auth/login", json={"username": "admin", "password": "admin123"})
+    # 初始管理员口令不再固定（首次启动随机生成，见 app/main.py）：账号口令从环境变量读
+    username = os.getenv("SELFTEST_USERNAME", "admin")
+    password = os.getenv("SELFTEST_PASSWORD")
+    if not password:
+        sys.exit("请先设置 SELFTEST_PASSWORD（平台账号口令；用户名可用 SELFTEST_USERNAME 覆盖，默认 admin）")
+    r = requests.post(f"{BASE}/auth/login", json={"username": username, "password": password})
     r.raise_for_status()
     return {"Authorization": f"Bearer {r.json()['token']}"}
 

@@ -4,6 +4,9 @@ from sqlalchemy.orm import Session
 from .. import crud, models, path_setup, schemas  # noqa: F401
 from ..auth import get_current_user
 from ..database import get_db
+# 环境里的凭证（数据库密码、登录口令、私钥等）不回显：下发一律走脱敏副本，
+# 更新入参里的占位符按库中原值还原（见 services/environment_secrets.py）
+from ..services.environment_secrets import masked_environment, restore_environment_update
 
 router = APIRouter(prefix="/api/environments", tags=["环境"])
 
@@ -13,14 +16,14 @@ def create(data: schemas.EnvironmentCreate, db: Session = Depends(get_db), user:
     obj = crud.create_environment(db, data, user.id)
     crud.fill_audit_names(db, obj)
     crud.log_operation(db, user, "create", "environment", obj.id, obj.name)
-    return obj
+    return masked_environment(obj)
 
 
 @router.get("", response_model=list[schemas.EnvironmentOut])
 def list_all(project_id: int | None = None, created_by: int | None = None, updated_by: int | None = None, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     objs = crud.list_environments(db, project_id, created_by, updated_by)
     crud.fill_audit_names_batch(db, objs)
-    return objs
+    return [masked_environment(obj) for obj in objs]
 
 
 @router.get("/{env_id}", response_model=schemas.EnvironmentOut)
@@ -29,7 +32,7 @@ def get_one(env_id: int, db: Session = Depends(get_db), user: models.User = Depe
     if not obj:
         raise HTTPException(404, "环境不存在")
     crud.fill_audit_names(db, obj)
-    return obj
+    return masked_environment(obj)
 
 
 @router.put("/{env_id}", response_model=schemas.EnvironmentOut)
@@ -37,13 +40,15 @@ def update(env_id: int, data: schemas.EnvironmentUpdate, db: Session = Depends(g
     obj = crud.get_environment(db, env_id)
     if not obj:
         raise HTTPException(404, "环境不存在")
+    # 入参里的占位符（******）表示「保持不变」：按库中原值还原后再落库
+    data = schemas.EnvironmentUpdate(**restore_environment_update(obj, data.model_dump(exclude_unset=True)))
     obj = crud.update_environment(db, obj, data, user.id)
     # 登录配置可能变更：失效共享 token 缓存，下次执行重新登录
     from ..services.token_cache import EnvTokenCache
     EnvTokenCache.invalidate(env_id)
     crud.fill_audit_names(db, obj)
     crud.log_operation(db, user, "update", "environment", obj.id, obj.name)
-    return obj
+    return masked_environment(obj)
 
 
 @router.delete("/{env_id}", response_model=schemas.MessageOut)
@@ -82,7 +87,7 @@ def copy(env_id: int, db: Session = Depends(get_db), user: models.User = Depends
     db.refresh(new_obj)
     crud.fill_audit_names(db, new_obj)
     crud.log_operation(db, user, "copy", "environment", new_obj.id, new_obj.name)
-    return new_obj
+    return masked_environment(new_obj)
 
 
 @router.post("/{env_id}/test-db")

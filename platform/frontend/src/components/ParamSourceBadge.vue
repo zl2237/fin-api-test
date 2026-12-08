@@ -41,7 +41,7 @@ import type { ParamSpec, TestFile } from '@/api'
 import FilePicker from './FilePicker.vue'
 import ParamSourceForm from './ParamSourceForm.vue'
 import type { RefVarGroup } from './VarRefSelect.vue'
-import { funcMeta } from '@/constants/funcRegistry'
+import { buildParamSummary } from '@/utils/paramSummary'
 import { isParamSpec, toFileId } from '@/utils/paramSource'
 
 const props = withDefaults(defineProps<{
@@ -71,10 +71,6 @@ const tagType = computed(() =>
 const tagLabel = computed(() =>
   ({ constant: '常量', ref: '引用', func: '函数', sql: 'SQL' })[spec.value.source] || spec.value.source)
 
-function esc(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
 // 常量容器（整组对象/数组，单行可达几十 KB）的 stringify 摘要缓存：
 // value 引用不变（未编辑）时重渲染免重算——200 行表的全表重渲染热点
 const summaryCache = new WeakMap<object, string>()
@@ -100,35 +96,15 @@ const refLabelCache = computed(() => {
   return m
 })
 
-const summary = computed(() => {
-  const s = spec.value
-  const MAX = 42
-  const cut = (t: string) => (t.length > MAX ? esc(t.slice(0, MAX)) + '<i>…</i>' : esc(t))
-  if (s.source === 'constant') {
-    const v = s.value
-    if (v === '' || v === null || v === undefined) return '<span class="psb-dim">（空）</span>'
-    if (props.fileField) return `<span class="psb-dim">文件</span><b>#${cut(String(v))}</b>`
-    if (typeof v === 'object') {
-      return cut(containerSummary(v))
-    }
-    return cut(String(v))
-  }
-  if (s.source === 'ref') {
-    const arr = s.as_array ? ' <span class="psb-dim">[包数组]</span>' : ''
-    const who = refLabelCache.value[s.node_id || ''] || s.node_id || '?'
-    return `<b>${cut(who)}<span class="psb-dim">.</span>${cut(s.var_path || '?')}</b>${arr}`
-  }
-  if (s.source === 'func') {
-    const m = funcMeta(s.func || '')
-    return `<b>${m?.label || s.func || '?'}</b> <span class="psb-dim">(${(s.args || [])
-      .map((a) => (a.kind === 'ref' ? `${a.name}=ref` : `${a.name}=${String(a.value ?? '')}`)).join(', ')})</span>`
-  }
-  if (s.source === 'sql') {
-    const col = s.column ? ` → ${esc(s.column)}` : ''
-    return `<b>SQL</b>${col} <span class="psb-dim">${cut((s.sql || '').replace(/\s+/g, ' '))}</span>`
-  }
-  return ''
-})
+// 摘要是 HTML 片段（模板里 v-html 渲染）：拼装与转义统一在 utils/paramSummary，
+// 每个来源的用户数据（常量值 / 节点名 / 变量路径 / 函数名 / 入参）都必须转义后才能进入这里
+const summary = computed(() =>
+  buildParamSummary(spec.value, {
+    fileField: props.fileField,
+    refLabels: refLabelCache.value,
+    containerText: containerSummary,
+  }),
+)
 
 const isEmpty = computed(() => {
   const s = spec.value
