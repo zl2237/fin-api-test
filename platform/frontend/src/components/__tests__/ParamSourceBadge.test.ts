@@ -1,6 +1,12 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import { funcMeta } from '@/constants/funcRegistry'
+
+// 这里断言的是「用户数据不会被当成 HTML」这条安全语义，不是耗时。首个用例要独自承担
+// ParamSourceBadge 及其依赖图的冷启动转换与导入（空载约 2.4s），机器有其它负载时一过 5s
+// 就被误判成失败（2026-12-08 复现：后台占着约半个 CPU 时 4/4 必超时）。整文件放宽到 2 分钟——
+// 真卡死仍会在上限处失败，不是掩盖问题。与 DatasetManage.restore.test.ts 同一处理。
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 })
 
 /**
  * ParamSourceBadge：四来源徽标的摘要用 v-html 渲染（性能考虑，保留了内联的 <b> / <span>）。
