@@ -20,12 +20,12 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import auth as auth_module
 from . import models
+from .core.errors import register_error_handlers
 from .core.settings import settings
 from .crud.executions import fail_stale_running_executions
 from .database import SessionLocal, init_db
@@ -94,19 +94,9 @@ async def add_security_headers(request: Request, call_next):
 app.add_middleware(RequestContextMiddleware)
 
 
-@app.exception_handler(RequestValidationError)
-async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    """422 参数校验错误折叠为中文一句话。
-
-    FastAPI 默认把 pydantic errors 数组塞进 detail；前端拦截器契约只读
-    detail 字符串（数组会退化成英文逗号串），在此统一为「字段路径: 原因」拼接。
-    """
-    parts = []
-    for e in exc.errors():
-        loc = ".".join(str(x) for x in e.get("loc", []) if x != "body")
-        msg = e.get("msg", "参数校验失败")
-        parts.append(f"{loc}: {msg}" if loc else msg)
-    return JSONResponse(status_code=422, content={"detail": "；".join(parts) or "请求参数校验失败"})
+# 全局错误处理器（core/errors.py）：422 折叠成中文一句话；业务错误带错误码；
+# 数据库约束冲突回 409 通用文案；未捕获异常只回「内部错误 + 请求 ID」，堆栈和 SQL 留在服务端日志
+register_error_handlers(app)
 
 
 def _check_config():
