@@ -3,7 +3,10 @@ from sqlalchemy.orm import Session
 
 from .. import crud, models, schemas
 from ..auth import get_current_user
+from ..core.errors import ResourceInUseError
 from ..database import get_db
+from ..services import deletion_service
+from ..services.file_helpers import remove_physical_files
 
 router = APIRouter(prefix="/api/projects", tags=["项目"])
 
@@ -48,8 +51,19 @@ def delete(project_id: int, db: Session = Depends(get_db), user: models.User = D
     obj = crud.get_project(db, project_id)
     if not obj:
         raise HTTPException(404, "项目不存在")
-    crud.delete_project(db, obj)
-    crud.log_operation(db, user, "delete", "project", obj.id, obj.name)
+    project_id, project_name = obj.id, obj.name
+    try:
+        result = deletion_service.delete_project(db, obj)
+    except ResourceInUseError as e:
+        # 被其它项目的用例节点引用：整笔拒绝，库中未做任何改动
+        raise HTTPException(409, str(e))
+    # 数据库已提交；下面两步不属于事务，失败只影响清理：
+    # job 漏删时，定时任务下次触发会发现业务行已不存在而自愈移除
+    from ..services.scheduler import scheduler_service
+    for schedule_id in result.schedule_ids:
+        scheduler_service.remove(schedule_id)
+    remove_physical_files(result.orphan_files)
+    crud.log_operation(db, user, "delete", "project", project_id, project_name)
     return {"message": "已删除"}
 
 

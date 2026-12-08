@@ -44,3 +44,20 @@ def resolve_physical_path(storage_path: str) -> Path:
 def is_previewable(content_type: str) -> bool:
     """判断 MIME 类型是否支持浏览器内嵌预览（图片/PDF）"""
     return content_type in IMAGE_TYPES or content_type == PDF_TYPE
+
+
+def remove_physical_files(storage_paths: list[str]) -> int:
+    """删除物理文件（数据库提交成功后的收尾），返回实际删除的数量。
+
+    文件不存在视为已清理；单个文件删除失败只跳过并打印，不中断其余清理——
+    此时数据库记录已删，残留的孤儿文件不影响功能。"""
+    removed = 0
+    for storage_path in storage_paths:
+        physical = resolve_physical_path(storage_path)
+        try:
+            if physical.exists():
+                physical.unlink()
+                removed += 1
+        except Exception as e:  # noqa: BLE001
+            print(f"[文件清理] 删除物理文件失败（忽略）: {storage_path}: {e}")
+    return removed

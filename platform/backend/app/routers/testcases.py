@@ -388,14 +388,14 @@ def delete(case_id: int, db: Session = Depends(get_db), user: models.User = Depe
     obj = crud.get_testcase(db, case_id)
     if not obj:
         raise HTTPException(404, "用例不存在")
-    # 用例删除连带清理其定时任务（业务行 + 调度器 job），避免孤儿任务空转
-    # 先移除 job（remove_by_case 需查业务行取 id），再删业务行
+    case_id, case_name = obj.id, obj.name
+    # 定时任务随用例在同一个事务里删除；调度器 job 不属于事务，提交成功后再移除
+    # （job 漏删时下次触发会发现业务行已不存在而自愈移除）
+    schedule_ids = crud.delete_testcase(db, obj)
     from ..services.scheduler import scheduler_service
-    scheduler_service.remove_by_case(case_id)
-    db.query(models.TestSchedule).filter(models.TestSchedule.case_id == case_id).delete()
-    db.commit()
-    crud.delete_testcase(db, obj)
-    crud.log_operation(db, user, "delete", "testcase", obj.id, obj.name)
+    for schedule_id in schedule_ids:
+        scheduler_service.remove(schedule_id)
+    crud.log_operation(db, user, "delete", "testcase", case_id, case_name)
     return {"message": "已删除"}
 
 
