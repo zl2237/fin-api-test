@@ -17,8 +17,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 ENV PYTHONUNBUFFERED=1
 WORKDIR /workspace
-COPY platform/backend/requirements.txt ./platform/backend/requirements.txt
-RUN pip install --no-cache-dir -r platform/backend/requirements.txt
+# 依赖按锁文件安装（带哈希校验）：与内网部署、CI 装的是同一份。
+# 锁文件改动才重建这一层；重新生成的方法见 scripts/check_lock.py
+COPY platform/backend/requirements.lock ./platform/backend/requirements.lock
+RUN pip install --no-cache-dir --require-hashes -r platform/backend/requirements.lock
 COPY platform/backend/ ./platform/backend/
 # 平台后端复用的仓库根工具包（expression/request_sender/runtime_service/dag_executor 引 utils；
 # runtime_service 与环境测试连接延迟 import db.db_client，需一并打包）
