@@ -197,7 +197,7 @@ def _drain_executions():
             exec_domain.interrupt_executions(
                 db, execution_ids, STOPPED_IN_QUEUE if phase == "queued" else STOPPED_WHILE_RUNNING)
         except Exception as e:
-            logger.warning("[优雅停机] 标记未结束的执行失败（忽略）: %s", e)
+            logger.warning("[优雅停机] 标记未结束的执行时出错（忽略）: %s", e)
         finally:
             db.close()
 

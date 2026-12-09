@@ -59,8 +59,6 @@ def run_execution_background(execution_id: int, case_id: int, env_id: int | None
             record.summary = {"total": 0, "passed": 0, "failed": 1, "error": f"用例不存在: {case_id}"}
             db.commit()
             return
-        if not begin_execution(record, db):
-            return
         # 普通用例：按用例绑定环境执行（launcher 已校验；此处兜底拦截脏数据）
         env = crud.get_environment(db, env_id) if env_id else None
         if not env:
