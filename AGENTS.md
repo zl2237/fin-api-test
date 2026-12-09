@@ -1,0 +1,64 @@
+# AGENTS.md
+
+写给所有开发者——包括用 AI 辅助开发的人——的仓库约定。只收「不知道就会做错」的事；
+完整的开发环境、自查命令和贡献流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 这个仓库是什么
+
+`fin-api-test`：API 测试平台（FastAPI + Vue 3），团队内部使用。
+
+```
+platform/backend     后端：app/（api 服务）、tests/、alembic/、requirements.lock
+platform/frontend    前端：Vue 3 + Element Plus + Vue Flow
+scripts/             仓库级脚本：锁文件体检、OpenAPI 导出、提交前钩子的入口
+docs/                部署手册、用户手册
+```
+
+命令行版的 pytest 框架已经拆到另一个仓库 `fin-flow`。这里不放它，也不要引用它的任何路径。
+
+## 动代码之前
+
+- 修 bug：先写一个能复现问题的失败测试，再修。
+- 核心逻辑没有测试覆盖就不改；每个变更都要带测试。
+- 只做手头这一件事。顺手发现的问题记下来（`RISK_BACKLOG.md`），不要在同一个变更里一起修。
+
+## 提交之前（与 CI 同口径）
+
+```bash
+python scripts/check_lock.py                       # 仓库根：改过依赖就重新生成锁文件
+cd platform/backend
+python -m pytest tests -q --cov=app --cov-report=  # 全量测试 + 覆盖率数据
+python -m coverage report --skip-covered --fail-under=93           # 整体覆盖率，只升不降
+python -m coverage report --include="*/routers/*" --skip-covered --fail-under=99   # 路由层
+python -m ruff check --select F .
+python -m mypy app
+python ../../scripts/export_openapi.py --check     # 接口变了要重新导出 openapi.json
+cd ../frontend && npx vue-tsc --noEmit && npm run test
+```
+
+CI 在 Linux + Python 3.12 上跑；本机是 Windows + 3.14 时全绿不代表 CI 全绿，合并前做一次 Linux 彩排。
+
+## 架构约定（`tests/test_architecture.py` 守着，违反即测试失败）
+
+- **依赖方向**：`routers` → `services` → `crud` → `models`；`core` 是基础设施，不依赖任何业务模块；
+  `engine` 不反向依赖 `services` / `crud`。已有的违规按文件登记了基线，只许减少。
+- **路由不写库**：路由只解析入参、调服务、返回响应；`db.add` / `db.commit` 留在 service / crud。
+- **配置**：环境变量只在 `app/core/settings.py` 里读，新增配置同步 `.env.example`。
+- **日志**：用 `logging`，每个模块一个 logger，禁止 `print`。出站请求 / 响应体、业务库 SQL 默认不进日志
+  （里面有被测系统的口令和业务数据），别在别的模块里重复记这些内容。日志里的凭证统一脱敏。
+- **错误**：对外错误是 `{code, detail}`，`detail` 永远是一句给用户看的话；不把异常原文、SQL、堆栈回给前端。
+- **测试**：路由层测试放 `tests/routers/`，用 conftest 的 `app_client`（真实应用 + 内存 SQLite）。会在后台跑的
+  调用（提交执行、重放、续跑、定时任务）必须用替身截断——测试不许留下还在跑的线程。
+- **数据库**：结构变更走 Alembic，向前兼容。
+- **依赖**：`app/` 直接 import 的第三方包必须写进 `requirements.txt`；不 import 仓库外的任何本地模块。
+- **接口文档**：`platform/backend/openapi.json` 是导出产物，跟着代码一起提交。
+
+## 不要提交
+
+`.env`、`platform/backend/backups/`、`docs/` 下的协议文档（`*说明.txt`）、任何真实密钥。
+`platform/backend/scripts/secrets_guard.py` 是已知泄漏凭据的指纹扫描，提交前钩子会跑。
+
+## 界面约定
+
+- 知识点写进代码注释、tooltip、帮助弹窗和手册，不在页面上加常驻说明小字；保留后果确认、动态反馈和空状态。
+- 破坏性操作的确认文案要列全连带删除的范围。

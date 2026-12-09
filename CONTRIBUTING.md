@@ -10,13 +10,12 @@ cd fin-api-test
 
 # 后端（Python 3.12+）
 python -m venv .venv && .venv\Scripts\activate      # Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt                                    # 仓库根的遗留 pytest 框架
 pip install --require-hashes -r platform/backend/requirements.lock  # 平台生产依赖：与部署装的是同一份
 pip install -r platform/backend/requirements-dev.txt               # 测试与类型检查工具
 pre-commit install                                                 # 本地提交前检查（可选）
 cd platform/backend
 cp .env.example .env        # 填写本机 MySQL 与 JWT_SECRET_KEY；本地要看 /docs 需 DOCS_ENABLED=true
-python -m uvicorn app.main:app --port 8000
+python -m uvicorn app.main:app --port 8001
 
 # 前端（Node 20+）
 cd ../frontend
@@ -55,6 +54,8 @@ npm run test
 - 配置：全部环境变量只在 `platform/backend/app/core/settings.py` 里读取与校验，清单见 `.env.example`
 
 ## 架构约定（由测试守卫，提交前请确认未破坏）
+
+精简版（给 AI 辅助开发用的同一套规矩）在仓库根的 `AGENTS.md`。
 
 - 分层：`routers`（薄）→ `crud`（域模块）→ `services`（业务编排）→ `engine`（DAG 执行引擎）
 - 单点实现：HTTP 请求发送（`services/request_sender.py`）、执行编排（`services/execution_launcher.py`）、

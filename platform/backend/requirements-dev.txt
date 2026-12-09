@@ -1,11 +1,13 @@
 # 开发与 CI 专用依赖：生产镜像不装，部署也不用它。
 # 安装：pip install -r requirements.txt -r requirements-dev.txt
 # CI（backend-check / GitHub Actions）与本地 pre-commit 都装这一份，保证口径一致。
-pytest>=9.0
-pytest-cov>=7.0
-mypy>=2.0
-ruff>=0.9
+# 工具本身精确固定：pytest / mypy / ruff 新版本可能让流水线在代码没动的情况下变红；
+# 要升级就改这里、本地重跑一遍再提交。它们的传递依赖仍随装随变（完整锁定待办：OPS-14）。
+pytest==9.2.0
+pytest-cov==7.1.0
+mypy==2.4.1
+ruff==0.17.6
 # starlette 1.10 起 TestClient 依赖 httpx2：路由层测试（tests/routers/）要用
-httpx2>=2.18
+httpx2==2.18.1
 # 本地提交前检查（.pre-commit-config.yaml）；CI 不需要
-pre-commit>=4.0
+pre-commit==4.7.0
