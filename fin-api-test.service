@@ -10,6 +10,9 @@ EnvironmentFile=/opt/fin-api-test/platform/backend/.env
 ExecStart=/opt/fin-api-test/platform/backend/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8001
 Restart=always
 RestartSec=3
+# 停止时给在途执行留出的收尾时间：应用最多等 SHUTDOWN_GRACE_SECONDS（默认 30 秒），
+# 这里要大于它，否则进程会在等待中被 systemd 硬杀，正在跑的执行来不及标成「已中断」
+TimeoutStopSec=45
 
 [Install]
 WantedBy=multi-user.target

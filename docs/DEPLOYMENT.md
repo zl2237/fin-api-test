@@ -79,6 +79,25 @@ crontab -l
 
 日志统一进标准输出（文本；`LOG_FORMAT=json` 可切成 JSON）。日志里的密码、令牌、私钥、带 key 的回调地址在出口统一脱敏。
 
+## 执行队列与停机
+
+执行统一交给进程内的「执行主管」：整个进程同时在跑的用例不超过 `MAX_CONCURRENT_EXECUTIONS`（默认 8），等待执行的记录最多 `MAX_EXECUTION_QUEUE` 条（默认 200）。超出的执行请求被拒（HTTP 429），不会留下记录。
+
+执行记录的状态：
+
+| 状态 | 含义 |
+|---|---|
+| 排队中 `queued` | 已受理，等执行线程；真正开跑时才变「执行中」 |
+| 执行中 `running` | 正在跑 |
+| 通过 / 失败 `success` / `failed` | 跑完了 |
+| 已终止 `terminated` | 用户手动终止（排队中的记录也可以终止：轮到它时不再执行） |
+| 已中断 `interrupted` | 服务重启或停止时没跑完；可以像失败一样「断点续跑」 |
+
+- 服务停止（部署、重启）时不再接单，**等在途的执行跑完，最多 `SHUTDOWN_GRACE_SECONDS` 秒（默认 30）**；还在排队的立刻标成「已中断」，等满宽限期仍在跑的也标成「已中断」。`fin-api-test.service` 里的 `TimeoutStopSec=45` 必须大于这个宽限期，否则进程会在等待中被 systemd 硬杀。重启后由启动对账把上一个进程遗留的未结束记录同样标成「已中断」。
+- 排队 / 在跑的条数看健康检查的 `executor` 字段：`{"mode": "supervisor", "queued": 3, "running": 8, "max_workers": 8, ...}`。执行一直「排队中」多半是 `running` 顶到了 `max_workers`。
+- `EXECUTION_SUPERVISOR=false` 退回旧的「每批一个线程池」做法，只在主管本身出问题时当退路（此时没有排队、没有 429、停机也不等在途执行）。
+- 多 worker 部署（`WEB_CONCURRENCY` 不为 1）会被拒绝启动：调度器、启动对账、执行主管都假设只有一个进程。
+
 ## 故障排查
 
 | 症状 | 排查 |
@@ -90,6 +109,9 @@ crontab -l
 | 接口 500 且与新表相关 | alembic 迁移失败：手动执行迁移命令看报错 |
 | 前端白屏/旧版本 | 确认 dist 时间戳；CI build 产物是否过期 |
 | 流水线绿但功能异常 | 看 notify-failure 历史；`git -C /opt/fin-api-test log -1` 确认线上版本 |
+| 点执行报「执行队列已满」 | 健康检查的 `executor`：`running` 顶到 `max_workers` 说明有执行卡住或在跑长用例；`queued` 顶到 `max_queue` 说明提交量超过了处理能力。必要时调大两个上限（改 `.env` 后重启） |
+| 记录显示「已中断」 | 服务在那次执行结束前重启或停止了。摘要里有原因；编排指纹仍在的可以「断点续跑」，一步没跑的重新执行 |
+| 启动失败并提到 ALLOW_MULTI_WORKER_UNSAFE | 服务被配置成多 worker；去掉 worker 参数，或确认风险后显式设置该变量 |
 
 ## 回滚
 
