@@ -18,6 +18,9 @@ const STATUS_LABEL: Record<string, string> = {
   running: '执行中',
   timeout: '超时',
   aborted: '中断',
+  queued: '排队中',
+  interrupted: '已中断',
+  terminated: '已终止',
 }
 
 /**

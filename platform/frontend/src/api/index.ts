@@ -293,7 +293,7 @@ export interface TestCase {
   involved_project_ids?: number[]  // 派生归属：原生项目 ∪ 节点引用接口的项目（>1=跨系统用例）
   project_env_bindings?: { project_id: number; env_id: number }[]  // 各项目环境绑定（详情回填）
   last_exec_at?: string | null      // 最近一次执行开始时间（终结回写；NULL=从未执行）
-  last_exec_status?: string | null  // 最近一次执行终态：success/failed/terminated
+  last_exec_status?: string | null  // 最近一次执行终态：success/failed/terminated/interrupted（已中断：重启或停机时被打断）
 }
 
 export interface AssertionRecord {
@@ -791,7 +791,7 @@ export const execApi = {
   stats: (params?: { days?: number; project_id?: number }) =>
     http.get<{ count: number; passed: number; rate: number | null; days: number }>('/executions/stats', { params }).then((r) => r.data),
   get: (id: number, silent?: boolean) => http.get<ExecutionRecord>(`/executions/${id}`, { silent }).then((r) => r.data),
-  // 手动终止（运行中记录）：僵尸记录直接落状态；活动执行由 runner 检查点提前退出
+  // 手动终止（排队中或执行中的记录）：排队中的轮到时不再执行；活动执行由 runner 检查点提前退出
   terminate: (id: number) => http.post<ExecutionRecord>(`/executions/${id}/terminate`).then((r) => r.data),
   // 报告详情与 get 同源（后端 /executions/{id} 单一事实源，/reports 读端点保留给外部调用方）
   report: (id: number) => http.get<ExecutionRecord>(`/executions/${id}`).then((r) => r.data),
@@ -804,7 +804,7 @@ export const execApi = {
   replayStep: (stepId: number, bodyOverride: unknown) =>
     http.post<{ status_code: number; response_body: any; error: string | null; elapsed_ms: number; request_body: any; passed: boolean; assertions: { type: string; pass: boolean; message?: string }[]; extracted: Record<string, any> }>(
       `/executions/steps/${stepId}/replay`, { body_override: bodyOverride ?? null }).then((r) => r.data),
-  // 断点续跑：从首个未成功节点用当前配置+当前数据集重新执行（仅 failed 普通报告；编排结构需与报告时一致）
+  // 断点续跑：从首个未成功节点用当前配置+当前数据集重新执行（仅 failed / interrupted 报告；编排结构需与报告时一致）
   resume: (execId: number) =>
     http.post<ExecutionRecord>(`/executions/${execId}/resume`).then((r) => r.data),
 }

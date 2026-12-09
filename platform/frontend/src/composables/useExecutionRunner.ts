@@ -9,13 +9,17 @@
  * 接口（窄）：
  * - runWithFeedback：单用例完整体验（执行→进度消息→轮询→三态 favicon→结果提示）
  * - pollUntilDone：纯轮询到终态（批量/数据驱动的 Promise.all 汇总用）
- * - refreshWhileRunning：running 态自刷新循环（列表/详情页）；fetcher 返回 false
- *   或抛错即停；返回 stop() 供主动终止
+ * - refreshWhileRunning：进行中（排队中/执行中）自刷新循环（列表/详情页）；fetcher
+ *   返回 false 或抛错即停；返回 stop() 供主动终止
+ *
+ * 执行记录的进行中状态有两种：queued（已受理、等待执行线程）与 running（执行中）。
+ * 对轮询而言二者等价——都还没出结果；本模块一律用 isExecutionActive 判定，不写死 running。
  */
 import { onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { caseApi, execApi, planApi, type ExecutionRecord, type ExecutionSummary } from '@/api'
 import { useFaviconStatus } from '@/composables/useFaviconStatus'
+import { isExecutionActive } from '@/utils/format'
 
 export interface ExecRecordLike {
   id: number
@@ -46,7 +50,9 @@ export function useExecutionRunner() {
 
   /**
    * 轮询执行记录直到终态或达上限。超限不抛错——resolve 最后一次记录
-   * （status 仍为 running），由调用方按「超时」语义处理。
+   * （status 仍为进行中：queued / running），由调用方按「超时」语义处理。
+   * 排队中（queued）还没出结果，与执行中一样继续轮询：只认 running 会在
+   * 排队阶段就 resolve，页面永远停在「排队中」。
    */
   function pollUntilDone(execId: number, opts: PollOptions = {}): Promise<ExecRecordLike> {
     const interval = opts.interval ?? 2000
@@ -57,7 +63,7 @@ export function useExecutionRunner() {
         count++
         try {
           const cur: ExecRecordLike = await execApi.get(execId, true)
-          if (cur.status === 'running' && count < maxPolls) {
+          if (isExecutionActive(cur.status) && count < maxPolls) {
             track(setTimeout(poll, interval))
           } else {
             resolve(cur)
@@ -72,8 +78,8 @@ export function useExecutionRunner() {
 
   /**
    * 单用例执行完整反馈：execute → 进度消息（不自动关）→ 轮询 → favicon 三态
-   * + 结果提示。返回最终记录（超时时 status 为 running）；execute 失败或轮询
-   * 网络错误在关闭进度消息、复位 favicon 后原样抛出。
+   * + 结果提示。返回最终记录（超时时 status 仍为进行中：queued / running）；
+   * execute 失败或轮询网络错误在关闭进度消息、复位 favicon 后原样抛出。
    * 环境严格绑定：执行环境=用例绑定环境，此处不再接收 envId。
    */
   async function runWithFeedback(
@@ -89,9 +95,14 @@ export function useExecutionRunner() {
       if (cur.status === 'success') {
         favicon.success()
         ElMessage.success(`执行通过：${cur.summary?.passed ?? 0}/${cur.summary?.total ?? 0}`)
-      } else if (cur.status === 'running') {
+      } else if (isExecutionActive(cur.status)) {
         favicon.reset()
         ElMessage.warning('执行超时，请到执行记录查看结果')
+      } else if (cur.status === 'interrupted') {
+        // 已中断＝进程重启/停机打断了执行：没有「N 项未通过」可报，直接说中断并带
+        // 后端给的原因；与失败同为未通过（红叉 favicon）
+        favicon.failed()
+        ElMessage.warning(cur.summary?.error ? `执行已中断：${cur.summary.error}` : '执行已中断')
       } else {
         favicon.failed()
         // 登录失败/环境异常等执行级错误直接带原因，用户无需进报告页排查
@@ -132,11 +143,12 @@ export function useExecutionRunner() {
         polls++
         const page = await execApi.list({ plan_id: planId, limit: 500, sort_by: 'id', order: 'desc' })
         const cur = page.items.filter((r) => r.id >= baseline)
-        const running = cur.filter((r) => r.status === 'running').length
-        if (running === 0 || polls >= maxPolls) {
+        // 未结束 = 排队中 + 执行中：排队中的成员同样要等，不能提前收尾
+        const active = cur.filter((r) => isExecutionActive(r.status)).length
+        if (active === 0 || polls >= maxPolls) {
           msg.close()
           const passed = cur.filter((r) => r.status === 'success').length
-          if (running > 0) {
+          if (active > 0) {
             favicon.reset()
             ElMessage.warning('执行超时，请到执行记录查看结果')
           } else if (passed === cur.length) {
@@ -157,8 +169,9 @@ export function useExecutionRunner() {
   }
 
   /**
-   * running 态自刷新循环：每隔 interval 执行一次 fetcher；fetcher 返回 false
-   * 或抛错即静默停止（刷新失败由调用方的加载逻辑兜底）。返回 stop()。
+   * 进行中（排队中/执行中）自刷新循环：每隔 interval 执行一次 fetcher；fetcher 返回
+   * false 或抛错即静默停止（刷新失败由调用方的加载逻辑兜底）。返回 stop()。
+   * 「还要不要继续」由调用方的 fetcher 决定（应基于 isExecutionActive）。
    */
   function refreshWhileRunning(fetcher: () => Promise<boolean>, opts: PollOptions = {}): () => void {
     let stopped = false

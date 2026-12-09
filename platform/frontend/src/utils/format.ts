@@ -31,12 +31,14 @@ export function formatRelativeTime(v?: string | null): string {
   return formatTime(v).slice(0, 10)
 }
 
-/** 执行状态 → el-tag type（null/加载中为 info；skipped 为 info；blocked 为 warning；非 success/running 一律 danger） */
+/** 执行状态 → el-tag type（null/加载中为 info；skipped 为 info；blocked/进行中为 warning；其余一律 danger） */
 export function execStatusType(s?: string): 'success' | 'warning' | 'danger' | 'info' {
   if (s === 'success') return 'success'
-  if (s === 'running') return 'warning'
+  // 进行中（排队中 / 执行中）同为琥珀：都还活着、会自己往下走，细分状态由文案区分
+  if (isExecutionActive(s)) return 'warning'
   if (s === 'blocked') return 'warning'
   if (s === 'skipped' || s === 'terminated' || s == null) return 'info'
+  // failed / interrupted 同按 danger：对用户都是「没通过」，文案区分
   return 'danger'
 }
 
@@ -48,7 +50,32 @@ export function execStatusText(s?: string): string {
   if (s === 'blocked') return '阻断'
   if (s === 'skipped') return '跳过'
   if (s === 'terminated') return '已终止'
+  if (s === 'queued') return '排队中'
+  if (s === 'interrupted') return '已中断'
   return s ?? '-'
+}
+
+/**
+ * 执行记录「进行中」判定：queued（已受理，等待执行线程）与 running（执行中）。
+ * 两者对前端是同一种状态——还没出结果：轮询续排、「是否还有在跑的记录」一律走这里，
+ * 不要再写 `status === 'running'`（排队中的记录会被当成已结束，轮询在排队阶段就停了）。
+ * 其余都是终态：success 通过；failed / interrupted 未通过（可断点续跑）；terminated 中性收尾。
+ */
+export function isExecutionActive(status?: string | null): boolean {
+  return status === 'queued' || status === 'running'
+}
+
+/**
+ * 用例列表「执行结果」列（last_exec_status，执行终态的回写）的排序权重：
+ * 通过 → 失败 → 已中断 → 已终止，其余（从未执行 / 未知）排最后。
+ * 已中断紧挨失败：都是没跑完，升序时和失败一起排在通过之后被优先看到。
+ */
+export function execStatusRank(status?: string | null): number {
+  if (status === 'success') return 0
+  if (status === 'failed') return 1
+  if (status === 'interrupted') return 2
+  if (status === 'terminated') return 3
+  return 4
 }
 
 /**
@@ -63,4 +90,4 @@ export function fileTimestamp(): string {
     `${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
   )
 }
-export default { formatTime, formatRelativeTime, execStatusType, execStatusText, fileTimestamp }
+export default { formatTime, formatRelativeTime, execStatusType, execStatusText, isExecutionActive, execStatusRank, fileTimestamp }

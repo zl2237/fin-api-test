@@ -43,10 +43,7 @@
           <el-option v-for="pl in plans" :key="pl.id" :label="pl.name" :value="pl.id" />
         </el-select>
         <el-select v-model="filterStatus" style="width: 140px" placeholder="状态" clearable>
-          <el-option label="通过" value="success" />
-          <el-option label="失败" value="failed" />
-          <el-option label="已终止" value="terminated" />
-          <el-option label="执行中" value="running" />
+          <el-option v-for="s in STATUS_OPTIONS" :key="s" :label="statusText(s)" :value="s" />
         </el-select>
         <el-date-picker
           v-model="filterRange"
@@ -112,7 +109,8 @@
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag :type="statusType(row.status)" effect="light">
-              <el-icon v-if="row.status === 'running'" class="is-loading"><Loading /></el-icon>
+              <!-- 进行中（排队中/执行中）带旋转图标：状态会自己变，与已结束的灰/红 tag 区分 -->
+              <el-icon v-if="isExecutionActive(row.status)" class="is-loading"><Loading /></el-icon>
               {{ statusText(row.status) }}
             </el-tag>
           </template>
@@ -244,7 +242,7 @@ import { Loading, WarningFilled, Timer, DataAnalysis, Operation } from '@element
 import { execApi, planApi, userApi, type ExecutionPlan, type ExecutionRecord, type SimpleUser } from '@/api'
 import { useAppStore } from '@/stores'
 import { storeToRefs } from 'pinia'
-import { formatTime, formatRelativeTime, execStatusType as statusType, execStatusText as statusText } from '@/utils/format'
+import { formatTime, formatRelativeTime, execStatusType as statusType, execStatusText as statusText, isExecutionActive } from '@/utils/format'
 import { useExecutionRunner } from '@/composables/useExecutionRunner'
 import { useFieldDict } from '@/composables/useFieldDict'
 import EmptyState from '@/components/EmptyState.vue'
@@ -376,6 +374,9 @@ function resetFilter() {
 }
 
 // 状态映射统一走 utils/format（execStatusType/execStatusText 的本地别名见顶部 import）
+// 状态筛选选项：顺序即下拉顺序（通过 → 失败 → 已中断 → 已终止 → 排队中 → 执行中），
+// 文案走 execStatusText 与状态列同源；执行记录新增状态只改这一处
+const STATUS_OPTIONS = ['success', 'failed', 'interrupted', 'terminated', 'queued', 'running']
 
 // 数据行快照 tooltip：只展示已配置字段（数据集动辄上百列，空单元格无展示意义）
 function dsRowItems(data: Record<string, any>): [string, any][] {
@@ -393,7 +394,7 @@ function formatDsVal(v: any): string {
   return String(v)
 }
 
-// 自动刷新：列表存在 running 记录时轮询，全部结束/刷新失败即停（间隔与详情页一致）
+// 自动刷新：列表存在进行中（排队中/执行中）记录时轮询，全部结束/刷新失败即停（间隔与详情页一致）
 const runner = useExecutionRunner()
 let stopRefresh: (() => void) | null = null
 
@@ -430,12 +431,12 @@ function startAutoRefresh() {
   stopRefresh = runner.refreshWhileRunning(async () => {
     const params = execListParams()
     if (!params) return true // 无项目上下文：跳过本轮，继续观察
-    // 静默刷新当前页（不动 loading），running 全部结束即停
+    // 静默刷新当前页（不动 loading），进行中的记录全部结束即停
     const res = await execApi.list(params)
     list.value = res.items
     total.value = res.total
-    // 没有 running 记录了，停止轮询
-    return list.value.some(e => e.status === 'running')
+    // 没有进行中（排队中/执行中）的记录了，停止轮询
+    return list.value.some(e => isExecutionActive(e.status))
   }, { interval: 3000 })
 }
 
@@ -457,8 +458,8 @@ async function load() {
     const res = await execApi.list(params)
     list.value = res.items
     total.value = res.total
-    // 存在执行中的记录则启动轮询，否则确保停止
-    if (list.value.some(e => e.status === 'running')) {
+    // 存在进行中（排队中/执行中）的记录则启动轮询，否则确保停止
+    if (list.value.some(e => isExecutionActive(e.status))) {
       startAutoRefresh()
     } else {
       stopAutoRefresh()

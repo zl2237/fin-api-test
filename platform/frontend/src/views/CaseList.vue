@@ -592,7 +592,7 @@ import Sortable from 'sortablejs'
 import { Rank, Folder, CaretRight, Search, WarningFilled, Timer, ArrowDown, EditPen, VideoPlay, Grid, MoreFilled } from '@element-plus/icons-vue'
 import { caseApi, caseGroupApi, userApi, scheduleApi, datasetApi, type TestCase, type CaseGroup, type SimpleUser, type TestSchedule, type DataSet } from '@/api'
 import { useAppStore } from '@/stores'
-import { formatTime, formatRelativeTime, execStatusText, execStatusType, fileTimestamp } from '@/utils/format'
+import { formatTime, formatRelativeTime, execStatusText, execStatusType, execStatusRank, fileTimestamp } from '@/utils/format'
 import { useGroupedTable, setGroupSwitchNotifier } from '@/composables/useGroupedTable'
 import { useGroupMasterDetail } from '@/composables/useGroupMasterDetail'
 import GroupManageDialog from '@/components/GroupManageDialog.vue'
@@ -638,14 +638,14 @@ const filteredList = computed(() => {
 
 // 表头排序（sortable="custom"）：作用在过滤后的全量列表，分组/分页下游自然继承排序，
 // 避免 el-table 默认前端排序只排当前页切片的假象；取消排序回到后端 sort_order（拖拽手序）
-// last_exec_status 按结果分组排序（通过→失败→终止→从未执行），升序即「先看通过的」
-const EXEC_RANK: Record<string, number> = { success: 0, failed: 1, terminated: 2 }
+// last_exec_status 按结果分组排序（通过→失败→已中断→已终止→从未执行），升序即「先看通过的」
+//（权重表见 utils/format.execStatusRank，与其余执行状态映射同处）
 const { onSortChange, sortProp, sorted: sortedList } = useClientSort(filteredList, {
   id: c => c.id,
   name: c => c.name,
   updated_at: c => c.updated_at ?? '',
   last_exec_at: c => c.last_exec_at ?? '',
-  last_exec_status: c => EXEC_RANK[c.last_exec_status ?? ''] ?? 3,
+  last_exec_status: c => execStatusRank(c.last_exec_status),
 }, (): void => tableSel.resetPages())
 
 // 多级分组表格：树构建 + 展开记忆 + 分组过滤/计数/可见行/组内分页（样板已收敛进 composable）。

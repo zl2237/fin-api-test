@@ -17,6 +17,7 @@ vi.mock('element-plus', () => {
 import { ElMessage } from 'element-plus'
 import { caseApi, execApi, planApi } from '@/api'
 import { useExecutionRunner, type ExecRecordLike } from '../useExecutionRunner'
+import { useFaviconStatus } from '../useFaviconStatus'
 
 /** 在真实组件 setup 中执行 composable（onUnmounted 需组件实例），返回 {结果, 卸载} */
 function withSetup<T>(composable: () => T): { result: T; unmount: () => void } {
@@ -68,6 +69,43 @@ describe('useExecutionRunner', () => {
     expect(mockedGet).toHaveBeenCalledTimes(3)
   })
 
+  it('pollUntilDone：排队中（queued）与执行中同样继续轮询，出终态才 resolve', async () => {
+    mockedGet
+      .mockResolvedValueOnce(rec('queued'))
+      .mockResolvedValueOnce(rec('queued'))
+      .mockResolvedValueOnce(rec('running'))
+      .mockResolvedValueOnce(rec('success'))
+    const { result } = withSetup(() => useExecutionRunner())
+    const p = result.pollUntilDone(7, { interval: 10 })
+    await vi.advanceTimersByTimeAsync(10)
+    await vi.advanceTimersByTimeAsync(10)
+    await vi.advanceTimersByTimeAsync(10)
+    // 两次排队中 + 一次执行中都没停：若把 queued 当终态，这里只会请求 1 次
+    expect(mockedGet).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(10)
+    await expect(p).resolves.toMatchObject({ status: 'success' })
+    expect(mockedGet).toHaveBeenCalledTimes(4)
+  })
+
+  it('pollUntilDone：已中断（interrupted）是终态，立即 resolve 不再轮询', async () => {
+    mockedGet.mockResolvedValueOnce(rec('running')).mockResolvedValueOnce(rec('interrupted'))
+    const { result } = withSetup(() => useExecutionRunner())
+    const p = result.pollUntilDone(7, { interval: 10 })
+    await vi.advanceTimersByTimeAsync(10)
+    await vi.advanceTimersByTimeAsync(10)
+    await expect(p).resolves.toMatchObject({ status: 'interrupted' })
+    expect(mockedGet).toHaveBeenCalledTimes(2)
+  })
+
+  it('pollUntilDone：达上限仍在排队 → resolve 最后一次 queued 记录（不抛错）', async () => {
+    mockedGet.mockResolvedValue(rec('queued'))
+    const { result } = withSetup(() => useExecutionRunner())
+    const p = result.pollUntilDone(7, { interval: 10, maxPolls: 2 })
+    await vi.advanceTimersByTimeAsync(100)
+    await expect(p).resolves.toMatchObject({ status: 'queued' })
+    expect(mockedGet).toHaveBeenCalledTimes(2)
+  })
+
   it('pollUntilDone：网络错误 reject', async () => {
     mockedGet.mockRejectedValue(new Error('boom'))
     const { result } = withSetup(() => useExecutionRunner())
@@ -103,6 +141,42 @@ describe('useExecutionRunner', () => {
     await vi.advanceTimersByTimeAsync(50)
     await expect(p2).resolves.toMatchObject({ status: 'failed' })
     expect(ElMessage.warning).toHaveBeenCalledWith('执行失败：4 项未通过（登录失败）')
+  })
+
+  it('runWithFeedback：排队期间一路轮询、favicon 保持旋转；排队中超时 → 超时提示 + favicon 复位', async () => {
+    mockedExecute.mockResolvedValue(rec('queued'))
+    mockedGet.mockResolvedValue(rec('queued'))
+    const fav = useFaviconStatus()
+    const { result } = withSetup(() => useExecutionRunner())
+    const p = result.runWithFeedback(1, { interval: 10, maxPolls: 3 })
+    await vi.advanceTimersByTimeAsync(10)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(mockedGet).toHaveBeenCalledTimes(2)
+    expect(fav.state).toBe('running') // 排队中还没出结果：旋转图标不撤
+    await vi.advanceTimersByTimeAsync(50)
+    await expect(p).resolves.toMatchObject({ status: 'queued' })
+    expect(ElMessage.warning).toHaveBeenCalledWith('执行超时，请到执行记录查看结果')
+    expect(fav.state).toBe('default')
+  })
+
+  it('runWithFeedback：已中断（interrupted）→ 红叉 favicon + 中断提示（有原因带原因）', async () => {
+    const fav = useFaviconStatus()
+    mockedExecute.mockResolvedValue(rec('running'))
+    mockedGet.mockResolvedValueOnce(rec('interrupted', { error: '服务重启，执行被中断' }))
+    const { result } = withSetup(() => useExecutionRunner())
+    const p1 = result.runWithFeedback(1, { interval: 10 })
+    await vi.advanceTimersByTimeAsync(20)
+    await expect(p1).resolves.toMatchObject({ status: 'interrupted' })
+    expect(fav.state).toBe('failed')
+    expect(ElMessage.warning).toHaveBeenCalledWith('执行已中断：服务重启，执行被中断')
+
+    // 后端没给原因：只报中断，不套「N 项未通过」（被打断的执行没有这个数）
+    mockedGet.mockResolvedValueOnce(rec('interrupted'))
+    const p2 = result.runWithFeedback(1, { interval: 10 })
+    await vi.advanceTimersByTimeAsync(20)
+    await expect(p2).resolves.toMatchObject({ status: 'interrupted' })
+    expect(ElMessage.warning).toHaveBeenCalledWith('执行已中断')
+    expect(ElMessage.warning).not.toHaveBeenCalledWith(expect.stringContaining('项未通过'))
   })
 
   it('refreshWhileRunning：fetcher 返回 true 继续 / false 停止 / 抛错静默停止 / stop() 主动终止', async () => {
@@ -164,6 +238,32 @@ describe('useExecutionRunner', () => {
       const p = result.runPlanWithFeedback(3, '冒烟方案', { interval: 10, maxPolls: 2 })
       await vi.advanceTimersByTimeAsync(50)
       await expect(p).resolves.toMatchObject([{ status: 'running' }])
+      expect(ElMessage.warning).toHaveBeenCalledWith('执行超时，请到执行记录查看结果')
+    })
+
+    it('成员排队中（queued）：仍算未结束继续轮询；已中断（interrupted）计入未通过', async () => {
+      mockedPlanExecute.mockResolvedValue([prec(11, 'queued'), prec(12, 'queued')])
+      mockedList
+        .mockResolvedValueOnce(page([prec(11, 'running'), prec(12, 'queued')])) // 还有排队成员 → 不收尾
+        .mockResolvedValueOnce(page([prec(11, 'success'), prec(12, 'interrupted')])) // 全部终态
+      const { result } = withSetup(() => useExecutionRunner())
+      const p = result.runPlanWithFeedback(3, '冒烟方案', { interval: 10 })
+      await vi.advanceTimersByTimeAsync(10)
+      expect(mockedList).toHaveBeenCalledTimes(1)
+      expect(ElMessage.warning).not.toHaveBeenCalled() // 第一次轮询后不能提前出结论
+      await vi.advanceTimersByTimeAsync(10)
+      await expect(p).resolves.toMatchObject([{ status: 'success' }, { status: 'interrupted' }])
+      expect(mockedList).toHaveBeenCalledTimes(2)
+      expect(ElMessage.warning).toHaveBeenCalledWith('方案「冒烟方案」执行完成：1/2 通过，1 未通过')
+    })
+
+    it('超时：达上限仍有排队中成员 → 超时提示', async () => {
+      mockedPlanExecute.mockResolvedValue([prec(11, 'queued')])
+      mockedList.mockResolvedValue(page([prec(11, 'queued')]))
+      const { result } = withSetup(() => useExecutionRunner())
+      const p = result.runPlanWithFeedback(3, '冒烟方案', { interval: 10, maxPolls: 2 })
+      await vi.advanceTimersByTimeAsync(50)
+      await expect(p).resolves.toMatchObject([{ status: 'queued' }])
       expect(ElMessage.warning).toHaveBeenCalledWith('执行超时，请到执行记录查看结果')
     })
 

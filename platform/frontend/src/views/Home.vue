@@ -104,7 +104,7 @@
                 @click="onDeckCard(r)"
               >
                 <span :class="['exec-dot', `is-${r.status}`]">
-                  <el-icon v-if="r.status === 'running'" class="is-loading"><Loading /></el-icon>
+                  <el-icon v-if="isExecutionActive(r.status)" class="is-loading"><Loading /></el-icon>
                 </span>
                 <el-tooltip :content="r.case_name || `#${r.case_id}`" placement="top" popper-class="app-tip">
                   <span class="exec-name">{{ r.case_name || `#${r.case_id}` }}</span>
@@ -113,7 +113,7 @@
                   <span class="exec-env">{{ r.env_name || `环境#${r.env_id}` }}</span>
                 </el-tooltip>
                 <span class="exec-summary" :class="`is-${r.status}`">
-                  {{ r.status === 'running' ? `${r.summary?.total ?? '?'} 步` : `${r.summary?.passed ?? 0}/${r.summary?.total ?? 0}` }}
+                  {{ execSummaryText(r) }}
                 </span>
                 <el-tooltip :content="formatTime(r.started_at)" placement="top" popper-class="app-tip">
                   <span class="exec-time">{{ formatRelativeTime(r.started_at) }}</span>
@@ -139,7 +139,7 @@
                 @click="router.push(`/reports/${r.id}`)"
               >
                 <span :class="['exec-dot', `is-${r.status}`]">
-                  <el-icon v-if="r.status === 'running'" class="is-loading"><Loading /></el-icon>
+                  <el-icon v-if="isExecutionActive(r.status)" class="is-loading"><Loading /></el-icon>
                 </span>
                 <el-tooltip :content="r.case_name || `#${r.case_id}`" placement="top" popper-class="app-tip">
                   <span class="exec-name">{{ r.case_name || `#${r.case_id}` }}</span>
@@ -148,7 +148,7 @@
                   <span class="exec-env">{{ r.env_name || `环境#${r.env_id}` }}</span>
                 </el-tooltip>
                 <span class="exec-summary" :class="`is-${r.status}`">
-                  {{ r.status === 'running' ? `${r.summary?.total ?? '?'} 步` : `${r.summary?.passed ?? 0}/${r.summary?.total ?? 0}` }}
+                  {{ execSummaryText(r) }}
                 </span>
                 <el-tooltip :content="formatTime(r.started_at)" placement="top" popper-class="app-tip">
                   <span class="exec-time">{{ formatRelativeTime(r.started_at) }}</span>
@@ -215,7 +215,7 @@ import { ElMessage } from 'element-plus'
 import { useAppStore } from '@/stores'
 import { homeApi } from '@/api'
 import type { HomeRecentExec } from '@/api'
-import { formatTime, formatRelativeTime, execStatusText as statusText, execStatusType as statusTagType } from '@/utils/format'
+import { formatTime, formatRelativeTime, execStatusText as statusText, execStatusType as statusTagType, isExecutionActive } from '@/utils/format'
 import { quickRun, quickRunLocation, quickRunMessage } from '@/utils/runCase'
 import { useCountUp } from '@/composables/useCountUp'
 import EmptyState from '@/components/EmptyState.vue'
@@ -265,6 +265,14 @@ watch(recentExecs, (v) => { deck.value = [...v] })
 // 没有到达反馈时翻牌视觉上像「没反应」——高亮一下明确告知已置顶
 const arrivedId = ref<number | null>(null)
 let arrivedTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 卡片摘要：进行中结果未出——排队中连总步数都还没有（卡面无状态文字，直接报状态）；
+ *  执行中只报总步数；已结束报 通过数/总数 */
+function execSummaryText(r: HomeRecentExec): string {
+  if (r.status === 'queued') return statusText(r.status)
+  if (isExecutionActive(r.status)) return `${r.summary?.total ?? '?'} 步`
+  return `${r.summary?.passed ?? 0}/${r.summary?.total ?? 0}`
+}
 
 function onDeckCard(r: HomeRecentExec) {
   const idx = deck.value.findIndex(d => d.id === r.id)
@@ -506,7 +514,8 @@ function openGuide() {
   cursor: pointer;
   font-size: 13px;
 }
-/* 卡面状态识别：左侧 4px 色条 + 状态色底（通过绿 / 失败红 / 执行中琥珀 / 终止灰）。
+/* 卡面状态识别：左侧 4px 色条 + 状态色底（通过绿 / 失败红 / 进行中琥珀（排队中·执行中）/
+   已中断灰底红条 / 终止灰）。
    同名用例批量执行时（名字状态全同）翻牌也能一眼分辨；
    底色浓度须 ≥10%（5% 掺白后 rgb≈249,252,250 肉眼即纯白，不可辨）；
    色条用 ::before 而非 border/box-shadow，避免与 hover/arrived 的边框、阴影声明互相覆盖 */
@@ -530,11 +539,21 @@ function openGuide() {
   background: color-mix(in srgb, var(--app-danger) 12%, var(--app-card-solid));
 }
 .deck-card.is-failed::before { background: var(--app-danger); }
+/* 进行中：排队中与执行中同一副琥珀面孔（都还活着、会自己往下走） */
+.deck-card.is-queued,
 .deck-card.is-running {
   border-color: color-mix(in srgb, var(--app-warn-accent) 60%, var(--app-border));
   background: color-mix(in srgb, var(--app-warn-accent) 16%, var(--app-card-solid));
 }
+.deck-card.is-queued::before,
 .deck-card.is-running::before { background: var(--app-warn-accent); }
+/* 已中断（进程重启/停机打断）：同属未通过，但须与失败卡区分——卡面没有状态文字，
+   颜色是唯一的状态信号。灰底取「被外力停下」之意（同已终止），红条红字保留「未通过」 */
+.deck-card.is-interrupted {
+  border-color: color-mix(in srgb, var(--app-danger) 45%, var(--app-border));
+  background: color-mix(in srgb, var(--app-text-faint) 8%, var(--app-card-solid));
+}
+.deck-card.is-interrupted::before { background: var(--app-danger); }
 .deck-card.is-terminated {
   border-color: color-mix(in srgb, var(--app-text-faint) 45%, var(--app-border));
   background: color-mix(in srgb, var(--app-text-faint) 8%, var(--app-card-solid));
@@ -594,7 +613,11 @@ function openGuide() {
 }
 .exec-dot.is-success { background: var(--app-success); }
 .exec-dot.is-failed { background: var(--app-danger); }
+/* 已中断：空心红环（未填满＝没跑完），与失败的实心红点区分 */
+.exec-dot.is-interrupted { background: transparent; box-shadow: inset 0 0 0 2px var(--app-danger); }
+.exec-dot.is-queued,
 .exec-dot.is-running { background: transparent; }
+.exec-dot.is-queued .el-icon,
 .exec-dot.is-running .el-icon { font-size: 13px; color: var(--app-warn-text); }
 .exec-name {
   flex: 1;
@@ -617,7 +640,8 @@ function openGuide() {
   padding: 1px 6px;
 }
 .exec-summary { flex-shrink: 0; font-size: 12px; color: var(--app-text-muted); font-variant-numeric: tabular-nums; }
-.exec-summary.is-failed { color: var(--app-danger-text); }
+.exec-summary.is-failed,
+.exec-summary.is-interrupted { color: var(--app-danger-text); }
 .exec-summary.is-success { color: var(--app-success-text); }
 .exec-time { flex-shrink: 0; min-width: 64px; text-align: right; font-size: 12px; color: var(--app-text-faint); }
 /* 执行编号：每条记录唯一，是同名用例数据里唯一必变的辨识位（行尾右对齐，等宽数字对齐） */
