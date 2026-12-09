@@ -13,7 +13,7 @@ import re
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from utils.exceptions import CipherError
+from app.core.exceptions import CipherError
 
 from app.services.cipher_service import (
     CIPHER_BLOCK_SIZE,

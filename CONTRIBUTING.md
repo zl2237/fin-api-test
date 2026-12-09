@@ -49,9 +49,9 @@ npm run test
 - 健康检查：`GET /api/health`（免登录）——数据库不可用返回 503；模型与库结构有出入时状态为 `degraded`
 - 日志：统一进标准输出；每个请求带 `X-Request-ID`（响应头里能拿到），报错时提供给管理员即可在日志里对上——
   同一个 ID 能找到访问日志、带完整堆栈（已脱敏）的错误日志
-- 出站请求 / 响应体默认**不进日志**（里面有被测系统的口令和业务数据）：`LOG_HTTP_TRAFFIC=true` 才记，排障时临时打开
-- 写日志一律用 `logging`：根目录的共享模块记在 `api_auto` 上（`utils.log_util.get_logger()`），
-  别按模块名新建 logger——`setup_logging` 是按名字压住出站 HTTP 那些行的
+- 出站请求 / 响应体、业务库 SQL 默认**不进日志**（里面有被测系统的口令和业务数据）：`LOG_HTTP_TRAFFIC=true` 才记，排障时临时打开
+- 写日志一律用 `logging`，每个模块 `logging.getLogger(__name__)`；`core/logging.py` 的 `TRAFFIC_LOGGERS` 是出站流量
+  那几个模块的名单，`setup_logging` 按它压级别——别在名单之外的模块里重复记这些内容
 - 配置：全部环境变量只在 `platform/backend/app/core/settings.py` 里读取与校验，清单见 `.env.example`
 
 ## 架构约定（由测试守卫，提交前请确认未破坏）

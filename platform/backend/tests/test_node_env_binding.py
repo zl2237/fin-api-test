@@ -179,7 +179,7 @@ class TestExecuteNodeWithNodeEnv:
     def test_retry_limit_taken_from_node_env(self, monkeypatch):
         """重试上限随节点环境（node_retry_count=1，首败一重试后成功）"""
         import app.engine.dag_executor as de
-        from utils.exceptions import HttpStatusError
+        from app.core.exceptions import HttpStatusError
         node_env = SimpleNamespace(id=9, variables={}, timeout=8,
                                    node_retry_count=1, node_retry_interval=0.01)
         flaky = {"n": 0}

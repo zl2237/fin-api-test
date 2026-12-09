@@ -15,7 +15,7 @@ from copy import deepcopy
 from datetime import datetime
 from types import SimpleNamespace
 
-import db.db_client as db_client_module
+import app.core.db_client as db_client_module
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa

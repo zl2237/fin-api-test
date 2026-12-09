@@ -4,13 +4,13 @@ pymysql 默认 connect_timeout=10、读写不超时：被测业务库一旦慢�
 网络黑洞，执行线程会永久阻塞在 cursor.execute 上，「终止」只在节点边界生效，
 也就终止不了。
 """
-from db.db_client import (
+from app.core.db_client import (
     CONNECT_TIMEOUT_SECONDS,
     READ_TIMEOUT_SECONDS,
     WRITE_TIMEOUT_SECONDS,
     DBClient,
 )
-import db.db_client as db_client_module
+import app.core.db_client as db_client_module
 
 
 def test_connect_passes_timeouts(monkeypatch):
@@ -42,7 +42,7 @@ def test_timeouts_are_bounded_and_generous():
 
 
 def test_connection_error_is_wrapped_as_db_query_error(monkeypatch):
-    from utils.exceptions import DBQueryError
+    from app.core.exceptions import DBQueryError
 
     def fake_connect(**kwargs):
         raise OSError(2003, "Can't connect to MySQL server")

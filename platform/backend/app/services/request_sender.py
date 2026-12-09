@@ -21,7 +21,7 @@ import base64
 import json
 from typing import Any
 
-from utils.exceptions import (
+from ..core.exceptions import (
     AuthError,
     BusinessError,
     CipherError,
@@ -30,10 +30,7 @@ from utils.exceptions import (
     JsonParseError,
 )
 
-from .. import (
-    models,
-    path_setup,  # noqa: F401  确保 utils 可导入（sys.path 指向本仓根）
-)
+from .. import models
 from ..engine.nested_path import get_nested_value
 from ..services.cipher_service import (
     DEFAULT_SEGMENT_SIZE,

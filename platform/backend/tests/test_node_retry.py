@@ -16,7 +16,7 @@ import pytest
 import app.engine.dag_executor as de
 from tests.test_execute_node import FakeDb, MemorySink, _api, _config, _executor
 
-from utils.exceptions import HttpStatusError
+from app.core.exceptions import HttpStatusError
 
 
 class FlakyHttpClient:

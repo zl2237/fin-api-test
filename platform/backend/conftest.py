@@ -4,10 +4,8 @@
 """
 import logging
 import os
-import sys
 import threading
 import time
-from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, event
@@ -23,13 +21,6 @@ os.environ.setdefault("DB_PASSWORD", "test")
 os.environ.setdefault("PYTHON_DOTENV_DISABLED", "1")
 # 文档入口默认关闭；测试进程显式打开，用来验证「打开时」的真实应用（关闭时另建最小应用验证）
 os.environ.setdefault("DOCS_ENABLED", "true")
-
-# 仓库根加入 sys.path（与 app/path_setup.py 同法）：app.services.notifier 等模块
-# 延迟 import 的 utils.wecom_util 依赖根目录在路径上；不注入的话测试环境下
-# `utils` 可能解析到其他项目的同名包（命名空间包），patch 目标解析会失败
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
-if str(_PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PROJECT_ROOT))
 
 
 def _memory_sqlite_engine() -> Engine:
@@ -113,12 +104,12 @@ def pytest_runtest_teardown(item):
 @pytest.fixture()
 def restore_root_logger():
     """core/logging.setup_logging 会接管根 logger（启动流程里会调用）：测完还原，不影响 pytest 的日志捕获。"""
-    from app.core.logging import SHARED_LOGGER
-
     root = logging.getLogger()
     access = logging.getLogger("uvicorn.access")
-    shared = logging.getLogger(SHARED_LOGGER)
-    saved = (list(root.handlers), root.level, access.propagate, shared.level)
+    from app.core.logging import TRAFFIC_LOGGERS
+
+    traffic = {name: logging.getLogger(name).level for name in TRAFFIC_LOGGERS}
+    saved = (list(root.handlers), root.level, access.propagate, traffic)
     yield
     for handler in list(root.handlers):
         root.removeHandler(handler)
@@ -126,7 +117,8 @@ def restore_root_logger():
         root.addHandler(handler)
     root.setLevel(saved[1])
     access.propagate = saved[2]
-    shared.setLevel(saved[3])
+    for name, level in saved[3].items():
+        logging.getLogger(name).setLevel(level)
 
 
 @pytest.fixture()

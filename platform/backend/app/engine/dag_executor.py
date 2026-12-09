@@ -23,12 +23,9 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 # 复用现有项目代码（异常分类已收敛至 services.request_sender）
-from utils.http_client import HttpClient
+from ..core.http_client import HttpClient
 
-from .. import (
-    models,
-    path_setup,  # noqa: F401
-)
+from .. import models
 from ..crud.executions import touch_case_last_exec
 from ..services.cipher_service import build_assertion_cipher_ctx
 from ..services.contract_sync import node_contract_gaps

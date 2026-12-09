@@ -25,9 +25,9 @@ from datetime import datetime, timezone
 _request_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("request_id", default=None)
 
 ACCESS_LOGGER = "app.access"
-# 根目录的共享模块（utils.http_client、db.db_client、utils.generator_util…）都把日志记在这个名字上
-# （utils/log_util.get_logger）。出站 HTTP 的「请求头 / 请求体 / 响应体」就在其中
-SHARED_LOGGER = "api_auto"
+# 出站流量记在这两个 logger 上：HTTP 的请求头 / 请求体 / 响应体、业务库的 SQL 与参数。
+# 里面有被测系统的口令和业务数据，默认只留 WARNING 及以上（log_http_traffic 打开才全量记）
+TRAFFIC_LOGGERS = ("app.core.http_client", "app.core.db_client")
 # 请求 ID 的合法形态：字母、数字、连字符、下划线、点；超长或含其它字符的一律换成新生成的
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
@@ -150,9 +150,9 @@ def setup_logging(*, log_format: str = "text", level: str = "INFO",
       Starlette 会把异常再抛一次，uvicorn 记下的那份堆栈里有 SQL 参数
     - uvicorn 的访问日志关掉，由 RequestContextMiddleware 记一行带请求 ID 的
       （否则同一个请求两条访问日志，还只有一条能对上其它日志）
-    - 出站 HTTP（共享模块记在 api_auto 上）默认只留 WARNING 及以上：请求 / 响应体里有被测系统的
-      口令和业务数据；log_http_traffic=True 时全量记（按键名脱敏）。根 logger 调到 INFO 之后，
-      不压住它的话这些行会默认全部落盘
+    - 出站流量（app.core.http_client、app.core.db_client）默认只留 WARNING 及以上：请求 / 响应体、
+      业务库 SQL 里有被测系统的口令和业务数据；log_http_traffic=True 时全量记（按键名脱敏）。
+      根 logger 调到 INFO 之后，不压住它们的话这些行会默认全部落盘
     """
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter() if log_format == "json" else TextFormatter())
@@ -175,8 +175,8 @@ def setup_logging(*, log_format: str = "text", level: str = "INFO",
             if not any(isinstance(f, RedactingFilter) for f in uvicorn_handler.filters):
                 uvicorn_handler.addFilter(RedactingFilter())
 
-    logging.getLogger(SHARED_LOGGER).setLevel(
-        logging.DEBUG if log_http_traffic else logging.WARNING)
+    for name in TRAFFIC_LOGGERS:
+        logging.getLogger(name).setLevel(logging.DEBUG if log_http_traffic else logging.WARNING)
 
 
 class RequestContextMiddleware:
