@@ -128,28 +128,29 @@ frontend-lint:
 # 审计要直连官方源，网络不通时也挂不住 runner。以后要让它拦发布：改回 stage: lint 并去掉 allow_failure
 backend-audit:
   stage: audit
-  timeout: 20 minutes
+  timeout: 10 minutes
   image: python:3.12-slim
   allow_failure: true
   script:
-    - pip install --require-hashes -r platform/backend/requirements.lock -i $PIP_INDEX
     - pip install pip-audit -i $PIP_INDEX
-    # 审的是按锁文件装出来的环境（pip 自身的告警与本项目无关，忽略）
-    - pip-audit --ignore-vuln PYSEC-2026-3721 || echo "[audit] 后端依赖存在已知漏洞，见上表"
+    # 直接审锁文件里钉死的版本，不安装项目依赖：整套依赖有 650MB，镜像源慢时光安装就能跑满超时
+    # （12-09 就是这样超时，让流水线带上警告的）。审的正是部署会装的那一份
+    - grep -E '^[A-Za-z0-9][A-Za-z0-9._-]*==' platform/backend/requirements.lock | sed -E 's/[ ;\\].*$//' > locked.txt
+    # 漏洞库只有官方源（PyPI / OSV）：有已知漏洞、或者连不上，都只报告，见上面的输出
+    - pip-audit -r locked.txt --no-deps --disable-pip || echo "[audit] 后端依赖存在已知漏洞，或漏洞库连不上，见上表"
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
 
 frontend-audit:
   stage: audit
-  timeout: 20 minutes
+  timeout: 10 minutes
   image: node:20-alpine
   allow_failure: true
   script:
+    # npm audit 只读 package-lock.json，不需要 npm ci
     - cd platform/frontend
-    - npm config set registry $NPM_REGISTRY
-    - npm ci
     # npm audit 的数据端点只有官方源有，npmmirror 不支持
-    - npm audit --registry=https://registry.npmjs.org --audit-level=moderate || echo "[audit] 前端依赖存在已知漏洞，见上表"
+    - npm audit --registry=https://registry.npmjs.org --audit-level=moderate || echo "[audit] 前端依赖存在已知漏洞，或漏洞库连不上，见上表"
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
 

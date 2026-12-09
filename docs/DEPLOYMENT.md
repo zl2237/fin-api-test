@@ -32,7 +32,7 @@ lint（backend-lint: ruff + 依赖锁文件体检；
   → deploy（见下）
   → notify（企微群通知成功/失败，失败附日志摘要）
   → audit（backend-audit / frontend-audit: 依赖漏洞审计，只报告不阻塞；排在部署之后，
-           不占发布前的排队，单个作业最多 20 分钟）
+           不占发布前的排队。直接审锁文件、不装依赖，通常各一两分钟，单个作业最多 10 分钟）
 ```
 
 > runner（部署机上 docker 容器 gitlab-runner）**单并发**（max_builds=1）：两平台推送同时到达时排队串行，deploy「没触发」多半是在排队。

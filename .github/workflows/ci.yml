@@ -79,16 +79,18 @@ jobs:
     name: Backend Dependency Audit (pip-audit, report only)
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install --require-hashes -r platform/backend/requirements.lock
+      # Audit the pinned versions straight from the lock file: no project dependencies are installed
+      # (same approach as .gitlab-ci.yml)
+      - run: |
+          grep -E '^[A-Za-z0-9][A-Za-z0-9._-]*==' platform/backend/requirements.lock | sed -E 's/[ ;\\].*$//' > locked.txt
       - run: pip install pip-audit
-      # 审的是按锁文件装出来的环境（pip 自身的告警与本项目无关，忽略）
-      - run: pip-audit --ignore-vuln PYSEC-2026-3721 || echo "known vulnerabilities, see table above"
+      - run: pip-audit -r locked.txt --no-deps --disable-pip || echo "known vulnerabilities, see table above"
 
   frontend-check:
     name: Frontend Typecheck & Build
@@ -127,7 +129,7 @@ jobs:
     name: Frontend Dependency Audit (npm audit, report only)
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 20
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: platform/frontend
@@ -136,5 +138,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci
+      # npm audit reads package-lock.json only; no npm ci needed
       - run: npm audit --audit-level=moderate || echo "known vulnerabilities, see table above"
