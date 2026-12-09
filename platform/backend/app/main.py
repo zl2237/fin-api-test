@@ -128,7 +128,7 @@ def on_startup():
     setup_logging(log_format=settings.log_format, level=settings.log_level,
                   log_http_traffic=settings.log_http_traffic)
     _check_config()
-    init_db()
+    _init_database()
     _check_schema()
     _ensure_default_admin()
     _cleanup_old_executions()
@@ -138,6 +138,20 @@ def on_startup():
         _reconcile_running_executions()
     # 定时任务调度器：未安装 APScheduler 时优雅降级（available=False，功能关闭不报错）
     scheduler_service.start()
+
+
+def _init_database():
+    """建表 / 迁移。连不上库、账号没权限、迁移出错时服务必须起不来——半可用的服务比不可用更危险
+    （接口全 500，而人以为什么都好）；部署脚本重启后会请求健康检查，当场判失败。
+    异常照旧抛出（启动中断），但先用一句话写明原因：SQLAlchemy 的异常带 orig（驱动原始报错），
+    它才是原因所在；只取第一行，驱动报错里不会带密码"""
+    try:
+        init_db()
+    except Exception as e:
+        reason = getattr(e, "orig", None) or e
+        logger.error("[启动失败] 数据库初始化失败（连不上、账号无权限或迁移出错）：%s",
+                     str(reason).splitlines()[0][:300])
+        raise
 
 
 def _check_schema():
@@ -241,7 +255,9 @@ _FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 _HAS_FRONTEND = (_FRONTEND_DIST / "index.html").is_file()
 
 
-@app.get("/", include_in_schema=_HAS_FRONTEND is False)
+# 根路由不进 OpenAPI：否则接口文档会随「本机有没有前端构建产物」而变——开发机上有 dist（不注册根路由），
+# CI 的干净检出里没有（注册），同一个提交的漂移检查结果就不一样
+@app.get("/", include_in_schema=False)
 def root():
     if _HAS_FRONTEND:
         return FileResponse(_FRONTEND_DIST / "index.html")

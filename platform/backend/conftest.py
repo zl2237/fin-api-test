@@ -102,7 +102,9 @@ def app_client(make_sqlite_engine, monkeypatch):
         monkeypatch.setattr(module, "SessionLocal", factory)
     monkeypatch.setattr(database, "engine", engine)
 
-    user = models.User(id=1, username="tester", name="测试员", role="admin")
+    # must_change_password 要显式给：列上的默认值只有入库才有，临时对象上是 None，
+    # 回显当前用户的接口（/api/auth/me）会因为校验不过而 500
+    user = models.User(id=1, username="tester", name="测试员", role="admin", must_change_password=False)
     app.dependency_overrides[get_current_user] = lambda: user
     try:
         yield SimpleNamespace(app=app, client=TestClient(app, raise_server_exceptions=False),

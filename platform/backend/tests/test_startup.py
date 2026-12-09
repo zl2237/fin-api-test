@@ -7,6 +7,7 @@
 from dataclasses import replace
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from app import main as app_main
 from app import models
@@ -56,6 +57,24 @@ class TestStartup:
             pass
         assert boot == []  # 配置不合法就不该往下走：调度器没有启动
 
+    def test_unreachable_database_stops_startup_and_says_why(self, boot, app_client, restore_root_logger, monkeypatch, capsys):
+        def cannot_connect():
+            raise OperationalError(
+                "SELECT 1", {},
+                orig=Exception("(2003, \"Can't connect to MySQL server on '10.0.0.9:3306'\")"))
+
+        monkeypatch.setattr(app_main, "init_db", cannot_connect)
+        capsys.readouterr()
+        with pytest.raises(OperationalError), app_client.client:
+            pass
+        assert boot == []  # 库都连不上，不往下走到调度器
+        lines = [line for line in capsys.readouterr().out.splitlines() if "[启动失败]" in line]
+        assert len(lines) == 1
+        assert "[启动失败] 数据库初始化失败" in lines[0]
+        # 写的是驱动报错的第一行；不带 SQL 和堆栈（那些留在抛出的异常里）
+        assert "Can't connect to MySQL server on '10.0.0.9:3306'" in lines[0]
+        assert "SELECT 1" not in lines[0]
+
     def test_schema_drift_is_logged_and_visible_in_health(self, boot, app_client, restore_root_logger, monkeypatch, capsys):
         def init_with_a_missing_column():
             models.Base.metadata.create_all(app_client.engine)
@@ -94,6 +113,13 @@ class TestRequestsThroughTheRealStack:
         client = app_client.client
         assert client.get("/api/projects").status_code == 401
         assert client.get("/api/health").status_code == 200
+
+    def test_the_login_stand_in_is_a_complete_user_record(self, app_client):
+        """替身用户要能被当成真实用户序列化（列有默认值，但没入库的临时对象拿不到默认值）：
+        否则凡是回显当前用户的接口，在所有用 app_client 的测试里都是 500"""
+        me = app_client.client.get("/api/auth/me")
+        assert me.status_code == 200, me.text
+        assert (me.json()["username"], me.json()["must_change_password"]) == ("tester", False)
 
     def test_unhandled_exception_on_a_real_route(self, boot, app_client, monkeypatch):
         def boom(*_args, **_kwargs):
