@@ -19,7 +19,7 @@ ddddocr>=1.5.5
 # 验证码图预处理（二值化放大，识别率翻倍）；缺失时降级原图直读
 Pillow>=10.0.0
 # 平台直接用到的基础库
-requests>=2.33.0
+requests>=2.34.2
 pymysql>=1.1.1
 PyYAML>=6.0.1
 # MySQL 8.x 默认认证插件 caching_sha2_password 需要 cryptography 做 RSA 加密
