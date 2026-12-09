@@ -4,11 +4,13 @@
 本批改动了启动流程的每一环（日志初始化、配置校验、结构对账、初始管理员、调度器），
 也改了请求经过的每一层（请求 ID 中间件、全局错误处理器、鉴权依赖），这里从外面整体验一遍。
 """
+import logging
 from dataclasses import replace
 
 import pytest
 from sqlalchemy.exc import OperationalError
 
+from app import database
 from app import main as app_main
 from app import models
 from app.routers import health as health_module
@@ -29,6 +31,20 @@ def boot(app_client, monkeypatch):
     health_module.last_schema_check.clear()
     health_module.last_schema_check.update(ok=True, missing_tables=[], missing_columns={})
     return calls
+
+
+@pytest.fixture()
+def real_init_db(app_client, monkeypatch):
+    """和 boot 一样截掉会碰真实环境的步骤，只有数据库初始化走真实的 init_db()：
+    它会在本进程内执行 alembic/env.py，要验证的正是这一步会不会接管日志"""
+    monkeypatch.setattr(app_main, "SessionLocal", app_client.factory)
+    monkeypatch.setattr(database, "engine", app_client.engine)
+    monkeypatch.setattr(health_module, "engine", app_client.engine)
+    monkeypatch.setattr(scheduler_service, "_scheduler", None)
+    monkeypatch.setattr(scheduler_service, "start", lambda: setattr(scheduler_service, "_scheduler", object()))
+    monkeypatch.setattr(scheduler_service, "shutdown", lambda: setattr(scheduler_service, "_scheduler", None))
+    health_module.last_schema_check.clear()
+    health_module.last_schema_check.update(ok=True, missing_tables=[], missing_columns={})
 
 
 class TestStartup:
@@ -97,6 +113,21 @@ class TestStartup:
             pass
         out = capsys.readouterr().out
         assert "已创建初始管理员 admin" in out  # 初始口令仍是直接打印（不进日志，防脱敏误伤）
+
+    def test_database_initialisation_does_not_take_over_the_logs(self, real_init_db, app_client, restore_root_logger, capsys):
+        """init_db 会在本进程内执行 alembic/env.py，那里的 fileConfig 会把根 logger 的 handler 整个
+        换成 Alembic 自己的（stderr、不脱敏、WARNING 起步）。不拦住的话，上线之后访问日志一条都不出、
+        带凭证的告警原文落盘。启动流程的其它测试把 init_db 换成了建表，所以一直没发现"""
+        capsys.readouterr()
+        with app_client.client:
+            with app_client.engine.connect() as connection:  # 真实的 init_db 确实跑过：库里打了版本标记
+                assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar()
+            logging.getLogger("app.access").info("GET /api/ping -> 200")
+            logging.getLogger("app.services.scheduler").warning("job 7 failed password=hunter2")
+        out, err = capsys.readouterr()
+        assert "GET /api/ping -> 200" in out              # 访问日志（INFO）照常进标准输出
+        assert "job 7 failed password=***" in out
+        assert "hunter2" not in out + err                  # 任何出口都没有明文凭证
 
 
 class TestRequestsThroughTheRealStack:
