@@ -34,6 +34,10 @@ class TestRedact:
         ("private_key='-----BEGIN PRIVATE KEY-----'", "private_key='***'"),
         ("用例「下单」执行完成：通过 3，失败 0", "用例「下单」执行完成：通过 3，失败 0"),
         ('[{"key": "bl_no", "value": "ABC123"}]', '[{"key": "bl_no", "value": "ABC123"}]'),
+        # 连接串 / 地址里「用户名:口令@主机」形态的口令
+        ("mysql://root:S3cret@10.0.0.9:3306/fin?charset=utf8mb4", "mysql://root:***@10.0.0.9:3306/fin?charset=utf8mb4"),
+        ("http://boss:hunter2@sut.internal/api", "http://boss:***@sut.internal/api"),
+        ("http://sut.internal:8080/api?id=7", "http://sut.internal:8080/api?id=7"),
     ])
     def test_credentials_are_masked_and_ordinary_text_is_untouched(self, raw, expected):
         assert redact(raw) == expected
@@ -120,11 +124,53 @@ class TestSetupLogging:
         assert logging.getLogger("uvicorn.access").handlers == []
         assert logging.getLogger("uvicorn.access").propagate is False
 
-    @pytest.mark.parametrize("traffic, expected", [(False, logging.WARNING), (True, logging.DEBUG)])
-    def test_outbound_http_traffic_is_off_by_default(self, restore_root_logger, traffic, expected):
-        """出站请求 / 响应体可能含业务数据：默认不记，打开后才记"""
+    @pytest.mark.parametrize("traffic", [False, True])
+    def test_outbound_http_bodies_are_logged_only_when_asked_for(self, restore_root_logger, capsys, traffic):
+        """走真实的出站客户端来验证：它把请求头、请求体、响应体记在共享的 api_auto 上（不是模块名）。
+        默认不记——登录请求体里有被测系统的口令、响应体里有业务数据；打开 LOG_HTTP_TRAFFIC 才记，
+        并且按键名脱敏。只断言「某个 logger 的级别」曾经让一个指错对象的开关蒙混过关"""
+        from types import SimpleNamespace
+
+        from utils.http_client import HttpClient
+
         setup_logging(log_http_traffic=traffic)
-        assert logging.getLogger("utils.http_client").level == expected
+        client = HttpClient(base_url="http://sut")
+        body = {"code": 200, "data": {"mobile": "13800000000"}}
+        client.session = SimpleNamespace(
+            request=lambda **kwargs: SimpleNamespace(status_code=200, text=json.dumps(body), json=lambda: body))
+        client.post("/api/login", json={"username": "demo", "password": "sut-secret"})
+
+        out = capsys.readouterr().out
+        assert ("【请求体】" in out) is traffic
+        assert ("【HTTP响应】" in out) is traffic
+        if traffic:
+            assert "sut-secret" not in out and "13800000000" in out  # 按键名脱敏；业务数据原样——所以默认不记
+
+    def test_uvicorns_own_log_output_is_redacted_too(self, restore_root_logger):
+        """兜底的 500 之后 Starlette 会把异常再抛一次，uvicorn 用它自己的 handler 记完整堆栈——
+        那份堆栈里的 SQL 参数同样不能是明文"""
+        import io
+
+        logger = logging.getLogger("uvicorn")
+        saved = (list(logger.handlers), logger.propagate)
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+        logger.handlers, logger.propagate = [handler], False
+        try:
+            setup_logging()
+            try:
+                raise ValueError("(pymysql.err.IntegrityError) (1045, \"Access denied for user 'root'@'h' "
+                                 "(using password: YES) password=hunter2\")")
+            except ValueError:
+                logger.error("Exception in ASGI application", exc_info=True)
+            logger.error("startup error password=hunter2")
+            out = stream.getvalue()
+        finally:
+            logger.handlers, logger.propagate = saved
+        assert "hunter2" not in out
+        assert "Access denied" in out and "Traceback (most recent call last)" in out
+        assert "startup error password=***" in out
 
 
 def _api() -> TestClient:

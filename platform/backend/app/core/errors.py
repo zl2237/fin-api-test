@@ -9,6 +9,7 @@
 各处的 `HTTPException(400, ...)` 随后续批次逐步换成带码的 `AppError`。
 """
 import logging
+import re
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -44,20 +45,28 @@ class ResourceInUseError(AppError):
 
 
 # ---- 数据库约束错误 → (状态码, 错误码, 文案) ----
-# MySQL / TiDB 的错误号与 SQLite 的文案都认：线上是前者，测试是后者
-_FK_MARKERS = ("1451", "1452", "foreign key constraint")
-_UNIQUE_MARKERS = ("1062", "unique constraint", "duplicate entry")
-_CHECK_MARKER = "check constraint"
+# MySQL / TiDB 的错误号出现在驱动报错的开头「(1451, '…' )」，只认这个形态——子串匹配的话，
+# 「Duplicate entry 'ORDER_1452'」会被当成外键错误。SQLite 没有错误号，按文案认。
+_FK_CHILD_EXISTS = re.compile(r"\(\s*1451\s*,")
+_FK_PARENT_MISSING = re.compile(r"\(\s*1452\s*,")
+_FK_TEXT = "foreign key constraint"
+_UNIQUE = re.compile(r"\(\s*1062\s*,|unique constraint|duplicate entry", re.IGNORECASE)
+_CHECK_TEXT = "check constraint"
 
 
 def classify_integrity_error(error: BaseException | None) -> tuple[int, str, str] | None:
-    """数据库约束错误里，哪些是「数据状态冲突」（应回 409）。不是约束冲突返回 None。"""
-    text = str(error or "").lower()
-    if any(marker in text for marker in _FK_MARKERS):
+    """数据库约束错误里，哪些是「数据状态冲突」（应回 409）。不是约束冲突返回 None。
+
+    两种外键错误给的话不一样：1451 是「它正被别的数据引用，删不得」，1452 是「它引用的父对象不存在」
+    （最常见的是项目 / 分组 / 分类的 id 不对）。混成一句话会把人引去查根本不存在的引用方。"""
+    text = str(error or "")
+    if _FK_PARENT_MISSING.search(text):
+        return 409, "referenced_not_found", "引用的对象不存在（比如所属的项目、分组、分类的 id 不对）。请刷新后确认再试"
+    if _FK_CHILD_EXISTS.search(text) or _FK_TEXT in text.lower():
         return 409, "data_conflict", "数据被其它数据引用，操作被拒绝。请刷新后重试；仍然出现说明有别的数据依赖它，需要先处理那些数据"
-    if any(marker in text for marker in _UNIQUE_MARKERS):
+    if _UNIQUE.search(text):
         return 409, "duplicate", "数据已存在（与现有记录重复）。请刷新后确认再试"
-    if _CHECK_MARKER in text:
+    if _CHECK_TEXT in text.lower():
         return 409, "data_conflict", "数据不满足约束条件。请检查后重试"
     return None
 
@@ -107,12 +116,13 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):
-        """未预期到的错误：只告诉用户「内部错误」和请求 ID。堆栈不回传，由服务端日志记录
-        （Starlette 在处理器返回后仍会把异常抛给服务器，uvicorn 会记下完整堆栈；
-        这里另记一行带请求 ID 的摘要，两行日志靠请求 ID 对上）。"""
+        """未预期到的错误：只告诉用户「内部错误」和请求 ID。堆栈不回传，完整堆栈记在这里——
+        带请求 ID、已脱敏，拿请求 ID 在日志里一次就能找齐（访问日志、这一条、堆栈）。
+        Starlette 在处理器返回后仍会把异常抛给服务器，uvicorn 那边还会再记一份堆栈
+        （那份经 setup_logging 挂的过滤器脱敏，但不带请求 ID）。"""
         request_id = getattr(getattr(request, "state", None), "request_id", None)
         logger.error("未处理异常 %s %s request_id=%s：%s: %s", request.method, request.url.path,
-                     request_id, type(exc).__name__, exc)
+                     request_id, type(exc).__name__, exc, exc_info=True)
         return error_response(500, "internal_error", "服务器内部错误，请稍后重试。"
                                "如持续出现，请联系管理员并提供请求 ID：" + (request_id or "（无）"),
                                request=request)

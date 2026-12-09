@@ -113,9 +113,12 @@ def pytest_runtest_teardown(item):
 @pytest.fixture()
 def restore_root_logger():
     """core/logging.setup_logging 会接管根 logger（启动流程里会调用）：测完还原，不影响 pytest 的日志捕获。"""
+    from app.core.logging import SHARED_LOGGER
+
     root = logging.getLogger()
     access = logging.getLogger("uvicorn.access")
-    saved = (list(root.handlers), root.level, access.propagate, logging.getLogger("utils.http_client").level)
+    shared = logging.getLogger(SHARED_LOGGER)
+    saved = (list(root.handlers), root.level, access.propagate, shared.level)
     yield
     for handler in list(root.handlers):
         root.removeHandler(handler)
@@ -123,7 +126,7 @@ def restore_root_logger():
         root.addHandler(handler)
     root.setLevel(saved[1])
     access.propagate = saved[2]
-    logging.getLogger("utils.http_client").setLevel(saved[3])
+    shared.setLevel(saved[3])
 
 
 @pytest.fixture()

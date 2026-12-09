@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.core.errors import AppError, ResourceInUseError, classify_integrity_error, register_error_handlers
-from app.core.logging import RequestContextMiddleware
+from app.core.logging import RequestContextFilter, RequestContextMiddleware, TextFormatter
 
 
 class _NotFound(AppError):
@@ -59,6 +59,14 @@ def _client() -> TestClient:
     @api.get("/api/mysql-foreign-key")
     def mysql_foreign_key():
         raise _db_error(IntegrityError, "(1451, 'Cannot delete or update a parent row: a foreign key constraint fails')")
+
+    @api.get("/api/mysql-missing-parent")
+    def mysql_missing_parent():
+        raise _db_error(IntegrityError, "(1452, 'Cannot add or update a child row: a foreign key constraint fails (`fin`.`apis`, CONSTRAINT `apis_ibfk_1`)')")
+
+    @api.get("/api/ok")
+    def ok():
+        return {"ok": True}
 
     @api.get("/api/mysql-unique")
     def mysql_unique():
@@ -121,6 +129,7 @@ class TestShapeAndCodes:
 class TestDatabaseConstraintErrors:
     @pytest.mark.parametrize("path, code", [
         ("/api/mysql-foreign-key", "data_conflict"),
+        ("/api/mysql-missing-parent", "referenced_not_found"),
         ("/api/mysql-unique", "duplicate"),
         ("/api/sqlite-foreign-key", "data_conflict"),
     ])
@@ -131,6 +140,12 @@ class TestDatabaseConstraintErrors:
         assert body["code"] == code
         assert "hunter2" not in body["detail"] and "INSERT" not in body["detail"]
 
+    def test_a_missing_parent_is_not_explained_as_being_referenced(self):
+        """1452 是「引用的父对象不存在」——最常见的成因是项目 / 分组 / 分类的 id 不对，
+        按老办法一律回「数据被其它数据引用」会把人引去查根本不存在的引用方"""
+        detail = _client().get("/api/mysql-missing-parent").json()["detail"]
+        assert "被其它数据引用" not in detail and "不存在" in detail
+
     @pytest.mark.parametrize("path", ["/api/other-integrity", "/api/db-down"])
     def test_other_database_errors_are_not_disguised_as_conflicts(self, path):
         """不是约束冲突的数据库错误（连接断开、其它完整性问题）不能说成「数据被引用」——那是 500"""
@@ -139,14 +154,28 @@ class TestDatabaseConstraintErrors:
         assert response.json()["code"] == "internal_error"
 
     @pytest.mark.parametrize("message, expected", [
-        ("(1452, 'Cannot add or update a child row: a foreign key constraint fails')", "data_conflict"),
+        ("(1451, 'Cannot delete or update a parent row: a foreign key constraint fails')", "data_conflict"),
+        ("(1452, 'Cannot add or update a child row: a foreign key constraint fails')", "referenced_not_found"),
         ("(3819, 'Check constraint is violated.')", "data_conflict"),
         ("(1048, \"Column 'name' cannot be null\")", None),
+        # 错误号只在驱动报错的开头形态「(号,」里才算数：否则值里恰好出现的数字会被当成错误号
+        ("(1062, \"Duplicate entry 'ORDER_1452' for key 'apis.code'\")", "duplicate"),
+        ("(1062, \"Duplicate entry '11451' for key 'users.username'\")", "duplicate"),
         ("", None),
     ])
     def test_classification(self, message, expected):
         outcome = classify_integrity_error(Exception(message))
         assert (outcome[1] if outcome else None) == expected
+
+
+class TestRequestIdHeader:
+    @pytest.mark.parametrize("path", ["/api/ok", "/api/bad-request", "/api/in-use", "/api/missing",
+                                      "/api/mysql-foreign-key", "/api/boom"])
+    def test_every_response_carries_exactly_one(self, path):
+        """中间件会补这个头，异常处理器兜底的 500 也自己带一个（那份响应不经过中间件）。
+        两个地方都往列表里追加的话，422 / 409 之类的响应头里会出现两个相同的值"""
+        response = _client().get(path)
+        assert response.headers.get_list("x-request-id") == [response.headers["x-request-id"]]
 
 
 class TestUnhandledExceptions:
@@ -165,11 +194,16 @@ class TestUnhandledExceptions:
         assert response.headers["x-request-id"] == "edge-9"
         assert "edge-9" in response.json()["detail"]
 
-    def test_server_log_has_a_one_line_summary_with_the_request_id(self, caplog):
+    def test_server_log_has_the_redacted_traceback_with_the_request_id(self, caplog):
+        """排障要的是完整堆栈：记在服务端日志里、带请求 ID；异常信息里夹带的凭证照样脱敏"""
+        caplog.handler.addFilter(RequestContextFilter())  # 线上根 logger 的 handler 就是这样挂的
         with caplog.at_level(logging.ERROR, logger="app.core.errors"):
             _client().get("/api/boom", headers={"X-Request-ID": "corr-5"})
-        summary = next(r for r in caplog.records if r.name == "app.core.errors")
-        assert "RuntimeError" in summary.getMessage() and "corr-5" in summary.getMessage()
+        record = next(r for r in caplog.records if r.name == "app.core.errors")
+        assert "corr-5" in record.getMessage() and record.exc_info is not None
+        formatted = TextFormatter().format(record)
+        assert "Traceback (most recent call last)" in formatted and "RuntimeError: pymysql err" in formatted
+        assert "hunter2" not in formatted and "password=***" in formatted
 
     def test_constraint_conflicts_are_logged_as_warnings_not_errors(self, caplog):
         with caplog.at_level(logging.INFO, logger="app.core.errors"):
