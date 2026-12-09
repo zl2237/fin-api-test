@@ -87,43 +87,59 @@ def cleanup_old_records(db: Session, cutoff: datetime) -> int:
     return len(old_execs)
 
 
-def _interrupt(db: Session, records, reason: str) -> None:
+def _interrupt(db: Session, records, *, running: str, queued: str, summarize=None) -> int:
+    """把一批未结束的记录标成 interrupted，返回实际改动的条数。
+
+    原因按每条记录当时的状态写：还在排队的写 queued（一步都没跑，可重新执行），在跑的写 running
+    （可断点续跑）。调用方交进来的「阶段」只是它那一眼的判断——已经出队、线程还没把记录改成
+    执行中的那几条，实际上还在排队。在跑过的记录由 summarize 补上「跑到哪了」的统计（None = 补不了）。
+
+    写入是带条件的 UPDATE（只改状态没变的行），并按实际改了几行算：查询与写入之间记录刚好跑完的话，
+    它的 success 不会被改成 interrupted。"""
+    changed = 0
     for record in records:
-        record.status = "interrupted"
-        record.ended_at = datetime.now()
-        record.summary = {**(record.summary or {}), "error": reason}
-    db.commit()
+        was_queued = record.status == "queued"
+        summary = {**(record.summary or {}), "error": queued if was_queued else running}
+        extra = summarize(db, record) if (summarize and not was_queued) else None
+        if extra:
+            summary = {**summary, **extra}
+        changed += (db.query(models.ExecutionRecord)
+                    .filter(models.ExecutionRecord.id == record.id,
+                            models.ExecutionRecord.status == record.status)
+                    .update({"status": "interrupted", "ended_at": datetime.now(), "summary": summary},
+                            synchronize_session=False))
+    if changed:
+        db.commit()
     for record in records:
         touch_case_last_exec(db, record)
+    return changed
 
 
-def fail_stale_running_executions(db: Session) -> int:
+def fail_stale_running_executions(db: Session, summarize=None) -> int:
     """启动对账：把上一个进程遗留的「排队中 / 执行中」记录收尾成 interrupted，返回处理条数。
 
     进程重启会杀掉执行线程，这些记录永远等不到线程的收尾写入。此前它们一直停在
     running：报告页永远「执行中」，用例在僵尸阈值内被保存拦截，定时任务也被
-    「上一轮尚未结束」压住。原因写进 summary.error；编排指纹仍在的记录可以续跑。
+    「上一轮尚未结束」压住。原因写进 summary.error；在跑过的记录由 summarize 补上进度
+    （通过数、未执行的节点），编排指纹仍在的可以续跑。
 
     只应在单 worker 部署的启动流程里调用——多 worker 时别的进程可能真有执行在跑。"""
     stale = db.query(models.ExecutionRecord).filter(models.ExecutionRecord.status.in_(ACTIVE_STATUSES)).all()
-    by_reason: dict[str, list[models.ExecutionRecord]] = {INTERRUPTED_BY_RESTART: [], INTERRUPTED_IN_QUEUE: []}
-    for record in stale:
-        by_reason[INTERRUPTED_IN_QUEUE if record.status == "queued" else INTERRUPTED_BY_RESTART].append(record)
-    for reason, records in by_reason.items():
-        if records:
-            _interrupt(db, records, reason)
+    if stale:
+        _interrupt(db, stale, running=INTERRUPTED_BY_RESTART, queued=INTERRUPTED_IN_QUEUE, summarize=summarize)
     return len(stale)
 
 
-def interrupt_executions(db: Session, execution_ids: list[int], reason: str) -> int:
-    """把一批未结束的记录标成 interrupted（优雅停机时用），返回实际改动的条数。
-    已经是终态的（执行自己先结束了、或被终止）不动。"""
+def interrupt_executions(db: Session, execution_ids: list[int], *, running: str, queued: str,
+                         summarize=None) -> int:
+    """优雅停机时用：把一批未结束的记录标成 interrupted，返回实际改动的条数。
+    已经是终态的（执行自己先结束了、或被终止）不动。参数含义见 _interrupt。"""
     records = (db.query(models.ExecutionRecord)
                .filter(models.ExecutionRecord.id.in_(execution_ids),
                        models.ExecutionRecord.status.in_(ACTIVE_STATUSES)).all()) if execution_ids else []
-    if records:
-        _interrupt(db, records, reason)
-    return len(records)
+    if not records:
+        return 0
+    return _interrupt(db, records, running=running, queued=queued, summarize=summarize)
 
 
 def touch_case_last_exec(db: Session, record: models.ExecutionRecord) -> None:

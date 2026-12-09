@@ -54,6 +54,19 @@ def case(db):
 
 
 @pytest.fixture()
+def launchable(db, case):
+    """让这个用例真的建得出执行记录：绑定环境 + 一套单行数据集"""
+    testcase = db.get(models.TestCase, case.case_id)
+    testcase.env_id = case.env_id
+    dataset = models.DataSet(project_id=case.project_id, case_id=case.case_id, name="默认数据集", bound=True)
+    db.add(dataset)
+    db.flush()
+    db.add(models.DataSetRow(dataset_id=dataset.id, row_index=1, data={"nodes": {}}))
+    db.commit()
+    return case
+
+
+@pytest.fixture()
 def plan(db, case):
     """配了间隔定时的执行方案，成员是上面那个用例"""
     row = models.ExecutionPlan(project_id=case.project_id, name="夜间方案", created_by=1,
@@ -275,14 +288,16 @@ class TestStartupReconciliation:
             _record(db, case.case_id, status=status)
 
         by_status = {r.status: r.id for r in db.query(models.ExecutionRecord)}
-        changed = exec_domain.interrupt_executions(db, list(by_status.values()), exec_domain.STOPPED_WHILE_RUNNING)
+        changed = exec_domain.interrupt_executions(db, list(by_status.values()),
+                                                   running=exec_domain.STOPPED_WHILE_RUNNING,
+                                                   queued=exec_domain.STOPPED_IN_QUEUE)
 
         assert changed == 2
         db.expire_all()
         rows = {r.id: r.status for r in db.query(models.ExecutionRecord)}
         assert rows == {by_status["success"]: "success", by_status["terminated"]: "terminated",
                        by_status["running"]: "interrupted", by_status["queued"]: "interrupted"}
-        assert exec_domain.interrupt_executions(db, [by_status["running"]], "x") == 0   # 已是终态：幂等
+        assert exec_domain.interrupt_executions(db, [by_status["running"]], running="x", queued="x") == 0   # 已是终态：幂等
 
     def test_app_startup_reports_reconciled_count(self, engine, db, case, monkeypatch, caplog):
         from app import main as app_main
@@ -328,8 +343,27 @@ class TestQueuedAndQueueFull:
         assert calls == []
         assert "上一轮方案定时执行尚未结束，跳过本轮" in caplog.text
 
-    def test_a_full_queue_skips_the_round_without_raising(self, engine, db, case, launcher, monkeypatch, caplog):
-        """队列已满：提交前就被拒，一条记录都没留；调度线程只记一条警告，下一轮到点再试"""
+    def test_a_full_queue_skips_the_round_without_raising(self, engine, db, case, launchable, monkeypatch, caplog):
+        """队列已满：建记录之前就被拒，一条记录都没留；调度线程只记一条警告，下一轮到点再试。
+        走真实的建记录（不换成替身），「一条都没留」才不是空转的断言"""
+        from app.runtime import launch
+
+        supervisor = launch.get_supervisor()
+        monkeypatch.setattr(supervisor, "_max_workers", 0)
+        monkeypatch.setattr(supervisor, "_max_queue", 0)
+        with caplog.at_level(logging.WARNING, logger="app.services.scheduler"):
+            sched_mod.SessionLocal = sessionmaker(bind=engine)
+            sched_mod._run_schedule_job(case.schedule_id)
+            with sessionmaker(bind=engine)() as check:
+                assert check.query(models.ExecutionRecord).count() == 0
+                assert check.get(models.TestSchedule, case.schedule_id).last_run_at is None
+        assert "执行队列已满，跳过本轮" in caplog.text
+
+    def test_records_left_behind_by_a_rejected_submit_are_failed_not_left_queued(
+            self, engine, db, case, launchable, monkeypatch, caplog):
+        """记录已经落库、提交执行时才被拒（「检查放得下」与「提交」之间队列刚好被别的提交占满）：
+        这一轮不跑，记录要当场收尾成失败。此前只记了一条日志，记录一直停在「排队中」——
+        用例 6 小时内不能保存，这个用例的定时任务也每轮都被「上一轮尚未结束」压住"""
         from app.runtime.supervisor import QueueFull
 
         def full(plans, concurrency=4):
@@ -337,11 +371,16 @@ class TestQueuedAndQueueFull:
 
         monkeypatch.setattr(sched_mod, "commit_launch", full)
         with caplog.at_level(logging.WARNING, logger="app.services.scheduler"):
+            sched_mod.SessionLocal = sessionmaker(bind=engine)
+            sched_mod._run_schedule_job(case.schedule_id)
             with sessionmaker(bind=engine)() as check:
-                sched_mod.SessionLocal = sessionmaker(bind=engine)
-                sched_mod._run_schedule_job(case.schedule_id)
-                assert check.query(models.ExecutionRecord).count() == 0
-        assert "执行队列已满，跳过本轮" in caplog.text
+                records = check.query(models.ExecutionRecord).all()
+                assert [(r.status, r.trigger_type) for r in records] == [("failed", "schedule")]   # 真的建过记录
+                assert records[0].summary["error"].startswith("执行提交失败")
+                assert check.get(models.TestCase, case.case_id).last_exec_status == "failed"
+                assert check.get(models.TestSchedule, case.schedule_id).last_run_at is None
+        assert "执行队列在提交时被占满" in caplog.text
+        assert not exec_domain.running_execution_of(db, case.case_id)      # 不再挡着下一轮 / 保存
 
     def test_plan_schedule_survives_a_full_queue_too(self, engine, db, case, plan, monkeypatch, caplog):
         from app.runtime.supervisor import QueueFull

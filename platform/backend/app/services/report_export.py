@@ -95,7 +95,8 @@ def _fmt_json(v: Any) -> str:
 
 
 def _status_text(s: Any) -> str:
-    return {"success": "通过", "running": "执行中", "failed": "失败"}.get(s, s if s else "-")
+    return {"success": "通过", "running": "执行中", "queued": "排队中", "failed": "失败",
+            "interrupted": "已中断", "terminated": "已终止"}.get(s, s if s else "-")
 
 
 def _step_status_text(s: Any) -> str:
@@ -177,7 +178,9 @@ body {
 .badge::after { content: ''; position: absolute; inset: 4px; border: 1px solid currentColor; border-radius: 50%; opacity: .5; }
 .badge-success { color: var(--ok); background: var(--ok-soft); }
 .badge-failed { color: var(--err); background: var(--err-soft); }
-.badge-running { color: var(--warn); background: var(--warn-soft); }
+.badge-running, .badge-queued { color: var(--warn); background: var(--warn-soft); }
+.badge-interrupted { color: var(--err); background: var(--err-soft); }
+.badge-terminated { color: var(--text-2); background: rgba(139,133,116,.14); }
 .print-btn {
   font: inherit; font-size: 12px; letter-spacing: .08em; padding: 8px 16px; cursor: pointer;
   border: 1px solid var(--rule); border-radius: 3px; background: transparent; color: var(--text-2);

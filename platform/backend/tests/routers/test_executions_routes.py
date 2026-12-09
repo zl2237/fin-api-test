@@ -1060,6 +1060,37 @@ class TestResumeExecution:
         assert executors[0]["execution_id"] == refs.record_id
 
 
+    def test_an_interrupted_report_resumes_from_the_first_node_that_never_ran(
+            self, app_client, threads, monkeypatch):
+        """多步用例跑到一半被打断（发版、重启）：已落库的步骤都是成功的。停机流程在中断时补算了
+        「跑到哪了」，续跑从第一个没跑的节点起。此前摘要里只有原因，这一步回 400——
+        而界面、文档都写着「可断点续跑」"""
+        from app import main as app_main
+        from app.crud import executions as exec_domain
+
+        executors = []
+        monkeypatch.setattr(replay_service, "DagExecutor", lambda _db, _case, _env, **kw: executors.append(kw))
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db, statuses=("success",))     # 只有 n1 落了库：n2 还没跑
+            record = db.get(models.ExecutionRecord, refs.record_id)
+            record.status = "running"
+            db.commit()
+            assert exec_domain.interrupt_executions(
+                db, [record.id], running=exec_domain.STOPPED_WHILE_RUNNING,
+                queued=exec_domain.STOPPED_IN_QUEUE, summarize=app_main._progress_of) == 1
+            db.expire_all()
+            assert db.get(models.ExecutionRecord, refs.record_id).summary == {
+                "error": exec_domain.STOPPED_WHILE_RUNNING, "total": 2, "passed": 1, "failed": 1, "leftover": ["n2"]}
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 200, response.text
+        threads[0].target()   # 后台线程要做的事在这里同步跑一遍（执行器已换成记录器）
+        assert (executors[0]["start_node"], executors[0]["suppress_notify"]) == ("n2", True)
+        assert _op_logs(app_client, "execute", "case") == [
+            (refs.case_id, f"resume execution#{refs.record_id} from node n2", "tester")]
+
+
 class TestGetExecution:
     def test_unknown_record_is_404(self, app_client):
         response = app_client.client.get(f"{LIST}/999")

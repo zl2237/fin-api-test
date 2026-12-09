@@ -44,7 +44,8 @@ from ..core.settings import settings
 from ..crud.executions import ACTIVE_STATUSES, _RUNNING_ZOMBIE_HOURS
 from ..database import SessionLocal
 from ..runtime.supervisor import QueueFull
-from .execution_launcher import LaunchMember, build_launch_plans, commit_launch
+from ..core.errors import TriggerSkipped
+from .execution_launcher import LaunchMember, build_launch_plans, commit_launch, fail_unlaunched_records
 from .plan_executor import run_plan
 
 logger = logging.getLogger(__name__)
@@ -362,8 +363,8 @@ def _has_running_plan_execution(db: Session, plan_id: int) -> bool:
     ).first() is not None
 
 
-def _run_schedule_job(schedule_id: int) -> None:
-    """定时触发动作：加载 schedule → 校验用例存在 → 创建执行记录 → 提交线程池。
+def _run_schedule_job(schedule_id: int, *, raise_errors: bool = False) -> None:
+    """定时触发动作：加载 schedule → 校验用例存在 → 创建执行记录 → 提交执行。
 
     与手动执行同一条编排路径（execution_launcher），TokenCache 共享登录统一生效。
     环境严格绑定：执行环境取 case.env_id（schedule 上的 env_id 已废止）。
@@ -372,6 +373,9 @@ def _run_schedule_job(schedule_id: int) -> None:
     「检查 → 建记录」持用例级锁（_launch_scheduled_case）：同一个用例可以配多个定时任务
     （两个任务的触发时刻对得上时天天同时触发），也可能与「立即执行」撞车。不加锁的话两个
     触发各自查到「没有在跑」再分别建记录，防重叠检查就形同虚设。
+
+    调度线程里跑（默认）：失败只记日志、自愈，不让一次异常拖垮调度器。手动「立即执行」
+    （run_schedule_now）传 raise_errors=True：被拒 / 跳过的原因要回给点按钮的人。
     """
     db = SessionLocal()
     try:
@@ -381,24 +385,39 @@ def _run_schedule_job(schedule_id: int) -> None:
             scheduler_service.remove(schedule_id)
             return
         with _case_launch_lock(schedule.case_id):
-            _launch_scheduled_case(db, schedule_id)
+            _launch_scheduled_case(db, schedule_id, raise_errors=raise_errors)
     except Exception:
+        if raise_errors:
+            raise
         logger.exception("[定时任务] schedule#%s 触发失败", schedule_id)
     finally:
         db.close()
 
 
-def _launch_scheduled_case(db: Session, schedule_id: int) -> None:
-    """持用例级锁发射一轮：重新读任务与用例 → 防重叠检查 → 建记录 → 提交线程池。"""
+def run_schedule_now(schedule_id: int) -> None:
+    """手动「立即执行」：与定时触发同一条路径，但不吞错——队列已满（429）、数据集不可执行（400）、
+    任务已停用或上一轮尚未结束（409）都如实回给调用方。此前一律回「已触发执行」，
+    实际这一轮什么也没跑。"""
+    _run_schedule_job(schedule_id, raise_errors=True)
+
+
+def _launch_scheduled_case(db: Session, schedule_id: int, *, raise_errors: bool = False) -> None:
+    """持用例级锁发射一轮：重新读任务与用例 → 防重叠检查 → 建记录 → 提交执行。
+
+    raise_errors 的含义见 _run_schedule_job：为真时，下面每个「跳过本轮」的出口都改成抛出原因。"""
     # 等锁期间别的触发可能已经提交了执行记录。MySQL / TiDB 的一致性读是快照读：本会话读
     # 任务行时已经取了快照，沿用它看不到之后提交的记录——先结束读事务，再重新读。
     db.commit()
     schedule = db.query(models.TestSchedule).filter(models.TestSchedule.id == schedule_id).first()
     if not schedule:
         scheduler_service.remove(schedule_id)
+        if raise_errors:
+            raise TriggerSkipped("定时任务已被删除")
         return
     if not schedule.enabled:
         scheduler_service.remove(schedule_id)
+        if raise_errors:
+            raise TriggerSkipped("该定时任务已停用：请先启用，或直接到用例列表执行")
         return
     case = db.query(models.TestCase).filter(models.TestCase.id == schedule.case_id).first()
     if not case:
@@ -408,29 +427,53 @@ def _launch_scheduled_case(db: Session, schedule_id: int) -> None:
         db.commit()
         scheduler_service.remove(schedule_id)
         logger.warning("[定时任务] schedule#%s 引用的用例已删除，已自动禁用", schedule_id)
+        if raise_errors:
+            raise TriggerSkipped("定时任务引用的用例已删除，任务已自动停用")
         return
     # 防重叠：上一轮由定时触发的执行还没结束就跳过本轮。
-    # APScheduler 的 max_instances=1 管不到这里——本函数把执行提交给线程池就返回了，
+    # APScheduler 的 max_instances=1 管不到这里——本函数把执行提交给执行主管就返回了，
     # 真正耗时的执行在别的线程里，间隔小于执行时长时同一个用例会被并发叠加执行
     # （写接口重复提交）。
     if _has_running_schedule_execution(db, case.id):
         logger.info("[定时任务] schedule#%s 用例「%s」上一轮定时执行尚未结束，跳过本轮", schedule_id, case.name)
+        if raise_errors:
+            raise TriggerSkipped("上一轮定时执行尚未结束，本次未触发：可到执行记录里查看或终止")
         return
-    # 记录最近触发时间；执行人归属 schedule 创建者（审计可追溯）
-    schedule.last_run_at = datetime.now()
-    db.commit()
     # 数据驱动（周期8）：绑定数据集的用例按行展开，每行一条 trigger_type=schedule 记录；
     # 多行批量失败聚合成一条通知（与手动执行同策略，编排统一在 execution_launcher）
     try:
         assert schedule.created_by is not None  # 定时任务必由用户创建
         plan = build_launch_plans(db, schedule.created_by, [LaunchMember(case)],
                                   trigger_type="schedule")[0]
-        commit_launch([plan])
     except ValueError as e:
         logger.warning("[定时任务] schedule#%s 数据集不可执行，跳过本轮: %s", schedule_id, e)
+        if raise_errors:
+            raise
+        return
     except QueueFull as e:
-        # 执行队列已满：这一轮不跑，记录一条也没留。下一轮到点再试
+        # 执行队列已满：建记录之前就被拒，一条记录都没留。下一轮到点再试
         logger.warning("[定时任务] schedule#%s 执行队列已满，跳过本轮: %s", schedule_id, e)
+        if raise_errors:
+            raise
+        return
+    try:
+        commit_launch([plan])
+    except Exception as e:
+        # 记录已经落库成「排队中」，却没有线程会执行它们（「检查放得下」与「提交」之间队列刚好
+        # 被别的提交占满、线程起不来）：当场收尾成失败。不收尾的话它们一直停在排队中——
+        # 用例在僵尸阈值内不能保存，这个用例的定时任务也被「上一轮尚未结束」压住
+        fail_unlaunched_records(db, [plan], e)
+        if isinstance(e, QueueFull):
+            logger.warning("[定时任务] schedule#%s 执行队列在提交时被占满，跳过本轮（记录已标成失败）: %s",
+                           schedule_id, e)
+        else:
+            logger.exception("[定时任务] schedule#%s 提交执行失败（记录已标成失败）", schedule_id)
+        if raise_errors:
+            raise
+        return
+    # 真的触发出去了才记「最近触发时间」：被拒 / 跳过的那一轮不算
+    schedule.last_run_at = datetime.now()
+    db.commit()
 
 
 def _run_plan_job(plan_id: int) -> None:

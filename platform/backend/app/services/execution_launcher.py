@@ -26,7 +26,7 @@ from ..engine.runner import (
     ExecutionSpec,
     LaunchSubmitError,
 )
-from ..runtime.launch import ensure_capacity, submit_batch_execution
+from ..runtime.launch import discard_queued, ensure_capacity, submit_batch_execution
 from . import dataset_service
 
 
@@ -76,6 +76,9 @@ def build_launch_plans(db: Session, user_id: int, members: Sequence[LaunchMember
     """
     plans: list[LaunchPlan] = []
     try:
+        # 先按「每个成员至少 run_count 条」粗问一次。放得下的条数随条数只减不增，所以粗算就放不下的
+        # 批次真建完也放不下——两万条的批次不必逐条 INSERT、填完名称再回滚
+        ensure_capacity(sum(max(1, member.run_count or 1) for member in members), concurrency)
         for member in members:
             plans.append(_build_plan(db, member.case, user_id, trigger_type=trigger_type,
                                      dataset_ids=member.dataset_ids, run_count=member.run_count,
@@ -129,6 +132,11 @@ def commit_launch(plans: list[LaunchPlan],
     specs = [spec for plan in plans for spec in plan.specs]
     if specs:
         submit_batch_execution(specs, concurrency=concurrency)
+
+
+def release_queued(execution_ids: list[int]) -> None:
+    """终止接口用：这些执行里还在排队的，从等待队列里摘掉，名额立刻还给后面的提交。"""
+    discard_queued(execution_ids)
 
 
 def fail_unlaunched_records(db: Session, plans: list[LaunchPlan], error: Exception) -> None:

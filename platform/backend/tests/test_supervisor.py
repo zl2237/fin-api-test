@@ -160,6 +160,25 @@ class TestBackPressure:
         gate.wait_started(1)                                               # 新的一批里 1 条立刻开跑
         assert supervisor.stats() == {"queued": 3, "running": 2, "max_workers": 2, "max_queue": 3}
 
+    def test_a_batch_too_big_for_an_idle_executor_is_told_apart_from_a_busy_queue(self, rig):
+        """一批 6 条、并发 1：主管完全空闲时也只有 1 条能立刻开跑、5 条要等待，超过队列上限 3。
+        这是「这一批本身太大」，不是「队列被别人占满」——话要说对，用户才知道该分批或调大并发"""
+        gate, supervisor = rig
+        with pytest.raises(QueueFull) as caught:
+            supervisor.submit([_spec(i) for i in range(1, 7)], concurrency=1)
+        assert str(caught.value) == ("这一批 6 条超过单批上限（同时开跑 1 条 + 排队 3 条，共 4 条），"
+                                     "请调大并发数或分批执行")
+        assert supervisor.stats()["queued"] == 0 and gate.started == []      # 一条都没入队
+
+        # 队列真的被占满时仍说「队列已满」
+        supervisor.submit([_spec(i) for i in range(1, 5)], concurrency=4)    # 2 在跑 + 2 等待
+        gate.wait_started(2)
+        with pytest.raises(QueueFull, match="执行队列已满（等待中 2 条，上限 3 条）"):
+            supervisor.submit([_spec(9), _spec(10), _spec(11), _spec(12)], concurrency=4)
+        # 只问原因（建记录之前先问一句）：同一个说法
+        assert supervisor.rejection_reason(6, 1).startswith("这一批 6 条超过单批上限")
+        assert supervisor.rejection_reason(1, 4).startswith("执行队列已满")
+
     def test_the_preview_and_the_real_submission_never_disagree(self):
         """同一状态下，「先问一句」说放得下的，真正提交一定收；说放不下的，一定拒。
         遍历各种条数与并发，每格用两个状态相同的主管：一个只问、一个真提交。
@@ -328,20 +347,90 @@ class TestRobustness:
         assert supervisor.stats()["running"] == 1 and supervisor.stats()["queued"] == 0
         gate.release()
 
-    def test_worker_threads_are_daemons(self, rig):
+    def test_worker_threads_are_daemons(self):
         """进程退出时不被还没跑完的执行拖住"""
         names = []
-        event = threading.Event()
+        started, release, finished = threading.Event(), threading.Event(), threading.Event()
 
         def run(*_):
             names.append(threading.current_thread())
-            event.set()
-            threading.Event().wait(10)
+            started.set()
+            release.wait(10)
+            finished.set()
 
         supervisor = ExecutionSupervisor(max_workers=1, max_queue=1, run=run)
-        supervisor.submit([_spec(1)], concurrency=1)
-        assert event.wait(5)
-        assert names[0].daemon is True and names[0].name == "exec-1"
+        try:
+            supervisor.submit([_spec(1)], concurrency=1)
+            assert started.wait(5)
+            assert names[0].daemon is True and names[0].name == "exec-1"
+        finally:
+            release.set()                     # 线程自己收尾，不留到测试结束之后
+            assert finished.wait(5)
+
+    def test_a_failure_callback_that_raises_does_not_strand_the_rest_of_the_batch(self, rig, monkeypatch):
+        """线程起不来时交给 failed 回调收尾；回调自己抛了异常，这一批剩下的也要照常起线程——
+        它们已经登记为在跑，没人给它们起线程的话名额到重启才回来"""
+        gate, supervisor = rig
+
+        def broken_callback(spec, error):
+            raise RuntimeError("回调出错")
+
+        supervisor._failed = broken_callback
+        attempts = []
+        real_spawn = supervisor_module._spawn
+
+        def flaky_spawn(name, target, args):
+            attempts.append(name)
+            if len(attempts) == 1:
+                raise RuntimeError("can't start new thread")
+            real_spawn(name, target, args)
+
+        monkeypatch.setattr(supervisor_module, "_spawn", flaky_spawn)
+
+        supervisor.submit([_spec(1), _spec(2)], concurrency=4)      # 不抛错
+
+        gate.wait_started(1)
+        assert attempts == ["exec-1", "exec-2"]                     # 第一条起失败，第二条照常起
+        assert gate.started == [2]
+        assert supervisor.stats() == {"queued": 0, "running": 1, "max_workers": 2, "max_queue": 3}
+
+
+class TestDiscard:
+    """排队中被终止的执行：从队列里摘掉，名额立刻还给后面的提交"""
+
+    def test_discarding_queued_specs_frees_their_slots_at_once(self, rig):
+        gate, supervisor = rig
+        supervisor.submit([_spec(i) for i in range(1, 5)], concurrency=1)     # 1 在跑、3 在排队（队列已满）
+        gate.wait_started(1)
+        with pytest.raises(QueueFull):                                       # 空着的那个线程位置只够 1 条开跑，第 2 条要排队：放不下
+            supervisor.submit([_spec(9), _spec(10)], concurrency=4)
+
+        assert supervisor.discard([2, 3, 777]) == 2                           # 4 还在排队；777 不在队列里
+        assert supervisor.stats() == {"queued": 1, "running": 1, "max_workers": 2, "max_queue": 3}
+
+        supervisor.submit([_spec(9), _spec(10)], concurrency=4)              # 空出来的位置马上能用
+        gate.wait_started(1)
+        assert supervisor.in_flight_ids() == {1, 4, 9, 10}
+
+    def test_running_and_unknown_specs_are_left_alone(self, rig):
+        gate, supervisor = rig
+        supervisor.submit([_spec(1)], concurrency=4)
+        gate.wait_started(1)
+
+        assert supervisor.discard([1, 999]) == 0                              # 在跑的不受影响
+        assert supervisor.stats() == {"queued": 0, "running": 1, "max_workers": 2, "max_queue": 3}
+        assert supervisor.in_flight_ids() == {1}
+
+    def test_a_batch_whose_specs_are_all_discarded_is_forgotten_once_its_running_ones_finish(self, rig):
+        gate, supervisor = rig
+        supervisor.submit([_spec(1), _spec(2), _spec(3)], concurrency=1)
+        gate.wait_started(1)
+
+        assert supervisor.discard([2, 3]) == 2
+        assert supervisor.in_flight_ids() == {1}
+        gate.release()
+        assert gate.wait_until(lambda: supervisor.stats()["running"] == 0)
+        assert supervisor.in_flight_ids() == set()                            # 批次也摘干净了
 
 
 class TestInvalidConfiguration:

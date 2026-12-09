@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import auth as auth_module
-from . import models
+from . import crud, models
 from .core import APP_VERSION
 from .core.errors import register_error_handlers
 from .core.settings import settings
@@ -35,6 +35,7 @@ from .crud.executions import (
     fail_stale_running_executions,
 )
 from .database import SessionLocal, check_schema, init_db
+from .engine.progress import execution_progress
 from .json_safe import BigintSafeJSONResponse
 from .routers import (
     api_keys,
@@ -170,12 +171,31 @@ def _check_schema():
     return result
 
 
+def _progress_of(db, record):
+    """在跑过的那几条：按已落库的步骤补算「跑到哪了」（通过数、未执行的节点），写进摘要。
+
+    执行线程自己收尾时才写这份统计；被重启 / 停机打断时线程来不及写——没有它，续跑找不到起点
+    （已落库的步骤都是成功的，看起来「没有可续跑的节点」），首页卡片也只能显示 0/0。
+    算不出来（用例已删、编排读不了）就返回 None，摘要只写原因。"""
+    case = crud.get_testcase(db, record.case_id) if record.case_id else None
+    if not case:
+        return None
+    succeeded = {node_id for (node_id,) in db.query(models.StepRecord.node_id)
+                 .filter(models.StepRecord.execution_id == record.id,
+                         models.StepRecord.status == "success")}
+    try:
+        return execution_progress(case.dag_config, succeeded)
+    except Exception:
+        logger.warning("[执行中断] 执行 #%s 的进度补算失败（摘要只写原因）", record.id, exc_info=True)
+        return None
+
+
 def _reconcile_running_executions():
     """启动时把上一个进程遗留的「排队中 / 执行中」记录收尾成 interrupted（否则永远停在那里）；
-    编排指纹仍在的可以续跑"""
+    在跑过的记录补上进度，编排指纹仍在的可以续跑"""
     db = SessionLocal()
     try:
-        count = fail_stale_running_executions(db)
+        count = fail_stale_running_executions(db, summarize=_progress_of)
         if count:
             logger.info("[启动对账] 上次运行遗留 %s 条未结束的执行记录，已标记为已中断（可续跑）", count)
     except Exception as e:
@@ -191,11 +211,13 @@ def _drain_executions():
     if not settings.execution_supervisor:
         return
 
-    def interrupt(execution_ids, phase):
+    def interrupt(execution_ids, _phase):
+        # 「阶段」只是主管那一眼的判断：原因按每条记录当时的状态写（见 interrupt_executions）
         db = SessionLocal()
         try:
             exec_domain.interrupt_executions(
-                db, execution_ids, STOPPED_IN_QUEUE if phase == "queued" else STOPPED_WHILE_RUNNING)
+                db, execution_ids, running=STOPPED_WHILE_RUNNING, queued=STOPPED_IN_QUEUE,
+                summarize=_progress_of)
         except Exception as e:
             logger.warning("[优雅停机] 标记未结束的执行时出错（忽略）: %s", e)
         finally:

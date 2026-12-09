@@ -5,8 +5,11 @@
 
 - 提交即入队：按提交的先后顺序排，先到先跑
 - 整个进程同时在跑的执行不超过 max_workers；等待中的执行最多 max_queue 条，
-  放不下时 submit 抛 QueueFull——什么都不入队。调用方在建记录之前可以先问 has_room_for
+  放不下时 submit 抛 QueueFull——什么都不入队。调用方在建记录之前可以先问 has_room_for。
+  一批放得下多少 = 这一批能立刻开跑的（不超过它自己的并发上限）+ max_queue；超过的批次等别人结束
+  也没用，被拒的原因里会直接说
 - 每一批保留自己的并发上限：同一批里同时在跑的不超过它（concurrency=1 即串行）
+- 排队期间被终止的执行由调用方 discard 掉：名额立刻还给后面的提交，不用等轮到它
 - 停机：stop() 之后不再接单；shutdown() 把还没开跑的立刻交出去标成 interrupted，
   在途的最多等 grace_seconds 秒，到点仍未结束的也交出去标成 interrupted
 
@@ -85,10 +88,11 @@ class ExecutionSupervisor:
         with self._lock:
             return not self._stopped and self._waiting_after_locked(count, concurrency) <= self._max_queue
 
-    def rejection_reason(self) -> str:
-        """刚才（或即将）被拒的原因，给用户看的一句话"""
+    def rejection_reason(self, count: int | None = None, concurrency: int = 1) -> str:
+        """刚才（或即将）被拒的原因，给用户看的一句话。带上这一批的条数与并发上限时，
+        分得清「这一批本身放不下」和「队列被别人占满」"""
         with self._lock:
-            return self._rejection()
+            return self._rejection(count, concurrency)
 
     def _waiting_after_locked(self, count: int, concurrency: int) -> int:
         """现在提交 count 条之后，还在等待的条数（调用方持锁）"""
@@ -108,9 +112,18 @@ class ExecutionSupervisor:
             free -= starting
         return starts_in_queue, min(count, max(1, concurrency), free)
 
-    def _rejection(self) -> str:
+    def _rejection(self, count: int | None = None, concurrency: int = 1) -> str:
+        """（调用方持锁）放不下有两种，对用户的意思完全不同：这一批自己就超过上限——等别人结束
+        也没用，得调大并发或分批；队列被占满——等一会儿再试。分不清的话，健康检查里明明
+        排队 0、在跑 0，提示却是「队列已满，请等正在执行的用例结束」"""
         if self._stopped:
             return "服务正在停止，不再接受新的执行，请稍后重试"
+        if count is not None:
+            # 主管完全空闲时这一批能立刻开跑几条：受它自己的并发上限约束
+            starts_now = min(count, max(1, concurrency), self._max_workers)
+            if count - starts_now > self._max_queue:
+                return (f"这一批 {count} 条超过单批上限（同时开跑 {starts_now} 条 + 排队 {self._max_queue} 条，"
+                        f"共 {starts_now + self._max_queue} 条），请调大并发数或分批执行")
         return (f"执行队列已满（等待中 {self._queued} 条，上限 {self._max_queue} 条），"
                 "请等正在执行或排队的用例结束后再试")
 
@@ -130,7 +143,7 @@ class ExecutionSupervisor:
                         and self._waiting_after_locked(len(specs), concurrency) <= self._max_queue)
             can_start = self._admission_locked(len(specs), concurrency)[1] if accepted else 0
             if not accepted:
-                reason = self._rejection()
+                reason = self._rejection(len(specs), concurrency)
             # 先给已经在排队的腾位置（这一批被拒时，腾出的位置照常开跑），再把这一批登记进去
             startable = self._pump_locked()
             if accepted:
@@ -177,7 +190,11 @@ class ExecutionSupervisor:
             logger.error("执行 #%s 起不了线程: %s", spec.execution_id, e)
             self._done(batch, spec.execution_id)
             if self._failed is not None:
-                self._failed(spec, e)
+                try:
+                    self._failed(spec, e)
+                except Exception:
+                    # 回调自己出错不能把这一批剩下的执行带走：它们已经登记为在跑，没人给它们起线程的话名额到重启才回来
+                    logger.exception("执行 #%s 未能启动，收尾回调也出错了", spec.execution_id)
             self._pump()
 
     def _run_one(self, batch: _Batch, spec: Any) -> None:
@@ -194,12 +211,32 @@ class ExecutionSupervisor:
         with self._lock:
             batch.running -= 1
             self._running_ids.discard(execution_id)
-            if not batch.specs and batch.running <= 0:
-                try:
-                    self._batches.remove(batch)
-                except ValueError:
-                    pass
+            self._drop_finished_locked()
             self._idle.notify_all()
+
+    def _drop_finished_locked(self) -> None:
+        """摘掉既不排队也没有在跑的批次（调用方持锁）"""
+        self._batches = deque(batch for batch in self._batches if batch.specs or batch.running > 0)
+
+    def discard(self, execution_ids: Iterable[int]) -> int:
+        """把还在排队的执行从队列里摘掉，返回摘掉的条数；在跑的与不在队列里的不受影响。
+
+        排队期间被终止的记录不必再占名额：等轮到它、起了线程、发现已终止才释放的话，
+        同一批里在跑的那条不结束（串行批次正是这样），这些名额就一直被占着，新的执行全是 429。"""
+        ids = set(execution_ids)
+        removed = 0
+        with self._lock:
+            for batch in self._batches:
+                gone = sum(1 for spec in batch.specs if spec.execution_id in ids)
+                if not gone:
+                    continue
+                batch.specs = deque(spec for spec in batch.specs if spec.execution_id not in ids)
+                removed += gone
+            if removed:
+                self._queued -= removed
+                self._idle.notify_all()
+            self._drop_finished_locked()
+        return removed
 
     # ---------- 停机 ----------
     def stop(self) -> None:

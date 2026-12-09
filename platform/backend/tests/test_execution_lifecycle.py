@@ -97,6 +97,23 @@ class TestBeginExecution:
         assert record.status == "running"
         assert runner.begin_execution(record, db) is True
 
+    def test_a_termination_landing_just_before_the_start_is_not_overwritten(self, db, engine):
+        """工作线程读到记录（排队中）之后、落「执行中」之前，终止接口先提交了：开跑是带条件的写入，
+        改不动已终止的行——这条执行不开跑。无条件写入的话，接口回了「已终止」、执行却照常跑完"""
+        record = _record(db)
+        assert record.status == "queued"                # 工作线程刚读到的
+        with sessionmaker(bind=engine)() as other:      # 另一个会话：终止接口
+            other.execute(models.ExecutionRecord.__table__.update()
+                          .where(models.ExecutionRecord.id == record.id)
+                          .values(status="terminated", ended_at=datetime.now(),
+                                  summary={"error": "用户 tester 手动终止"}))
+            other.commit()
+        assert record.status == "queued"                # 工作线程内存里还是排队中
+
+        assert runner.begin_execution(record, db) is False
+
+        assert (record.status, record.summary["error"]) == ("terminated", "用户 tester 手动终止")
+
 
 class TestRunExecutionBackground:
     @pytest.fixture()
@@ -158,12 +175,12 @@ class TestRunExecutionBackground:
 
 
 # ==================== 收尾：谁能写终态 ====================
-class _StatusDb:
-    """只回答「这条记录现在的状态」的会话替身"""
+class _StaleSnapshotDb:
+    """会话替身：模拟可重复读下「读出来的是开跑时的旧快照」——读状态永远返回开跑时的 running，
+    条件更新如实报告「改了 0 行」（库里其实已经是别人写的终态）"""
 
-    def __init__(self, status):
-        self.status = status
-        self.commits = self.rollbacks = 0
+    def __init__(self):
+        self.commits = self.rollbacks = self.reads = 0
         self.refreshed = []
 
     def query(self, *_args, **_kwargs):
@@ -174,7 +191,11 @@ class _StatusDb:
                 return self
 
             def scalar(self):
-                return db.status
+                db.reads += 1
+                return "running"
+
+            def update(self, *_a, **_kw):
+                return 0
 
         return _Query()
 
@@ -188,29 +209,111 @@ class _StatusDb:
         self.refreshed.append(record)
 
 
+def _success_step(db, execution_id, node_id):
+    now = datetime.now()
+    db.add(models.StepRecord(execution_id=execution_id, node_id=node_id, status="success", request_headers={},
+                             request_body={}, response_body={}, pre_process=[], post_extract=[], extracted_vars={},
+                             started_at=now, ended_at=now))
+    db.flush()
+
+
+def _case_with_steps(db, statuses):
+    """一条在跑的执行记录：用例按顺序有 statuses 这几个节点，前面标了成功的步骤已落库。
+    statuses 形如 (("n1", "success"), ("n2", "success"), ("n3", None))——None 表示这个节点还没跑"""
+    project = models.Project(name="订单系统")
+    db.add(project)
+    db.flush()
+    env = models.Environment(project_id=project.id, name="test", base_url="http://sut")
+    db.add(env)
+    db.flush()
+    nodes = [node_id for node_id, _ in statuses]
+    case = models.TestCase(project_id=project.id, name="提单改单", env_id=env.id,
+                           dag_config={"nodes": [{"id": n} for n in nodes],
+                                       "edges": [{"source": a, "target": b} for a, b in zip(nodes, nodes[1:])]})
+    db.add(case)
+    db.flush()
+    record = _record(db, case_id=case.id, env_id=env.id)
+    record.status = "running"
+    db.commit()
+    for node_id, status in statuses:
+        if status == "success":
+            _success_step(db, record.id, node_id)
+    db.commit()
+    return record
+
+
 class TestFinalizeGuard:
-    """收尾只在记录仍未结束时写终态（审计 REL-10：终止会被收尾覆盖）"""
+    """收尾只在记录仍未结束时写终态（审计 REL-10：终止会被收尾覆盖）。
 
-    @pytest.mark.parametrize("current", ["running", "queued", None])
-    def test_a_record_still_unfinished_gets_the_summary(self, current):
-        db = _StatusDb(current)
-        record = SimpleNamespace(id=1, status="success")
+    「仍未结束」不看读出来的状态：执行会话自开跑起、到第一步落库之前一直是同一个读事务，
+    MySQL / TiDB 的可重复读下读到的还是开跑时的快照，看不到这期间别人写的 terminated / interrupted。
+    所以写成带条件的 UPDATE，按实际改了几行来定。"""
 
-        DagExecutor._finalize(SimpleNamespace(db=db), record)
+    @pytest.fixture()
+    def running_record(self, db):
+        record = _record(db)
+        record.status = "running"
+        db.commit()
+        return record
 
-        assert (db.commits, db.rollbacks) == (1, 0)   # 读不到状态（记录已删）也照旧提交：没有谁会被覆盖
+    @staticmethod
+    def _finish(record, status="success"):
+        """执行线程跑到收尾那一刻：内存里已经写好结果，还没落库"""
+        record.status = status
+        record.summary = {"total": 3, "passed": 3, "failed": 0, "leftover": []}
+        record.ended_at = datetime.now()
+
+    def test_a_record_still_unfinished_gets_its_result(self, db, running_record):
+        self._finish(running_record)
+
+        DagExecutor._finalize(SimpleNamespace(db=db), running_record)
+
+        assert (running_record.status, running_record.summary["passed"]) == ("success", 3)
+        assert running_record.ended_at is not None
+
+    def test_debt_from_before_the_first_step_is_written_too(self, db, running_record):
+        """一步都没落库就失败（比如登录超时）：开跑时写了一半的耗时起点、编排指纹也要跟着终态一起落库"""
+        started = datetime(2026, 12, 9, 18, 0, 0)
+        running_record.started_at = started
+        running_record.orchestration_fingerprint = "fp-1"
+        self._finish(running_record, status="failed")
+
+        DagExecutor._finalize(SimpleNamespace(db=db), running_record)
+
+        assert (running_record.status, running_record.orchestration_fingerprint, running_record.started_at) \
+            == ("failed", "fp-1", started)
 
     @pytest.mark.parametrize("current", ["terminated", "interrupted"])
-    @pytest.mark.parametrize("ours", ["success", "failed"])
-    def test_someone_elses_final_state_is_kept(self, current, ours):
-        """终止接口 / 停机已经先写了终态和原因：汇总不能把它盖掉"""
-        db = _StatusDb(current)
-        record = SimpleNamespace(id=1, status=ours, summary={"passed": 3})
+    def test_final_state_written_by_someone_else_is_kept(self, db, running_record, current):
+        """终止接口 / 停机已经写了终态和原因：收尾的汇总不能盖掉它，交还给调用方的也是库里的状态"""
+        db.execute(models.ExecutionRecord.__table__.update()
+                   .where(models.ExecutionRecord.id == running_record.id)
+                   .values(status=current, ended_at=datetime.now(), summary={"error": "别人写的原因"}))
+        db.commit()
+        self._finish(running_record)
 
-        DagExecutor._finalize(SimpleNamespace(db=db), record)
+        DagExecutor._finalize(SimpleNamespace(db=db), running_record)
 
-        assert (db.commits, db.rollbacks) == (0, 1)
-        assert db.refreshed == [record]              # 交还给调用方的也是库里的状态
+        assert (running_record.status, running_record.summary) == (current, {"error": "别人写的原因"})
+
+    def test_the_decision_comes_from_the_conditional_update_not_from_a_read(self, db, running_record):
+        """读出来的还是开跑时的旧状态（可重复读的快照），库里却已经是别人写的终态：
+        收尾不拿读出来的值作判断——它不可信；条件更新改了 0 行就说明已经是终态，保住它"""
+        self._finish(running_record)
+        stale = _StaleSnapshotDb()
+
+        DagExecutor._finalize(SimpleNamespace(db=stale), running_record)
+
+        assert (stale.commits, stale.reads) == (0, 0)
+        assert stale.refreshed == [running_record]
+
+    def test_record_deleted_before_the_end_does_not_break_the_finish(self, db, running_record):
+        self._finish(running_record)
+        db.execute(models.ExecutionRecord.__table__.delete().where(models.ExecutionRecord.id == running_record.id))
+        db.commit()
+        self._finish(running_record)
+
+        DagExecutor._finalize(SimpleNamespace(db=db), running_record)   # 不抛错：没有谁会被覆盖
 
     def test_termination_seen_during_the_run_gets_its_statistics(self, db, engine, monkeypatch):
         """执行途中自己看到了终止标记：库里和内存里都是 terminated，把「执行到哪」的统计补上。
@@ -258,9 +361,10 @@ def boot(app_client, monkeypatch):
     monkeypatch.setattr(scheduler_service, "shutdown", lambda: setattr(scheduler_service, "_scheduler", None))
 
 
-def _park_executions(app_client, monkeypatch, count, gate=None):
-    """往执行主管里放 count 条会停住不动的执行：返回放行闸门和已开跑的记录 id 列表。
-    状态流转走真实的 run_execution_background（排队中 → 执行中），只把真正干活的 DagExecutor 换成会等待的替身"""
+def _park_executions(app_client, monkeypatch, count, gate=None, nodes=(), done=0):
+    """往执行主管里放 count 条会停住不动的执行：返回放行闸门、已开跑的记录 id 列表和全部记录 id。
+    状态流转走真实的 run_execution_background（排队中 → 执行中），只把真正干活的 DagExecutor 换成会等待的替身。
+    nodes 给了的话用例有这些节点；done 是第一条记录已经成功落库的前几个节点"""
     gate, started = gate or threading.Event(), []
 
     class ParkedExecutor:
@@ -277,11 +381,16 @@ def _park_executions(app_client, monkeypatch, count, gate=None):
         db.add(project)
         db.flush()
         env = models.Environment(project_id=project.id, name="test", base_url="http://sut")
+        db.add(env)
+        db.flush()
         case = models.TestCase(project_id=project.id, name="提单用例", env_id=env.id,
-                              dag_config={"nodes": [], "edges": []})
-        db.add_all([env, case])
+                               dag_config={"nodes": [{"id": n} for n in nodes], "edges": []})
+        db.add(case)
         db.flush()
         ids = [_record(db, case_id=case.id, env_id=env.id).id for _ in range(count)]
+        for node_id in nodes[:done]:
+            _success_step(db, ids[0], node_id)
+        db.commit()
         case_id, env_id = case.id, env.id
     launch.get_supervisor().submit(
         [ExecutionSpec(execution_id=i, case_id=case_id, env_id=env_id) for i in ids], concurrency=1)
@@ -296,17 +405,24 @@ class TestGracefulShutdown:
         try:
             with app_client.client:
                 # 启动流程走完之后再放执行进去：否则启动对账会先把它们当成上一个进程的遗留
-                gate, started, (first, second) = _park_executions(app_client, monkeypatch, 2, gate)
+                gate, started, (first, second) = _park_executions(app_client, monkeypatch, 2, gate,
+                                                                   nodes=("n1", "n2"), done=1)
                 assert _wait_until(lambda: started == [first])
             # 走出 with：停机流程已经跑完
             with app_client.factory() as db:
                 queued, running = db.get(models.ExecutionRecord, second), db.get(models.ExecutionRecord, first)
-                assert (queued.status, queued.summary["error"]) == ("interrupted", exec_domain.STOPPED_IN_QUEUE)
-                assert (running.status, running.summary["error"]) == ("interrupted", exec_domain.STOPPED_WHILE_RUNNING)
+                # 排队中的：一步没跑，只写原因
+                assert (queued.status, queued.summary) == ("interrupted", {"error": exec_domain.STOPPED_IN_QUEUE})
+                # 在跑的：补上「跑到哪了」——n1 已通过、n2 没跑。续跑的起点、首页卡片的 1/2 都靠它
+                assert (running.status, running.summary) == ("interrupted", {
+                    "error": exec_domain.STOPPED_WHILE_RUNNING,
+                    "total": 2, "passed": 1, "failed": 1, "leftover": ["n2"]})
                 assert queued.ended_at and running.ended_at
             assert launch.get_supervisor().has_room_for(1, 1) is False    # 停机后不再接单
         finally:
             gate.set()
+            # 在途的线程自己收完再交给夹具收尾（收尾会关引擎，Linux 上线程还在查库时关就是段错误）
+            assert _wait_until(lambda: not launch.get_supervisor().in_flight_ids())
 
     @pytest.mark.usefixtures("own_threads")
     def test_running_ones_that_finish_within_the_grace_are_not_interrupted(self, boot, app_client, monkeypatch):
@@ -361,10 +477,11 @@ def _seed_launchable(app_client):
 class TestQueueFull:
     @pytest.fixture()
     def no_capacity(self, monkeypatch):
-        """没有空闲线程、队列长度 0：再来一条就是等待，而等待放不下"""
+        """4 个线程都占着（登记 4 条在跑的执行，不起线程）、队列长度 0：再来一条就是等待，而等待放不下"""
         supervisor = launch.get_supervisor()
-        monkeypatch.setattr(supervisor, "_max_workers", 0)
+        monkeypatch.setattr(supervisor, "_max_workers", 4)
         monkeypatch.setattr(supervisor, "_max_queue", 0)
+        monkeypatch.setattr(supervisor, "_running_ids", supervisor._running_ids | {900001, 900002, 900003, 900004})
 
     def _assert_rejected(self, response):
         assert response.status_code == 429
@@ -385,11 +502,11 @@ class TestQueueFull:
     def test_batch_execute_is_all_or_nothing(self, app_client, no_capacity):
         refs = _seed_launchable(app_client)
 
-        response = app_client.client.post("/api/testcases/batch-execute", json={"case_ids": [refs.case_id], "counts": [5]})
+        response = app_client.client.post("/api/testcases/batch-execute", json={"case_ids": [refs.case_id], "counts": [4]})
 
         self._assert_rejected(response)
         with app_client.factory() as db:
-            assert db.query(models.ExecutionRecord).count() == 0   # 不是「前两条提交、后面失败」
+            assert db.query(models.ExecutionRecord).count() == 0   # 不是「前面几条提交、后面失败」
 
     def test_plan_execution_is_rejected_too(self, app_client, no_capacity):
         refs = _seed_launchable(app_client)
@@ -431,6 +548,212 @@ class TestQueueFull:
         with app_client.factory() as db:
             assert db.query(models.ExecutionRecord).count() == 2
 
+    def test_a_batch_too_big_even_for_an_idle_executor_is_told_to_split(self, app_client, monkeypatch):
+        """2 个线程、队列 3、并发 1：空闲时一批最多放 4 条（1 条开跑 + 3 条排队）。第 5 条起等别人结束
+        也没用——提示要说「超过单批上限」，而不是「队列已满，请等正在执行的用例结束」
+        （健康检查里明明排队 0、在跑 0，操作者照着提示去查只会一头雾水）"""
+        refs = _seed_launchable(app_client)
+        _limits(monkeypatch, workers=2, queue=3)
+        monkeypatch.setattr(launch.get_supervisor(), "_run", lambda *args: None)
+        batch = "/api/testcases/batch-execute"
+
+        response = app_client.client.post(batch, json={"case_ids": [refs.case_id], "counts": [5], "concurrency": 1})
+
+        assert response.status_code == 429 and response.json()["code"] == "queue_full"
+        assert response.json()["detail"] == ("这一批 5 条超过单批上限（同时开跑 1 条 + 排队 3 条，共 4 条），"
+                                             "请调大并发数或分批执行")
+        _no_records_left(app_client)
+        # 调大并发数就放得下：2 条开跑 + 3 条排队
+        assert app_client.client.post(batch, json={"case_ids": [refs.case_id], "counts": [5], "concurrency": 2}).status_code == 200
+
+
+# ==================== 排队中被终止：名额当场释放 ====================
+class TestTerminatingQueuedExecutions:
+    @pytest.mark.usefixtures("own_threads")
+    def test_terminated_records_free_their_queue_slots_at_once(self, boot, app_client, monkeypatch):
+        """串行批次排了 3 条（1 条在跑、队列 2 已满）：终止排队中的 2 条之后，新的执行马上放得下。
+        此前这些名额要等它们被取出、起了线程、发现已终止才释放——在跑的那条不结束就一直占着，期间全是 429"""
+        monkeypatch.setattr(app_main, "settings", replace(app_main.settings, shutdown_grace_seconds=0.2))
+        supervisor = launch.get_supervisor()
+        monkeypatch.setattr(supervisor, "_max_workers", 1)
+        monkeypatch.setattr(supervisor, "_max_queue", 2)
+        gate = threading.Event()
+        try:
+            with app_client.client:
+                gate, started, ids = _park_executions(app_client, monkeypatch, 3, gate)
+                assert _wait_until(lambda: len(started) == 1)
+                assert supervisor.stats()["queued"] == 2 and supervisor.has_room_for(1, 1) is False
+
+                for execution_id in ids[1:]:
+                    assert app_client.client.post(f"/api/executions/{execution_id}/terminate").status_code == 200
+
+                assert supervisor.stats()["queued"] == 0            # 名额当场释放，不用等在跑的那条结束
+                assert supervisor.has_room_for(2, 1) is True
+        finally:
+            gate.set()
+            assert _wait_until(lambda: not launch.get_supervisor().in_flight_ids())
+
+
+# ==================== 执行主管是进程内唯一的一个 ====================
+class TestSupervisorSingleton:
+    def test_concurrent_first_use_still_builds_exactly_one(self):
+        """两个请求同时第一次用到主管：各建一个的话，被丢在一边的那个接下的执行不计入并发上限，
+        停机时也等不到、标不成已中断"""
+        from app.runtime.supervisor import ExecutionSupervisor
+
+        real_init = ExecutionSupervisor.__init__
+
+        def slow_init(self, *args, **kwargs):
+            real_init(self, *args, **kwargs)
+            time.sleep(0.05)             # 放大「正在建」的窗口
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(ExecutionSupervisor, "__init__", slow_init)
+            launch.reset_supervisor()
+            seen, barrier = [], threading.Barrier(8)
+
+            def grab():
+                barrier.wait(5)
+                seen.append(launch.get_supervisor())
+
+            threads = [threading.Thread(target=grab) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+
+            assert [t for t in threads if t.is_alive()] == []
+            assert len({id(one) for one in seen}) == 1
+            assert seen[0] is launch.get_supervisor()
+
+
+# ==================== 中断：原因按实际状态写，补上「跑到哪了」 ====================
+class TestInterruptingExecutions:
+    """停机流程与启动对账把未结束的记录标成已中断（原因文案是 crud.executions 里的常量）"""
+
+    REASONS = {"running": "跑着被打断", "queued": "排队被打断"}
+
+    def test_a_running_record_keeps_where_it_got_to(self, db):
+        """三节点跑到第二个就被打断（已落库的步骤都是成功的）：摘要里补上通过数与未执行的节点。
+        续跑的起点、首页卡片的「2/3」都靠它——此前只有原因，续跑找不到起点、卡片显示 0/0"""
+        record = _case_with_steps(db, (("n1", "success"), ("n2", "success"), ("n3", None)))
+
+        assert exec_domain.interrupt_executions(db, [record.id], **self.REASONS, summarize=app_main._progress_of) == 1
+
+        db.expire_all()
+        assert (record.status, record.summary) == ("interrupted", {
+            "error": "跑着被打断", "total": 3, "passed": 2, "failed": 1, "leftover": ["n3"]})
+        assert record.ended_at is not None
+
+    def test_the_node_in_flight_counts_as_not_run(self, db):
+        """正在跑的那一个还没有步骤记录：算进未执行，续跑从它起"""
+        record = _case_with_steps(db, (("n1", "success"), ("n2", None), ("n3", None)))
+
+        exec_domain.interrupt_executions(db, [record.id], **self.REASONS, summarize=app_main._progress_of)
+
+        db.expire_all()
+        assert record.summary["leftover"] == ["n2", "n3"]
+        assert (record.summary["passed"], record.summary["failed"]) == (1, 2)
+
+    def test_a_queued_record_only_gets_the_reason(self, db):
+        """排队中被中断的记录一步都没跑：没有进度可补，原因说「可重新执行」而不是「可续跑」（没有指纹，续不了）"""
+        queued = _record(db)
+
+        assert exec_domain.interrupt_executions(db, [queued.id], **self.REASONS, summarize=app_main._progress_of) == 1
+
+        db.expire_all()
+        assert (queued.status, queued.summary) == ("interrupted", {"error": "排队被打断"})
+
+    def test_records_that_finished_meanwhile_are_left_alone(self, db, engine):
+        """停机流程读到「在跑」之后、写入之前，执行线程抢先一步收尾：不改成已中断，它的成功原样保留"""
+        record = _record(db)
+        record.status = "running"
+        db.commit()
+        assert record.status == "running"                     # 停机流程读到的那一刻
+        with sessionmaker(bind=engine)() as other:            # 执行线程收尾
+            other.execute(models.ExecutionRecord.__table__.update()
+                          .where(models.ExecutionRecord.id == record.id)
+                          .values(status="success", summary={"total": 1, "passed": 1, "failed": 0}))
+            other.commit()
+
+        assert exec_domain._interrupt(db, [record], **self.REASONS) == 0
+
+        db.expire_all()
+        assert (record.status, record.summary) == ("success", {"total": 1, "passed": 1, "failed": 0})
+
+    def test_already_final_records_are_untouched(self, db):
+        record = _record(db)
+        record.status = "failed"
+        db.commit()
+
+        assert exec_domain.interrupt_executions(db, [record.id], **self.REASONS) == 0
+
+        db.expire_all()
+        assert record.status == "failed"
+
+
+# ==================== 定时任务「立即执行」：没触发就如实说 ====================
+class TestScheduleRunNow:
+    """此前一律回「已触发执行」：被拒、被跳过的那一轮什么也没跑，界面上却看不到原因"""
+
+    def _schedule(self, app_client, refs, *, enabled=True):
+        with app_client.factory() as db:
+            row = models.TestSchedule(case_id=refs.case_id, env_id=db.get(models.TestCase, refs.case_id).env_id,
+                                      schedule_type="interval", interval_minutes=5, enabled=enabled, created_by=1)
+            db.add(row)
+            db.commit()
+            return row.id
+
+    def test_full_queue_is_a_429_and_the_round_is_not_recorded_as_run(self, app_client, monkeypatch):
+        refs = _seed_launchable(app_client)
+        schedule_id = self._schedule(app_client, refs)
+        _limits(monkeypatch, workers=0, queue=0)
+
+        response = app_client.client.post(f"/api/schedules/{schedule_id}/run")
+
+        assert response.status_code == 429 and response.json()["code"] == "queue_full"
+        with app_client.factory() as db:
+            assert db.query(models.ExecutionRecord).count() == 0
+            assert db.get(models.TestSchedule, schedule_id).last_run_at is None    # 这一轮没跑，不算「最近触发」
+
+    def test_a_disabled_schedule_is_a_409(self, app_client):
+        refs = _seed_launchable(app_client)
+        schedule_id = self._schedule(app_client, refs, enabled=False)
+
+        response = app_client.client.post(f"/api/schedules/{schedule_id}/run")
+
+        assert response.status_code == 409 and response.json()["code"] == "trigger_skipped"
+        assert response.json()["detail"] == "该定时任务已停用：请先启用，或直接到用例列表执行"
+        with app_client.factory() as db:
+            assert db.query(models.ExecutionRecord).count() == 0
+
+    def test_a_round_still_running_is_a_409_too(self, app_client):
+        refs = _seed_launchable(app_client)
+        schedule_id = self._schedule(app_client, refs)
+        with app_client.factory() as db:
+            db.add(models.ExecutionRecord(case_id=refs.case_id, status="running", trigger_type="schedule",
+                                          started_at=datetime.now(), summary={}))
+            db.commit()
+
+        response = app_client.client.post(f"/api/schedules/{schedule_id}/run")
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == "上一轮定时执行尚未结束，本次未触发：可到执行记录里查看或终止"
+        with app_client.factory() as db:
+            assert db.query(models.ExecutionRecord).count() == 1
+            assert db.get(models.TestSchedule, schedule_id).last_run_at is None
+
+    def test_a_round_that_really_launches_is_still_reported_as_triggered(self, app_client, monkeypatch):
+        refs = _seed_launchable(app_client)
+        schedule_id = self._schedule(app_client, refs)
+        monkeypatch.setattr(launch.get_supervisor(), "_run", lambda *args: None)
+
+        response = app_client.client.post(f"/api/schedules/{schedule_id}/run")
+
+        assert response.status_code == 200 and response.json() == {"message": "已触发执行"}
+        with app_client.factory() as db:
+            assert [(r.status, r.trigger_type) for r in db.query(models.ExecutionRecord)] == [("queued", "schedule")]
+            assert db.get(models.TestSchedule, schedule_id).last_run_at is not None
 
 # ==================== 配置 ====================
 class TestExecutionSettings:

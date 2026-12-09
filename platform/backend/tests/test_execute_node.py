@@ -34,6 +34,9 @@ class FakeDb:
             def scalar(self):
                 return None
 
+            def update(self, *_a, **_kw):
+                return 1            # 收尾的条件更新：这条记录仍未结束，写进去了
+
         return _Q()
 
     def add(self, obj):
@@ -41,6 +44,9 @@ class FakeDb:
 
     def commit(self):
         self.commits += 1
+
+    def rollback(self):
+        pass                    # 收尾先丢开内存里的改动、再按条件重写；替身不做过期，对象上还是新值
 
     def refresh(self, _obj):
         pass

@@ -12,6 +12,7 @@ from ..services.execution_launcher import (
     build_launch_plans,
     commit_launch,
     fail_unlaunched_records,
+    release_queued,
     resolve_launch_items,
 )
 from ..services import replay_service
@@ -211,8 +212,9 @@ def terminate_execution(exec_id: int, db: Session = Depends(get_db), user: model
     两类场景统一入口：
     - 僵尸记录：进程重启致后台线程丢失，记录永远停在 running——直接落 terminated
     - 活动执行：runner 在节点间检查点感知本状态后提前退出，剩余节点并入未执行统计；
-      方案成员记录终止时连带终止同 plan_id 名下 running 的其他成员行
+      方案成员记录终止时连带终止同 plan_id 名下仍在排队 / 执行中的其他成员行
       （成员 DagExecutor 检查点只看自己的记录状态）
+    - 排队中的记录：轮到它时不再执行；它们占着的队列名额当场释放
     """
     obj = crud.get_execution(db, exec_id)
     if not obj:
@@ -236,7 +238,10 @@ def terminate_execution(exec_id: int, db: Session = Depends(get_db), user: model
             child.summary = {**(child.summary or {}), "error": "方案成员执行被手动终止，连带终止"}
             cascade_records.append(child)
             cascaded += 1
+    terminated_ids = [exec_id] + [child.id for child in cascade_records]
     db.commit()
+    # 排队中被终止的不必再占队列名额：当场摘掉，后面的提交马上放得下（在跑的由执行线程在下一个检查点退出）
+    release_queued(terminated_ids)
     # 僵尸记录场景执行线程已不在（活动执行的 DagExecutor 终结时会再回写同值，
     # 幂等无害）；此处兜底保证 terminated 也更新用例「最近执行」列
     exec_domain.touch_case_last_exec(db, obj)

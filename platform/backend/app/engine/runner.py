@@ -28,14 +28,25 @@ class ExecutionSpec:
 
 def begin_execution(record: models.ExecutionRecord, db) -> bool:
     """排队结束、真正开跑：queued → running，立即提交（列表页马上从「排队中」变成「执行中」）。
-    返回这条执行要不要继续：排队期间被终止的记录（状态已是 terminated）不再执行。
-    执行主管关着时记录一建就是 running，照常执行。"""
-    if record.status == "queued":
-        record.status = "running"
-        record.started_at = datetime.now()
-        db.commit()
-        return True
-    return record.status == "running"
+    返回这条执行要不要继续：排队期间被终止的记录不再执行。
+    执行主管关着时记录一建就是 running，照常执行。
+
+    写成带条件的 UPDATE（只改仍在排队中的行），并按实际改了几行来定：工作线程读到记录之后、
+    落「执行中」之前，终止接口 / 停机可能已经先写了终态——无条件写入会把它顶掉，
+    接口回了「已终止」、执行却照常跑完。"""
+    if record.status != "queued":
+        return record.status == "running"
+    changed = (db.query(models.ExecutionRecord)
+               .filter(models.ExecutionRecord.id == record.id,
+                       models.ExecutionRecord.status == "queued")
+               .update({"status": "running", "started_at": datetime.now()}, synchronize_session=False))
+    if not changed:
+        db.rollback()      # 排队期间已被终止 / 中断：不动别人写的终态
+        db.refresh(record)
+        return False
+    db.commit()
+    db.refresh(record)
+    return True
 
 
 def run_execution_background(execution_id: int, case_id: int, env_id: int | None,

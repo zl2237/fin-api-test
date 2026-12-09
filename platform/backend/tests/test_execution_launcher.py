@@ -62,7 +62,7 @@ class TestBackPressure:
             def has_room_for(self, count, concurrency):
                 return False
 
-            def rejection_reason(self):
+            def rejection_reason(self, count, concurrency):
                 return "执行队列已满（等待中 200 条，上限 200 条），请等正在执行或排队的用例结束后再试"
 
         monkeypatch.setattr(launch_runtime, "_supervisor", FullQueue())
@@ -95,9 +95,33 @@ class TestBackPressure:
         plans = build_launch_plans(patched.db, 22, [LaunchMember(CASE), LaunchMember(other, run_count=2)],
                                    concurrency=7)
 
-        assert asked == [(3, 7)]
+        assert asked == [(3, 7), (3, 7)]     # 先按轮数下界问一次（1 + 2），建完再按实际条数问一次
         assert [len(plan.records) for plan in plans] == [1, 2]
         assert (patched.db.commits, patched.db.rollbacks) == (1, 0)
+
+    def test_an_obviously_too_large_batch_is_rejected_before_any_record_is_built(self, patched, monkeypatch):
+        """两个成员各 9999 轮：光按轮数算就放不下，不必真建两万条记录、填完名称再回滚"""
+        _set_plan(monkeypatch, [{"dataset_id": None, "row": None, "overrides": None}])
+        other = SimpleNamespace(id=12, name="融资用例", env_id=5)
+        asked = []
+
+        class Room:
+            def has_room_for(self, count, concurrency):
+                asked.append(count)
+                return count < 1000
+
+            def rejection_reason(self, count, concurrency):
+                return "这一批 19998 条超过单批上限"
+
+        monkeypatch.setattr(launch_runtime, "_supervisor", Room())
+
+        with pytest.raises(QueueFull, match="19998"):
+            build_launch_plans(patched.db, 22, [LaunchMember(CASE, run_count=9999), LaunchMember(other, run_count=9999)],
+                               concurrency=4)
+
+        assert asked == [19998]                           # 只按轮数下界问了一次
+        assert patched.created == []                     # 一条记录都没建
+        assert (patched.db.commits, patched.db.rollbacks) == (0, 1)
 
     def test_a_later_member_that_cannot_be_built_takes_the_earlier_records_with_it(self, patched, monkeypatch):
         """第二个成员不可执行：第一个成员已经建成的记录在同一事务里，一并回滚"""

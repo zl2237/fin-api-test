@@ -7,6 +7,7 @@
 关着：退回旧做法——每批一个线程池，记录一建就是「执行中」。只在主管本身出问题时当退路。
 """
 import logging
+import threading
 from datetime import datetime
 
 from ..core.settings import settings
@@ -18,6 +19,7 @@ from .supervisor import ExecutionSupervisor, QueueFull
 logger = logging.getLogger(__name__)
 
 _supervisor: ExecutionSupervisor | None = None
+_lock = threading.Lock()
 
 
 def _mark_unstartable(spec: ExecutionSpec, error: BaseException) -> None:
@@ -40,22 +42,34 @@ def _mark_unstartable(spec: ExecutionSpec, error: BaseException) -> None:
 
 
 def get_supervisor() -> ExecutionSupervisor:
-    """进程内唯一的一个，第一次用到时按配置建"""
+    """进程内唯一的一个，第一次用到时按配置建。
+
+    首次创建加锁：两个请求同时第一次用到时各建一个的话，后写的那个留下、另一个被丢在一边——
+    它接下的执行不计入并发上限，停机时也等不到。"""
     global _supervisor
     if _supervisor is None:
-        _supervisor = ExecutionSupervisor(
-            max_workers=settings.max_concurrent_executions,
-            max_queue=settings.max_execution_queue,
-            run=lambda *args: runner.run_execution_background(*args),   # 调用时才取，测试可替换
-            failed=_mark_unstartable,
-        )
+        with _lock:
+            if _supervisor is None:
+                _supervisor = ExecutionSupervisor(
+                    max_workers=settings.max_concurrent_executions,
+                    max_queue=settings.max_execution_queue,
+                    run=lambda *args: runner.run_execution_background(*args),   # 调用时才取，测试可替换
+                    failed=_mark_unstartable,
+                )
     return _supervisor
 
 
 def reset_supervisor() -> None:
     """丢掉当前这一个，下次用到时重建。给测试用：主管停机之后不再接单。"""
     global _supervisor
-    _supervisor = None
+    with _lock:
+        _supervisor = None
+
+
+def discard_queued(execution_ids) -> None:
+    """排队期间被终止的执行：从等待队列里摘掉，名额立刻还给后面的提交（主管关着时没有队列）"""
+    if settings.execution_supervisor:
+        get_supervisor().discard(execution_ids)
 
 
 def submit_batch_execution(specs: list[ExecutionSpec], concurrency: int = DEFAULT_CONCURRENCY) -> None:
@@ -83,4 +97,4 @@ def ensure_capacity(count: int, concurrency: int) -> None:
         return
     supervisor = get_supervisor()
     if not supervisor.has_room_for(count, concurrency):
-        raise QueueFull(supervisor.rejection_reason())
+        raise QueueFull(supervisor.rejection_reason(count, concurrency))

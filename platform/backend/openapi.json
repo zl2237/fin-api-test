@@ -5995,7 +5995,7 @@
           "定时任务"
         ],
         "summary": "Run Now",
-        "description": "立即执行一次（不等调度到达）：走定时任务同一路径，记录 trigger_type=schedule",
+        "description": "立即执行一次（不等调度到达）：走定时任务同一路径，记录 trigger_type=schedule。\n没有真的触发时如实回给调用方：队列已满 429、数据集不可执行 400、任务已停用或上一轮尚未结束 409",
         "operationId": "run_now_api_schedules__schedule_id__run_post",
         "security": [
           {
@@ -8277,7 +8277,7 @@
           "执行"
         ],
         "summary": "Terminate Execution",
-        "description": "手动终止执行（排队中或执行中的记录）。\n\n两类场景统一入口：\n- 僵尸记录：进程重启致后台线程丢失，记录永远停在 running——直接落 terminated\n- 活动执行：runner 在节点间检查点感知本状态后提前退出，剩余节点并入未执行统计；\n  方案成员记录终止时连带终止同 plan_id 名下 running 的其他成员行\n  （成员 DagExecutor 检查点只看自己的记录状态）",
+        "description": "手动终止执行（排队中或执行中的记录）。\n\n两类场景统一入口：\n- 僵尸记录：进程重启致后台线程丢失，记录永远停在 running——直接落 terminated\n- 活动执行：runner 在节点间检查点感知本状态后提前退出，剩余节点并入未执行统计；\n  方案成员记录终止时连带终止同 plan_id 名下仍在排队 / 执行中的其他成员行\n  （成员 DagExecutor 检查点只看自己的记录状态）\n- 排队中的记录：轮到它时不再执行；它们占着的队列名额当场释放",
         "operationId": "terminate_execution_api_executions__exec_id__terminate_post",
         "security": [
           {

@@ -44,6 +44,14 @@ class ResourceInUseError(AppError):
     code = "resource_in_use"
 
 
+class TriggerSkipped(AppError):
+    """「立即执行」这类触发动作没有真的执行：对象当前的状态不允许（已停用、上一轮还没结束）。
+
+    与「队列已满」（429，等一会儿再试）和参数错误（400）区分开。"""
+    status_code = 409
+    code = "trigger_skipped"
+
+
 # ---- 数据库约束错误 → (状态码, 错误码, 文案) ----
 # MySQL / TiDB 的错误号出现在驱动报错的开头「(1451, '…' )」，只认这个形态——子串匹配的话，
 # 「Duplicate entry 'ORDER_1452'」会被当成外键错误。SQLite 没有错误号，按文案认。

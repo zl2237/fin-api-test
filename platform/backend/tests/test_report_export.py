@@ -114,6 +114,14 @@ class TestExportReportHtml:
         html = export_report_html(_Record(status="failed"), [])
         assert "badge-failed" in html
 
+    def test_new_statuses_have_chinese_badges(self):
+        """已中断是常态状态（每次带在途执行的重启都会产生）：导出的报告里不能是裸英文、也不能没有配色"""
+        for status, label in (("interrupted", "已中断"), ("queued", "排队中"), ("terminated", "已终止")):
+            html = export_report_html(_Record(status=status), [])
+            assert f'<span class="badge badge-{status}">{label}</span>' in html
+        for css in (".badge-interrupted", ".badge-terminated", ".badge-queued"):
+            assert css in html
+
     # ===== Allure 式导航布局（重构后的结构契约） =====
 
     def test_nav_item_per_step_with_status_data(self):
