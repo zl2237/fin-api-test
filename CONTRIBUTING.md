@@ -10,9 +10,12 @@ cd fin-api-test
 
 # 后端（Python 3.12+）
 python -m venv .venv && .venv\Scripts\activate      # Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt -r platform/backend/requirements.txt pytest ruff
+pip install -r requirements.txt                                    # 仓库根的遗留 pytest 框架
+pip install --require-hashes -r platform/backend/requirements.lock  # 平台生产依赖：与部署装的是同一份
+pip install -r platform/backend/requirements-dev.txt               # 测试与类型检查工具
+pre-commit install                                                 # 本地提交前检查（可选）
 cd platform/backend
-cp .env.example .env        # 填写本机 MySQL 与 JWT_SECRET_KEY
+cp .env.example .env        # 填写本机 MySQL 与 JWT_SECRET_KEY；本地要看 /docs 需 DOCS_ENABLED=true
 python -m uvicorn app.main:app --port 8000
 
 # 前端（Node 20+）
@@ -23,13 +26,33 @@ npm install && npm run dev   # http://localhost:5173
 ## 提交前自查（与 CI 同口径）
 
 ```bash
+# 仓库根
+python scripts/check_lock.py                    # 改过依赖？锁文件要覆盖 requirements.txt 且带哈希
+
 # platform/backend 下
-python -m pytest tests -q                 # 全量 fake-db 单测
-python -m ruff check --select F platform/backend
+python -m ruff check --select F .
+python -m mypy app
+python ../../scripts/export_openapi.py --check   # 接口有变动：去掉 --check 重新导出并提交 openapi.json
+python -m pytest tests -q --cov=app --cov-report=   # 全量 fake-db 单测 + 覆盖率数据（下面两条卡门槛，与 CI 同值）
+python -m coverage report --skip-covered --fail-under=93                         # 整体覆盖率，只升不降
+python -m coverage report --include="*/routers/*" --skip-covered --fail-under=99  # 路由层覆盖率，只升不降
 
 # platform/frontend 下
 npx vue-tsc --noEmit
+npm run test
 ```
+
+装了 pre-commit 的话，提交时会自动跑其中的类型检查、ruff、前端单测和密钥指纹扫描。
+
+## 排障入口
+
+- 健康检查：`GET /api/health`（免登录）——数据库不可用返回 503；模型与库结构有出入时状态为 `degraded`
+- 日志：统一进标准输出；每个请求带 `X-Request-ID`（响应头里能拿到），报错时提供给管理员即可在日志里对上——
+  同一个 ID 能找到访问日志、带完整堆栈（已脱敏）的错误日志
+- 出站请求 / 响应体默认**不进日志**（里面有被测系统的口令和业务数据）：`LOG_HTTP_TRAFFIC=true` 才记，排障时临时打开
+- 写日志一律用 `logging`：根目录的共享模块记在 `api_auto` 上（`utils.log_util.get_logger()`），
+  别按模块名新建 logger——`setup_logging` 是按名字压住出站 HTTP 那些行的
+- 配置：全部环境变量只在 `platform/backend/app/core/settings.py` 里读取与校验，清单见 `.env.example`
 
 ## 架构约定（由测试守卫，提交前请确认未破坏）
 
@@ -38,6 +61,11 @@ npx vue-tsc --noEmit
   请求组装（`engine/prepare_request.py`）、参数四来源解析（`engine/param_resolver.py`）、
   拓扑排序（`engine/topo.py`）各只有一份实现
 - 引擎不反向 import 路由层；`StepResult` 事件经 `ExecutionSink` 落库，引擎可脱离 DB 测试
+- 现有违规按文件登记基线、只许减少（`tests/test_architecture.py`）：`print`、函数内延迟 import、
+  路由直接写库、`engine` 依赖 `services` / `crud`、`crud` 依赖 `services`。新增会让测试失败，变少了按提示调低基线
+- `app/` 直接 import 的第三方包必须写进 `platform/backend/requirements.txt`（`tests/test_lock_file.py` 守着）
+- 路由层测试放 `tests/routers/`，用 `app_client` 夹具走真实应用。会在后台跑的调用（提交执行、重放、续跑、
+  定时任务）必须用替身截断：`conftest.py` 不许测试留下还在跑的线程（Linux 上那是整个测试进程段错误）
 - 涉及数据库结构变更：新增 Alembic 迁移，并保证全新库可直接初始化
 
 ## 提交规范

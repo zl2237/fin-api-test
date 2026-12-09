@@ -37,6 +37,9 @@ def execute(case_id: int, data: schemas.ExecutionCreate, db: Session = Depends(g
     绑定多套且未指定 → 400（请用执行确认面板/批量执行/方案）。"""
     if data.case_id != case_id:
         raise HTTPException(400, "case_id 不一致")
+    # 并发数要在建记录之前校验：build_launch_plan 一执行，记录就已落库为 running，
+    # 放在它后面校验的话，回 400 的同时会留下一条没有线程执行的记录（批量执行那一路就是这样修的）
+    _validate_concurrency(data.concurrency)
     case = crud.get_testcase(db, case_id)
     if not case:
         raise HTTPException(404, f"用例不存在: {case_id}")
@@ -57,7 +60,6 @@ def execute(case_id: int, data: schemas.ExecutionCreate, db: Session = Depends(g
                                  dataset_ids=dataset_ids)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    _validate_concurrency(data.concurrency)
     commit_launch([plan], concurrency=data.concurrency)
     return plan.records[0]
 

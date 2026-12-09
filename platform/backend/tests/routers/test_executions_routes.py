@@ -1,0 +1,1152 @@
+"""执行路由（routers/executions.py）：单用例执行、批量执行，以及执行记录的列表 / 统计 / 清理 /
+详情 / 终止，和报告页的重放与断点续跑。
+
+真实的 app.main:app 跑在一次性 SQLite 库上（conftest 的 app_client），走完整的请求栈；
+用例、数据集、执行记录用 app_client.factory 以真实模型直接落库。
+
+只替换会离开本进程或跑进后台的部分：
+- 执行发射在「提交线程池」处截断：execution_launcher.submit_batch_execution 换成记录器，
+  执行记录照常真实落库为 running，但没有任何线程去执行；「提交中途失败」的分支用
+  起不了线程的线程池替身（同 tests/test_batch_execute_atomic.py）；
+- 重放会真的给被测系统发请求：HttpClient 构建、登录、发送三步换成记录器；
+- 续跑在后台线程里执行：threading.Thread 换成只记录、不起线程的替身；
+- 清理按「当前时间」算截止点：把路由里的 datetime 换成固定时钟。
+"""
+from dataclasses import asdict
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from app import models
+from app.engine import runner
+from app.engine.orchestration import collect_node_bindings, compute_structure_fingerprint
+from app.routers import executions as executions_router
+from app.services import execution_launcher as launcher
+from app.services import replay_service
+from app.services.deletion_service import delete_environment
+
+EXECUTE = "/api/testcases/{}/execute"
+BATCH = "/api/testcases/batch-execute"
+LIST = "/api/executions"
+REPLAY = "/api/executions/steps/{}/replay"
+RESUME = "/api/executions/{}/resume"
+TERMINATE = "/api/executions/{}/terminate"
+ROW = {"nodes": {"n1": {"params": {"bl_no": "BL001"}}}}
+
+
+@pytest.fixture(autouse=True)
+def _users_exist_in_the_database(app_client):
+    """app_client 把每个请求当作已登录的 tester（id=1），但库里没有这个用户行：
+    审计名（created_by_name）靠查用户表回填，这里补上 tester 和另一位执行人。"""
+    with app_client.factory() as db:
+        db.add_all([
+            models.User(id=1, username="tester", password_hash="x", name="测试员", role="admin"),
+            models.User(id=2, username="colleague", password_hash="x", name="同事", role="member"),
+        ])
+        db.commit()
+
+
+@pytest.fixture()
+def launches(monkeypatch):
+    """执行的最后一环换成记录器：执行记录照常真实落库为 running，但不起任何线程"""
+    calls = []
+    monkeypatch.setattr(launcher, "submit_batch_execution",
+                        lambda specs, concurrency=4: calls.append([list(specs), concurrency]))
+    return calls
+
+
+def _project_with_env(db, name="订单系统"):
+    project = models.Project(name=name)
+    db.add(project)
+    db.flush()
+    env = models.Environment(project_id=project.id, name="test", base_url="http://sut")
+    db.add(env)
+    db.flush()
+    return project, env
+
+
+def _case(db, env, name, *, bind_env=True):
+    case = models.TestCase(project_id=env.project_id, name=name,
+                           env_id=env.id if bind_env else None,
+                           dag_config={"nodes": [], "edges": []})
+    db.add(case)
+    db.flush()
+    return case
+
+
+def _dataset(db, case, name, *, bound=True, rows=1):
+    ds = models.DataSet(project_id=case.project_id, case_id=case.id, name=name, bound=bound)
+    db.add(ds)
+    db.flush()
+    for i in range(rows):
+        db.add(models.DataSetRow(dataset_id=ds.id, row_index=i + 1, data=ROW))
+    db.flush()
+    return ds
+
+
+def _step(db, execution, *, node_id, api_path="/order", request_body=None, status="failed"):
+    step = models.StepRecord(execution_id=execution.id, node_id=node_id, api_path=api_path, api_method="POST",
+                             request_headers={}, request_body=request_body if request_body is not None else {},
+                             response_body={}, pre_process=[], post_extract=[], extracted_vars={}, status=status)
+    db.add(step)
+    db.flush()
+    return step
+
+
+def _stored_records(app_client):
+    with app_client.factory() as db:
+        return [(r.id, r.case_id, r.dataset_id, r.env_id, r.status, r.plan_id)
+                for r in db.query(models.ExecutionRecord).order_by(models.ExecutionRecord.id).all()]
+
+
+def _op_logs(app_client, action, target_type):
+    """操作日志（按时间顺序）：(target_id, target_name, username)"""
+    with app_client.factory() as db:
+        rows = (db.query(models.OperationLog)
+                .filter(models.OperationLog.action == action,
+                        models.OperationLog.target_type == target_type)
+                .order_by(models.OperationLog.id).all())
+        return [(row.target_id, row.target_name, row.username) for row in rows]
+
+
+@pytest.fixture()
+def world(app_client):
+    """「订单系统」（环境 test）：提单用例绑 2 套数据集、融资用例绑 1 套；「对方系统」：推送资产绑 1 套"""
+    with app_client.factory() as db:
+        project, env = _project_with_env(db)
+        a = _case(db, env, "提单用例")
+        a_datasets = [_dataset(db, a, "提单-主数据"), _dataset(db, a, "提单-备用数据")]
+        b = _case(db, env, "融资用例")
+        b_dataset = _dataset(db, b, "融资-数据")
+        other_project, other_env = _project_with_env(db, "对方系统")
+        c = _case(db, other_env, "推送资产")
+        c_dataset = _dataset(db, c, "推送-数据")
+        db.commit()
+        return SimpleNamespace(
+            project_id=project.id, env_id=env.id, a_id=a.id, b_id=b.id, c_id=c.id,
+            a_dataset_ids=[d.id for d in a_datasets], b_dataset_id=b_dataset.id,
+            c_dataset_id=c_dataset.id, other_project_id=other_project.id, other_env_id=other_env.id)
+
+
+class TestExecuteSingleCase:
+    def test_case_id_in_the_body_must_match_the_path(self, app_client, world, launches):
+        response = app_client.client.post(EXECUTE.format(world.b_id), json={"case_id": world.a_id})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "case_id 不一致"}
+        assert launches == [] and _stored_records(app_client) == []
+
+    def test_unknown_case_is_404(self, app_client, launches):
+        response = app_client.client.post(EXECUTE.format(999), json={"case_id": 999})
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "用例不存在: 999"}
+
+    def test_creates_a_running_record_and_submits_it_once(self, app_client, world, launches):
+        response = app_client.client.post(EXECUTE.format(world.b_id), json={"case_id": world.b_id})
+
+        assert response.status_code == 200, response.text
+        record = response.json()
+        assert (record["case_id"], record["env_id"], record["status"], record["trigger_type"]) == (
+            world.b_id, world.env_id, "running", "manual")
+        assert record["dataset_id"] == world.b_dataset_id
+        assert record["dataset_row"] == {"row_index": 1, "data": ROW, "label": "融资-数据"}
+        assert (record["case_name"], record["env_name"], record["project_id"], record["project_name"]) == (
+            "融资用例", "test", world.project_id, "订单系统")
+        assert (record["created_by"], record["created_by_name"]) == (1, "测试员")
+
+        assert _stored_records(app_client) == [
+            (record["id"], world.b_id, world.b_dataset_id, world.env_id, "running", None)]
+        assert len(launches) == 1
+        specs, concurrency = launches[0]
+        assert concurrency == 4  # 缺省并发
+        assert [asdict(s) for s in specs] == [
+            {"execution_id": record["id"], "case_id": world.b_id, "env_id": world.env_id, "dataset_row": ROW}]
+
+    def test_the_bound_environment_wins_over_the_one_in_the_request(self, app_client, world, launches):
+        """请求里的 env_id 已废止（环境是用例属性）：即使给了别的环境，也用用例绑定的那个"""
+        response = app_client.client.post(
+            EXECUTE.format(world.b_id), json={"case_id": world.b_id, "env_id": world.other_env_id})
+
+        record = response.json()
+        assert (record["env_id"], record["env_name"]) == (world.env_id, "test")
+        specs, _concurrency = launches[0]
+        assert [s.env_id for s in specs] == [world.env_id]
+
+    def test_case_without_an_environment_is_rejected_and_nothing_is_recorded(self, app_client, launches):
+        with app_client.factory() as db:
+            _project, env = _project_with_env(db)
+            case = _case(db, env, "没绑环境的用例", bind_env=False)
+            _dataset(db, case, "没绑环境-数据")
+            db.commit()
+            case_id = case.id
+
+        response = app_client.client.post(EXECUTE.format(case_id), json={"case_id": case_id})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "用例「没绑环境的用例」未绑定执行环境，请先在用例列表的「执行环境」列选择"}
+        assert launches == [] and _stored_records(app_client) == []
+
+    def test_explicit_dataset_id_runs_only_that_dataset(self, app_client, world, launches):
+        chosen = world.a_dataset_ids[1]
+
+        record = app_client.client.post(
+            EXECUTE.format(world.a_id), json={"case_id": world.a_id, "dataset_id": chosen}).json()
+
+        assert (record["dataset_id"], record["dataset_row"]["label"]) == (chosen, "提单-备用数据")
+        assert [s.case_id for s in launches[0][0]] == [world.a_id]
+
+    def test_without_a_choice_the_single_bound_dataset_is_used(self, app_client, world, launches):
+        # launches 不能省：少了它，这次执行会真的提交进线程池，测试结束后线程还在查库
+        record = app_client.client.post(EXECUTE.format(world.b_id), json={"case_id": world.b_id}).json()
+
+        assert record["dataset_id"] == world.b_dataset_id
+        assert len(launches) == 1
+
+    def test_several_bound_datasets_need_an_explicit_choice(self, app_client, world, launches):
+        response = app_client.client.post(EXECUTE.format(world.a_id), json={"case_id": world.a_id})
+
+        assert response.status_code == 400
+        assert response.json() == {
+            "detail": "用例绑定了 2 个数据集，单次执行请显式指定 dataset_id（或用批量执行/方案多套并行）"}
+        assert launches == [] and _stored_records(app_client) == []
+
+    def test_case_without_a_bound_dataset_is_rejected(self, app_client, launches):
+        with app_client.factory() as db:
+            _project, env = _project_with_env(db)
+            case = _case(db, env, "没绑数据集的用例")
+            _dataset(db, case, "没勾选的数据", bound=False)
+            db.commit()
+            case_id = case.id
+
+        response = app_client.client.post(EXECUTE.format(case_id), json={"case_id": case_id})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "用例未绑定数据集：请先在用例列表「绑定数据集」勾选"}
+        assert launches == [] and _stored_records(app_client) == []
+
+    def test_explicit_dataset_must_belong_to_the_case(self, app_client, world, launches):
+        """数据集按用例隔离：融资用例的数据集不能拿给提单用例跑"""
+        response = app_client.client.post(
+            EXECUTE.format(world.a_id), json={"case_id": world.a_id, "dataset_id": world.b_dataset_id})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "数据集不属于该用例（数据集按用例隔离，请在用例自己的数据集中选择）"}
+        assert launches == [] and _stored_records(app_client) == []
+
+    def test_unknown_dataset_id_is_rejected(self, app_client, world, launches):
+        response = app_client.client.post(EXECUTE.format(world.a_id), json={"case_id": world.a_id, "dataset_id": 999})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "数据集不存在: 999"}
+        assert launches == [] and _stored_records(app_client) == []
+
+    def test_dataset_without_rows_is_rejected(self, app_client, launches):
+        with app_client.factory() as db:
+            _project, env = _project_with_env(db)
+            case = _case(db, env, "空数据用例")
+            _dataset(db, case, "空数据", rows=0)
+            db.commit()
+            case_id = case.id
+
+        response = app_client.client.post(EXECUTE.format(case_id), json={"case_id": case_id})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "数据集「空数据」无数据行，请先在数据集页完成入参配置"}
+        assert launches == [] and _stored_records(app_client) == []
+
+    @pytest.mark.parametrize("concurrency", [0, 17])
+    def test_concurrency_outside_one_to_sixteen_is_rejected(self, app_client, world, launches, concurrency):
+        response = app_client.client.post(
+            EXECUTE.format(world.b_id), json={"case_id": world.b_id, "concurrency": concurrency})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "并发数须在 1~16 之间"}
+        # 参数不合法：没有任何东西交给线程池，也不留记录——记录建好之后才校验的话，
+        # 会留下一条没有线程执行的 running 记录（拦住用例保存 6 小时；批量执行曾出过同一类问题）
+        assert launches == [] and _stored_records(app_client) == []
+
+    @pytest.mark.parametrize("concurrency", [1, 16])
+    def test_concurrency_is_passed_on_to_the_pool(self, app_client, world, launches, concurrency):
+        app_client.client.post(EXECUTE.format(world.b_id), json={"case_id": world.b_id, "concurrency": concurrency})
+
+        assert launches[0][1] == concurrency
+
+
+class _PoolOutOfThreads:
+    """线程池替身：前 ok 次 submit 成功，之后起不了线程（系统线程耗尽）。不执行任何任务。"""
+
+    def __init__(self, ok: int):
+        self.ok = ok
+        self.shutdown_calls = 0
+
+    def submit(self, fn, *args):
+        if self.ok <= 0:
+            raise RuntimeError("can't start new thread")
+        self.ok -= 1
+
+    def shutdown(self, wait=True):
+        self.shutdown_calls += 1
+
+
+class TestBatchExecute:
+    def test_an_empty_selection_is_rejected(self, app_client, launches):
+        response = app_client.client.post(BATCH, json={"case_ids": []})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "请至少选择一个用例"}
+        assert launches == []
+
+    def test_records_are_expanded_per_dataset_and_per_run_then_submitted_together(self, app_client, world, launches):
+        response = app_client.client.post(BATCH, json={
+            "case_ids": [world.a_id, world.b_id], "counts": [2, 1], "concurrency": 3})
+
+        assert response.status_code == 200, response.text
+        records = response.json()
+        # 提单用例跑 2 轮、每轮 2 套数据集；融资用例跑 1 轮、1 套
+        assert [(r["case_id"], r["dataset_id"]) for r in records] == [
+            (world.a_id, world.a_dataset_ids[0]), (world.a_id, world.a_dataset_ids[1]),
+            (world.a_id, world.a_dataset_ids[0]), (world.a_id, world.a_dataset_ids[1]),
+            (world.b_id, world.b_dataset_id)]
+        assert all(r["status"] == "running" and r["trigger_type"] == "manual" for r in records)
+        assert {(r["env_id"], r["env_name"], r["project_name"]) for r in records} == {
+            (world.env_id, "test", "订单系统")}
+        assert _stored_records(app_client) == [
+            (r["id"], r["case_id"], r["dataset_id"], world.env_id, "running", None) for r in records]
+
+        assert len(launches) == 1  # 整批一次提交
+        specs, concurrency = launches[0]
+        assert concurrency == 3 and [s.execution_id for s in specs] == [r["id"] for r in records]
+
+    def test_counts_default_to_one_run_each(self, app_client, world, launches):
+        records = app_client.client.post(BATCH, json={"case_ids": [world.a_id, world.b_id]}).json()
+
+        assert [(r["case_id"], r["dataset_id"]) for r in records] == [
+            (world.a_id, world.a_dataset_ids[0]), (world.a_id, world.a_dataset_ids[1]),
+            (world.b_id, world.b_dataset_id)]
+        assert launches[0][1] == 4  # 缺省并发
+
+    def test_counts_must_line_up_with_case_ids(self, app_client, world, launches):
+        response = app_client.client.post(BATCH, json={"case_ids": [world.a_id, world.b_id], "counts": [2]})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "counts 长度必须与 case_ids 一致"}
+        assert launches == [] and _stored_records(app_client) == []
+
+    @pytest.mark.parametrize("count", [0, -1, 10000])
+    def test_run_count_outside_one_to_9999_is_rejected(self, app_client, world, launches, count):
+        response = app_client.client.post(BATCH, json={"case_ids": [world.b_id], "counts": [count]})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "执行次数须在 1~9999 之间"}
+        assert launches == [] and _stored_records(app_client) == []
+
+    def test_concurrency_outside_one_to_sixteen_is_rejected(self, app_client, world, launches):
+        response = app_client.client.post(BATCH, json={"case_ids": [world.b_id], "concurrency": 0})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "并发数须在 1~16 之间"}
+        assert launches == [] and _stored_records(app_client) == []
+
+    def test_unknown_case_rejects_the_whole_batch(self, app_client, world, launches):
+        response = app_client.client.post(BATCH, json={"case_ids": [world.a_id, 999]})
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "用例不存在: 999"}
+        assert launches == [] and _stored_records(app_client) == []  # 先校验后建记录：可执行的用例也不留记录
+
+    def test_unexecutable_member_rejects_the_whole_batch_before_any_record(self, app_client, world, launches):
+        """前面的用例可执行、后面的不行：整批拒绝，不能留下一条永远不会执行的 running 记录"""
+        with app_client.factory() as db:
+            env = db.get(models.Environment, world.env_id)
+            bad = _case(db, env, "没绑环境的用例", bind_env=False)
+            _dataset(db, bad, "没绑环境-数据")
+            db.commit()
+            bad_id = bad.id
+
+        response = app_client.client.post(BATCH, json={"case_ids": [world.a_id, bad_id]})
+
+        assert response.status_code == 400
+        assert response.json() == {
+            "detail": "用例 没绑环境的用例: 用例「没绑环境的用例」未绑定执行环境，请先在用例列表的「执行环境」列选择"}
+        assert launches == [] and _stored_records(app_client) == []
+
+    def test_submit_failure_fails_every_record_instead_of_leaving_them_running(self, app_client, world, monkeypatch):
+        """线程池提交失败（如起不了线程）：记录不能停在 running——当场收尾成失败"""
+        pool = _PoolOutOfThreads(0)
+        monkeypatch.setattr(runner, "ThreadPoolExecutor", lambda **kwargs: pool)
+
+        response = app_client.client.post(BATCH, json={"case_ids": [world.a_id]})
+
+        assert response.status_code == 500
+        assert response.json()["code"] == "internal_error"
+        with app_client.factory() as db:
+            records = db.query(models.ExecutionRecord).all()
+            assert [r.status for r in records] == ["failed", "failed"]  # 提单用例绑了 2 套数据集
+            assert all(r.summary["error"].startswith("执行提交失败") and r.ended_at is not None for r in records)
+            assert db.get(models.TestCase, world.a_id).last_exec_status == "failed"
+        assert pool.shutdown_calls == 1
+
+    def test_only_records_never_submitted_are_failed_when_the_pool_runs_out_midway(self, app_client, world, monkeypatch):
+        """提交进行到一半失败：已交给线程池的那条不动（会有线程执行它），只收尾没提交出去的"""
+        pool = _PoolOutOfThreads(1)
+        monkeypatch.setattr(runner, "ThreadPoolExecutor", lambda **kwargs: pool)
+
+        response = app_client.client.post(BATCH, json={"case_ids": [world.b_id, world.a_id]})
+
+        assert response.status_code == 500
+        with app_client.factory() as db:
+            status_by_case = [(r.case_id, r.status)
+                              for r in db.query(models.ExecutionRecord).order_by(models.ExecutionRecord.id).all()]
+        assert status_by_case == [(world.b_id, "running"), (world.a_id, "failed"), (world.a_id, "failed")]
+        assert pool.shutdown_calls == 1
+
+
+def _seed_history(app_client):
+    """六条执行记录（id 递增），开始时间故意不按 id 单调，排序才有区分度：
+    订单系统——提单：r1 成功(测试员, 1 日)、r2 失败(同事, 4 日)、r5 运行中(测试员, 3 日，方案)；
+              融资：r3 成功(测试员, 2 日)、r6 失败(同事, 6 日，方案)
+    对方系统——推送资产：r4 成功(测试员, 5 日)"""
+    with app_client.factory() as db:
+        project, env = _project_with_env(db)
+        a = _case(db, env, "提单用例")
+        b = _case(db, env, "融资用例")
+        other_project, other_env = _project_with_env(db, "对方系统")
+        c = _case(db, other_env, "推送资产")
+        plan = models.ExecutionPlan(project_id=project.id, name="夜间方案")
+        db.add(plan)
+        db.flush()
+        rows = [(a, env, 1, "success", 1, None), (a, env, 2, "failed", 4, None),
+                (b, env, 1, "success", 2, None), (c, other_env, 1, "success", 5, None),
+                (a, env, 1, "running", 3, plan.id), (b, env, 2, "failed", 6, plan.id)]
+        ids = []
+        for case, record_env, created_by, status, day, plan_id in rows:
+            record = models.ExecutionRecord(case_id=case.id, env_id=record_env.id, status=status,
+                                            created_by=created_by, plan_id=plan_id,
+                                            started_at=datetime(2026, 1, day, 10))
+            db.add(record)
+            db.flush()
+            ids.append(record.id)
+        db.commit()
+        return SimpleNamespace(r=ids, a_id=a.id, b_id=b.id, c_id=c.id, env_id=env.id,
+                               project_id=project.id, other_project_id=other_project.id, plan_id=plan.id)
+
+
+def _list(client, **params):
+    response = client.get(LIST, params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _ids(page) -> list:
+    return [item["id"] for item in page["items"]]
+
+
+class TestListExecutions:
+    def test_returns_the_newest_page_and_the_unfiltered_total(self, app_client):
+        history = _seed_history(app_client)
+        r = history.r
+
+        page = _list(app_client.client)
+
+        assert list(page) == ["items", "total"]
+        assert (_ids(page), page["total"]) == ([r[5], r[4], r[3], r[2], r[1], r[0]], 6)
+
+    def test_empty_when_there_are_no_records(self, app_client):
+        assert _list(app_client.client) == {"items": [], "total": 0}
+
+    def test_filters_by_case(self, app_client):
+        history = _seed_history(app_client)
+        r = history.r
+
+        page = _list(app_client.client, case_id=history.a_id)
+
+        assert (_ids(page), page["total"]) == ([r[4], r[1], r[0]], 3)
+
+    def test_filters_by_status(self, app_client):
+        history = _seed_history(app_client)
+        r = history.r
+
+        page = _list(app_client.client, status="failed")
+
+        assert (_ids(page), page["total"]) == ([r[5], r[1]], 2)
+
+    def test_filters_by_creator(self, app_client):
+        history = _seed_history(app_client)
+        r = history.r
+
+        page = _list(app_client.client, created_by=2)
+
+        assert (_ids(page), page["total"]) == ([r[5], r[1]], 2)
+
+    def test_filters_by_plan(self, app_client):
+        history = _seed_history(app_client)
+        r = history.r
+
+        page = _list(app_client.client, plan_id=history.plan_id)
+
+        assert (_ids(page), page["total"]) == ([r[5], r[4]], 2)
+
+    def test_filters_by_project(self, app_client):
+        history = _seed_history(app_client)
+        r = history.r
+
+        page = _list(app_client.client, project_id=history.project_id)
+
+        assert (_ids(page), page["total"]) == ([r[5], r[4], r[2], r[1], r[0]], 5)  # 对方系统的 r4 不在内
+
+    def test_case_name_filter_matches_part_of_the_name_and_combines_with_other_filters(self, app_client):
+        history = _seed_history(app_client)
+        r = history.r
+
+        page = _list(app_client.client, case_name="提单")
+        elsewhere = _list(app_client.client, case_name="提单", project_id=history.other_project_id)
+
+        assert (_ids(page), page["total"]) == ([r[4], r[1], r[0]], 3)
+        assert (elsewhere["items"], elsewhere["total"]) == ([], 0)
+
+    def test_time_range_applies_to_the_start_time(self, app_client):
+        history = _seed_history(app_client)
+        r = history.r
+
+        page = _list(app_client.client, start_time="2026-01-02T00:00:00", end_time="2026-01-04T23:59:59")
+
+        assert (_ids(page), page["total"]) == ([r[4], r[2], r[1]], 3)  # 3 日、2 日、4 日
+
+    def test_pagination_slices_the_filtered_set_and_keeps_the_total(self, app_client):
+        history = _seed_history(app_client)
+        r = history.r
+
+        first = _list(app_client.client, limit=2)
+        second = _list(app_client.client, limit=2, offset=2)
+        beyond = _list(app_client.client, limit=2, offset=100)
+
+        assert (_ids(first), first["total"]) == ([r[5], r[4]], 6)
+        assert (_ids(second), second["total"]) == ([r[3], r[2]], 6)
+        assert (beyond["items"], beyond["total"]) == ([], 6)
+
+    def test_sorts_by_start_time_in_either_direction(self, app_client):
+        history = _seed_history(app_client)
+        r = history.r
+
+        ascending = _ids(_list(app_client.client, sort_by="started_at", order="asc"))
+        descending = _ids(_list(app_client.client, sort_by="started_at", order="desc"))
+
+        assert ascending == [r[0], r[2], r[4], r[1], r[3], r[5]]  # 1, 2, 3, 4, 5, 6 日
+        assert descending == [r[5], r[3], r[1], r[4], r[2], r[0]]
+
+    def test_unknown_sort_field_or_direction_is_rejected(self, app_client):
+        bad_field = app_client.client.get(LIST, params={"sort_by": "status"})
+        bad_order = app_client.client.get(LIST, params={"order": "up"})
+
+        assert bad_field.status_code == 400
+        assert bad_field.json() == {"detail": "不支持的排序字段: status"}
+        assert bad_order.status_code == 400
+        assert bad_order.json() == {"detail": "order 仅支持 asc / desc"}
+
+    def test_display_names_are_filled_in(self, app_client):
+        history = _seed_history(app_client)
+
+        item = _list(app_client.client, case_id=history.a_id, status="running")["items"][0]
+
+        assert (item["case_name"], item["env_name"]) == ("提单用例", "test")
+        assert (item["project_id"], item["project_name"]) == (history.project_id, "订单系统")
+        assert (item["plan_id"], item["plan_name"], item["created_by_name"]) == (
+            history.plan_id, "夜间方案", "测试员")
+        assert item["steps"] == []
+
+    def test_a_bad_datetime_is_a_validation_error(self, app_client):
+        response = app_client.client.get(LIST, params={"start_time": "not-a-date"})
+
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error"
+
+
+def _seed_stats(app_client):
+    """两条近 1 小时内的执行（成功、失败各一）、一条 20 天前的成功、一条 2020 年的成功，都在订单系统；
+    对方系统另有一条刚刚的失败"""
+    with app_client.factory() as db:
+        _project, env = _project_with_env(db)
+        a = _case(db, env, "提单用例")
+        other_project, other_env = _project_with_env(db, "对方系统")
+        c = _case(db, other_env, "推送资产")
+        now = datetime.now()
+        rows = [(a, env, "success", now), (a, env, "failed", now - timedelta(hours=1)),
+                (a, env, "success", now - timedelta(days=20)), (a, env, "success", datetime(2020, 1, 1)),
+                (c, other_env, "failed", now)]
+        for case, record_env, status, started_at in rows:
+            db.add(models.ExecutionRecord(case_id=case.id, env_id=record_env.id, status=status, started_at=started_at))
+        db.commit()
+        return SimpleNamespace(project_id=_project.id, other_project_id=other_project.id)
+
+
+class TestExecutionStats:
+    def test_counts_recent_records_and_the_pass_rate(self, app_client):
+        stats = _seed_stats(app_client)
+
+        response = app_client.client.get(f"{LIST}/stats", params={"days": 7, "project_id": stats.project_id})
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {"count": 2, "passed": 1, "rate": 50, "days": 7}
+
+    def test_without_a_project_filter_every_project_counts(self, app_client):
+        _seed_stats(app_client)
+
+        body = app_client.client.get(f"{LIST}/stats", params={"days": 7}).json()
+
+        assert body == {"count": 3, "passed": 1, "rate": 33, "days": 7}  # 订单系统 2 条 + 对方系统 1 条
+
+    def test_the_window_widens_with_days(self, app_client):
+        stats = _seed_stats(app_client)
+
+        body = app_client.client.get(f"{LIST}/stats", params={"days": 30, "project_id": stats.project_id}).json()
+
+        assert (body["count"], body["passed"], body["rate"]) == (3, 2, 67)  # 20 天前的那条进了窗口
+
+    def test_project_filter_counts_only_that_projects_records(self, app_client):
+        stats = _seed_stats(app_client)
+
+        body = app_client.client.get(f"{LIST}/stats", params={"days": 7, "project_id": stats.other_project_id}).json()
+
+        assert (body["count"], body["passed"], body["rate"]) == (1, 0, 0)
+
+    def test_without_records_the_rate_is_null(self, app_client):
+        body = app_client.client.get(f"{LIST}/stats").json()
+
+        assert body == {"count": 0, "passed": 0, "rate": None, "days": 7}
+
+    @pytest.mark.parametrize("days", [0, 366])
+    def test_days_outside_one_to_365_is_rejected(self, app_client, days):
+        response = app_client.client.get(f"{LIST}/stats", params={"days": days})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "天数须在 1~365 之间"}
+
+
+class _FrozenDatetime(datetime):
+    """固定在 2026-12-09 12:00 的时钟（路由里只用到 now）"""
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 12, 9, 12, 0, 0)
+
+
+def _seed_for_cleanup(app_client):
+    """一条 38 天前的旧记录（带步骤和断言）、一条 2020 年的、一条 4 小时前的"""
+    with app_client.factory() as db:
+        _project, env = _project_with_env(db)
+        case = _case(db, env, "提单用例")
+        old = models.ExecutionRecord(case_id=case.id, env_id=env.id, status="success",
+                                     started_at=datetime(2026, 11, 1, 10))
+        ancient = models.ExecutionRecord(case_id=case.id, env_id=env.id, status="failed",
+                                         started_at=datetime(2020, 1, 1, 10))
+        recent = models.ExecutionRecord(case_id=case.id, env_id=env.id, status="success",
+                                        started_at=datetime(2026, 12, 9, 8))
+        db.add_all([old, ancient, recent])
+        db.flush()
+        step = _step(db, old, node_id="n1")
+        db.add(models.AssertionRecord(step_id=step.id, rule_type="json_path_equals", rule_config={}))
+        db.commit()
+        return SimpleNamespace(old=old.id, ancient=ancient.id, recent=recent.id, step=step.id)
+
+
+class TestCleanup:
+    def test_deletes_records_that_started_before_the_cutoff_together_with_their_steps(self, app_client, monkeypatch):
+        monkeypatch.setattr(executions_router, "datetime", _FrozenDatetime)
+        ids = _seed_for_cleanup(app_client)
+
+        response = app_client.client.delete(f"{LIST}/cleanup", params={"days": 30})
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {"message": "已清理 2 条 30 天前的执行记录", "deleted": 2, "days": 30}
+        with app_client.factory() as db:
+            assert [r.id for r in db.query(models.ExecutionRecord).all()] == [ids.recent]
+            assert db.query(models.StepRecord).count() == 0  # 步骤和断言随记录一起清掉
+            assert db.query(models.AssertionRecord).count() == 0
+
+    def test_nothing_old_enough_deletes_nothing(self, app_client, monkeypatch):
+        monkeypatch.setattr(executions_router, "datetime", _FrozenDatetime)
+
+        response = app_client.client.delete(f"{LIST}/cleanup")
+
+        assert response.status_code == 200
+        assert response.json() == {"message": "已清理 0 条 30 天前的执行记录", "deleted": 0, "days": 30}
+
+    def test_days_must_be_positive(self, app_client, monkeypatch):
+        monkeypatch.setattr(executions_router, "datetime", _FrozenDatetime)
+        ids = _seed_for_cleanup(app_client)
+
+        response = app_client.client.delete(f"{LIST}/cleanup", params={"days": 0})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "天数必须大于 0"}
+        with app_client.factory() as db:
+            assert sorted(r.id for r in db.query(models.ExecutionRecord).all()) == sorted(
+                [ids.old, ids.ancient, ids.recent])
+
+    def test_only_admins_may_clean_up(self, app_client, monkeypatch):
+        monkeypatch.setattr(executions_router, "datetime", _FrozenDatetime)
+        ids = _seed_for_cleanup(app_client)
+        app_client.app.dependency_overrides[app_client.get_current_user] = lambda: models.User(
+            id=2, username="colleague", name="同事", role="member")
+
+        response = app_client.client.delete(f"{LIST}/cleanup", params={"days": 30})
+
+        assert response.status_code == 403
+        assert response.json() == {"detail": "需要管理员权限"}
+        with app_client.factory() as db:
+            assert sorted(r.id for r in db.query(models.ExecutionRecord).all()) == sorted(
+                [ids.old, ids.ancient, ids.recent])
+
+
+def _seed_report(db, *, assertions=()):
+    """一份可重放的失败报告：接口 POST /order，用例「下单链路」的节点 n1 绑它，n1 这一步失败"""
+    project, env = _project_with_env(db)
+    api = models.ApiDefinition(project_id=project.id, name="下单", code="order_create", method="POST",
+                               path="/order", request_template={}, headers_template={})
+    db.add(api)
+    db.flush()
+    case = models.TestCase(project_id=project.id, name="下单链路", env_id=env.id,
+                           dag_config={"nodes": [{"id": "n1"}, {"id": "n2"}], "edges": []})
+    db.add(case)
+    db.flush()
+    db.add(models.CaseNodeConfig(case_id=case.id, node_id="n1", api_id=api.id, assertions=list(assertions)))
+    execution = models.ExecutionRecord(case_id=case.id, env_id=env.id, status="failed", summary={})
+    db.add(execution)
+    db.flush()
+    step = _step(db, execution, node_id="n1", request_body={"bl_no": "BL001"})
+    db.commit()
+    return SimpleNamespace(env_id=env.id, api_id=api.id, case_id=case.id,
+                           execution_id=execution.id, step_id=step.id)
+
+
+@pytest.fixture()
+def transport(monkeypatch):
+    """重放的网络层替身：HttpClient 构建 / 登录 / 发送三步只记录，不出本进程"""
+    calls = SimpleNamespace(sent=[], logins=0, response={"code": 0, "data": {"id": 7}}, login_error=None)
+    client = SimpleNamespace(headers={"Content-Type": "application/json"}, session=None)
+
+    def fake_login(_client, _env):
+        calls.logins += 1
+        if calls.login_error:
+            raise RuntimeError(calls.login_error)
+
+    def fake_send(_db, http_client, api, body, file_fields=None, timeout=15, headers=None, cipher_out=None):
+        calls.sent.append({"code": api.code, "body": body, "headers": dict(http_client.headers), "timeout": timeout})
+        return 200, calls.response, None
+
+    monkeypatch.setattr(replay_service, "build_http_client", lambda env: client)
+    monkeypatch.setattr(replay_service, "login", fake_login)
+    monkeypatch.setattr(replay_service, "send_request", fake_send)
+    return calls
+
+
+class TestReplayStep:
+    def test_body_is_required(self, app_client):
+        response = app_client.client.post(REPLAY.format(1))
+
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error"
+
+    def test_unknown_step_is_404(self, app_client):
+        response = app_client.client.post(REPLAY.format(999), json={})
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "步骤不存在: 999"}
+
+    def test_step_whose_execution_lost_its_environment_is_rejected(self, app_client):
+        with app_client.factory() as db:
+            refs = _seed_report(db)
+            delete_environment(db, db.get(models.Environment, refs.env_id))  # 历史记录的环境外键被置空
+
+        response = app_client.client.post(REPLAY.format(refs.step_id), json={})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "原执行记录缺失或无环境/用例信息，无法重放"}
+
+    def test_rejected_when_the_api_is_gone(self, app_client):
+        with app_client.factory() as db:
+            refs = _seed_report(db)
+            db.get(models.ApiDefinition, refs.api_id).path = "/moved"
+            db.commit()
+
+        response = app_client.client.post(REPLAY.format(refs.step_id), json={})
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "接口已不存在或已改路径: /order"}
+
+    def test_resends_the_snapshot_body_and_reports_the_outcome(self, app_client, transport):
+        with app_client.factory() as db:
+            refs = _seed_report(db)
+
+        response = app_client.client.post(REPLAY.format(refs.step_id), json={})
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["status_code"], body["error"], body["passed"]) == (200, None, True)
+        assert body["request_body"] == {"bl_no": "BL001"}
+        assert body["response_body"] == {"code": 0, "data": {"id": 7}}
+        assert (body["assertions"], body["extracted"], body["cipher"]) == ([], {}, None)
+        assert isinstance(body["elapsed_ms"], int)
+        assert transport.logins == 1
+        assert transport.sent == [{"code": "order_create", "body": {"bl_no": "BL001"},
+                                   "headers": {"Content-Type": "application/json"}, "timeout": 15}]
+        with app_client.factory() as db:
+            step = db.get(models.StepRecord, refs.step_id)
+            # 报告内容不改：步骤仍是失败，只打「已重放通过」的点
+            assert (step.status, step.replay_passed_at is not None) == ("failed", True)
+        assert _op_logs(app_client, "execute", "api") == [(refs.api_id, f"replay step#{refs.step_id} (下单)", "tester")]
+
+    def test_an_edited_body_is_sent_instead_of_the_snapshot(self, app_client, transport):
+        with app_client.factory() as db:
+            refs = _seed_report(db)
+
+        response = app_client.client.post(REPLAY.format(refs.step_id), json={"body_override": {"bl_no": "BL002"}})
+
+        assert response.status_code == 200
+        assert transport.sent[0]["body"] == {"bl_no": "BL002"}
+        assert response.json()["request_body"] == {"bl_no": "BL002"}
+
+    def test_login_failure_is_reported_as_a_failed_replay(self, app_client, transport):
+        with app_client.factory() as db:
+            refs = _seed_report(db)
+        transport.login_error = "口令错误"
+
+        response = app_client.client.post(REPLAY.format(refs.step_id), json={})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert (body["status_code"], body["error"], body["passed"]) == (0, "登录失败", False)
+        assert body["response_body"] == {"error": "口令错误"}
+        assert transport.sent == []  # 没登录上就不发请求
+        with app_client.factory() as db:
+            assert db.get(models.StepRecord, refs.step_id).replay_passed_at is None
+
+    def test_current_node_assertions_decide_whether_the_replay_passed(self, app_client, transport):
+        """断言规则取节点当前配置；全过才打「已重放通过」的点"""
+        with app_client.factory() as db:
+            refs = _seed_report(db, assertions=[{"type": "json_path_equals", "path": "$.code", "expected": 0}])
+        transport.response = {"code": 1}
+
+        failed = app_client.client.post(REPLAY.format(refs.step_id), json={}).json()
+
+        assert (failed["passed"], failed["assertions"][0]["pass"]) == (False, False)
+        with app_client.factory() as db:
+            assert db.get(models.StepRecord, refs.step_id).replay_passed_at is None
+
+        transport.response = {"code": 0}
+        passed = app_client.client.post(REPLAY.format(refs.step_id), json={}).json()
+
+        assert (passed["passed"], passed["assertions"][0]["pass"]) == (True, True)
+        with app_client.factory() as db:
+            assert db.get(models.StepRecord, refs.step_id).replay_passed_at is not None
+
+
+def _seed_failed_report(db, *, statuses=("success", "failed")):
+    """一条失败的报告：节点 n1 成功、n2 失败；带编排指纹、绑了数据集——续跑的两项前置"""
+    project, env = _project_with_env(db)
+    case = models.TestCase(project_id=project.id, name="下单链路", env_id=env.id,
+                           dag_config={"nodes": [{"id": "n1"}, {"id": "n2"}],
+                                       "edges": [{"source": "n1", "target": "n2"}]})
+    db.add(case)
+    db.flush()
+    for node in ("n1", "n2"):
+        db.add(models.CaseNodeConfig(case_id=case.id, node_id=node))
+    db.flush()
+    dataset = _dataset(db, case, "下单-数据")
+    record = models.ExecutionRecord(
+        case_id=case.id, env_id=env.id, status="failed", dataset_id=dataset.id, summary={},
+        orchestration_fingerprint=compute_structure_fingerprint(case.dag_config, collect_node_bindings(db, case.id)))
+    db.add(record)
+    db.flush()
+    for node, status in zip(("n1", "n2"), statuses):
+        _step(db, record, node_id=node, status=status)
+    db.commit()
+    return SimpleNamespace(case_id=case.id, env_id=env.id, record_id=record.id)
+
+
+@pytest.fixture()
+def threads(monkeypatch):
+    """续跑的后台线程换成替身：只记下要跑的目标函数，不起线程"""
+    started = []
+
+    class _Thread:
+        def __init__(self, target, daemon=False, name=None):
+            self.target, self.daemon, self.name = target, daemon, name
+
+        def start(self):
+            started.append(self)
+
+    monkeypatch.setattr(replay_service, "threading", SimpleNamespace(Thread=_Thread))
+    return started
+
+
+class TestResumeExecution:
+    def test_unknown_record_is_404(self, app_client, threads):
+        response = app_client.client.post(RESUME.format(999))
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "执行记录不存在: 999"}
+        assert threads == []
+
+    def test_only_failed_reports_can_be_resumed(self, app_client, threads):
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+            db.get(models.ExecutionRecord, refs.record_id).status = "success"
+            db.commit()
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "仅失败报告可续跑（当前状态: success），成功/执行中请直接执行"}
+        assert threads == []
+
+    def test_report_from_before_the_feature_is_rejected(self, app_client, threads):
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+            db.get(models.ExecutionRecord, refs.record_id).orchestration_fingerprint = None
+            db.commit()
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "该报告产生于续跑功能上线前（无编排指纹），请重新执行一次后再续跑"}
+
+    def test_structure_changed_since_the_report_is_rejected(self, app_client, threads):
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+            db.get(models.TestCase, refs.case_id).dag_config = {  # 报告之后加了节点
+                "nodes": [{"id": "n1"}, {"id": "n2"}, {"id": "n3"}], "edges": []}
+            db.commit()
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "编排结构已变更（节点/连线/接口绑定与报告时不一致），请重新执行"}
+        with app_client.factory() as db:
+            assert db.get(models.ExecutionRecord, refs.record_id).status == "failed"  # 被拒不改状态
+
+    def test_report_without_environment_information_is_rejected(self, app_client, threads):
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+            db.get(models.ExecutionRecord, refs.record_id).env_id = None
+            db.commit()
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "记录缺少环境信息，无法续跑"}
+
+    def test_report_without_a_dataset_is_rejected(self, app_client, threads):
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+            db.get(models.ExecutionRecord, refs.record_id).dataset_id = None
+            db.commit()
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "原执行未绑定数据集（或数据集已无数据行），续跑需绑定数据集，请重新执行"}
+
+    def test_report_with_nothing_left_to_run_is_rejected(self, app_client, threads):
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db, statuses=("success", "success"))  # 无失败节点、摘要里也没有未执行节点
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "报告中无可续跑的失败节点（异常中断且无未执行节点），请重新执行"}
+
+    def test_marks_the_record_running_and_resumes_from_the_first_failed_node(
+            self, app_client, threads, monkeypatch):
+        executors = []
+
+        def fake_executor(_db, _case, _env, **kwargs):
+            # 后台线程的会话随即关闭：这里只留标量，不留 ORM 对象
+            executors.append({**kwargs, "execution_id": kwargs["execution_record"].id})
+
+        monkeypatch.setattr(replay_service, "DagExecutor", fake_executor)
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "running"  # 前端轮询立即感知
+        with app_client.factory() as db:
+            assert db.get(models.ExecutionRecord, refs.record_id).status == "running"
+        assert _op_logs(app_client, "execute", "case") == [
+            (refs.case_id, f"resume execution#{refs.record_id} from node n2", "tester")]
+        assert [(t.name, t.daemon) for t in threads] == [(f"resume-{refs.record_id}", True)]
+
+        threads[0].target()  # 后台线程要做的事在这里同步跑一遍（执行器已换成记录器）
+
+        assert len(executors) == 1
+        assert (executors[0]["start_node"], executors[0]["suppress_notify"]) == ("n2", True)  # 跳过已成功的 n1
+        assert executors[0]["dataset_row"] == ROW  # 数据集取当前行
+        assert executors[0]["execution_id"] == refs.record_id
+
+
+class TestGetExecution:
+    def test_unknown_record_is_404(self, app_client):
+        response = app_client.client.get(f"{LIST}/999")
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "执行记录不存在"}
+
+    def test_returns_the_record_with_its_names_and_steps(self, app_client):
+        with app_client.factory() as db:
+            project, env = _project_with_env(db)
+            case = _case(db, env, "提单用例")
+            plan = models.ExecutionPlan(project_id=project.id, name="夜间方案")
+            db.add(plan)
+            db.flush()
+            record = models.ExecutionRecord(case_id=case.id, env_id=env.id, status="failed",
+                                            created_by=1, plan_id=plan.id)
+            db.add(record)
+            db.flush()
+            _step(db, record, node_id="n1")
+            db.commit()
+            record_id, project_id, plan_id = record.id, project.id, plan.id
+
+        body = app_client.client.get(f"{LIST}/{record_id}").json()
+
+        assert (body["status"], body["case_name"], body["env_name"], body["plan_name"], body["plan_id"]) == (
+            "failed", "提单用例", "test", "夜间方案", plan_id)
+        assert (body["project_id"], body["project_name"], body["created_by_name"]) == (project_id, "订单系统", "测试员")
+        assert [step["node_id"] for step in body["steps"]] == ["n1"]
+
+    def test_environment_deleted_since_keeps_the_name_snapshot(self, app_client):
+        """环境被删后执行记录的环境外键置空，名称靠删除时写进摘要的快照回显"""
+        with app_client.factory() as db:
+            _project, env = _project_with_env(db)
+            case = _case(db, env, "提单用例")
+            record = models.ExecutionRecord(case_id=case.id, env_id=env.id, status="success")
+            db.add(record)
+            db.commit()
+            record_id = record.id
+            delete_environment(db, env)
+
+        body = app_client.client.get(f"{LIST}/{record_id}").json()
+
+        assert (body["env_id"], body["env_name"]) == (None, "test")
+
+
+class TestTerminateExecution:
+    def test_unknown_record_is_404(self, app_client):
+        response = app_client.client.post(TERMINATE.format(999))
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "执行记录不存在"}
+
+    @pytest.mark.parametrize("status", ["success", "failed", "terminated"])
+    def test_only_running_records_can_be_terminated(self, app_client, status):
+        with app_client.factory() as db:
+            _project, env = _project_with_env(db)
+            case = _case(db, env, "提单用例")
+            record = models.ExecutionRecord(case_id=case.id, env_id=env.id, status=status)
+            db.add(record)
+            db.commit()
+            record_id = record.id
+
+        response = app_client.client.post(TERMINATE.format(record_id))
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "仅运行中的执行可终止"}
+        with app_client.factory() as db:
+            assert db.get(models.ExecutionRecord, record_id).status == status
+
+    def test_termination_is_recorded_on_the_record_and_on_its_case(self, app_client):
+        with app_client.factory() as db:
+            _project, env = _project_with_env(db)
+            case = _case(db, env, "提单用例")
+            record = models.ExecutionRecord(case_id=case.id, env_id=env.id, status="running",
+                                            started_at=datetime(2026, 1, 1, 10))
+            db.add(record)
+            db.commit()
+            record_id, case_id = record.id, case.id
+
+        response = app_client.client.post(TERMINATE.format(record_id))
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["status"] == "terminated" and body["ended_at"] is not None
+        assert body["summary"] == {"error": "用户 tester 手动终止"}
+        assert body["case_name"] == "提单用例"
+        with app_client.factory() as db:
+            stored = db.get(models.ExecutionRecord, record_id)
+            assert (stored.status, stored.ended_at is not None) == ("terminated", True)
+            # 兜底回写用例的「最近执行」列（活动执行的线程收尾时会再写一次同值）
+            stored_case = db.get(models.TestCase, case_id)
+            assert (stored_case.last_exec_at, stored_case.last_exec_status) == (datetime(2026, 1, 1, 10), "terminated")
+
+    def test_running_members_of_the_same_plan_are_terminated_with_it(self, app_client):
+        with app_client.factory() as db:
+            project, env = _project_with_env(db)
+            a = _case(db, env, "提单用例")
+            b = _case(db, env, "融资用例")
+            plan = models.ExecutionPlan(project_id=project.id, name="夜间方案")
+            db.add(plan)
+            db.flush()
+            records = []
+            for case, status in ((a, "running"), (b, "running"), (a, "success")):
+                record = models.ExecutionRecord(case_id=case.id, env_id=env.id, status=status, plan_id=plan.id,
+                                                summary={"passed": 3} if status == "running" else None)
+                db.add(record)
+                db.flush()
+                records.append(record.id)
+            db.commit()
+            target, sibling, finished = records
+            b_id = b.id
+
+        response = app_client.client.post(TERMINATE.format(target))
+
+        assert response.status_code == 200
+        # 原有的汇总字段保留（终止本身还会往里写），连带终止的条数追加进去
+        summary = response.json()["summary"]
+        assert (summary["passed"], summary["cascaded"]) == (3, 1)
+        with app_client.factory() as db:
+            assert db.get(models.ExecutionRecord, target).status == "terminated"
+            cascaded = db.get(models.ExecutionRecord, sibling)
+            assert (cascaded.status, cascaded.summary["error"]) == ("terminated", "方案成员执行被手动终止，连带终止")
+            assert cascaded.summary["passed"] == 3  # 被连带终止的记录：原有的汇总同样保留
+            assert db.get(models.ExecutionRecord, finished).status == "success"  # 已结束的成员不动
+            assert db.get(models.TestCase, b_id).last_exec_status == "terminated"
+
+    def test_records_of_other_plans_or_without_a_plan_are_left_alone(self, app_client):
+        with app_client.factory() as db:
+            _project, env = _project_with_env(db)
+            case = _case(db, env, "提单用例")
+            plans = [models.ExecutionPlan(project_id=_project.id, name=f"方案{i}") for i in (1, 2)]
+            db.add_all(plans)
+            db.flush()
+            records = []
+            for plan_id in (plans[0].id, None, plans[1].id):
+                record = models.ExecutionRecord(case_id=case.id, env_id=env.id, status="running", plan_id=plan_id)
+                db.add(record)
+                db.flush()
+                records.append(record.id)
+            db.commit()
+
+        response = app_client.client.post(TERMINATE.format(records[0]))
+
+        assert response.status_code == 200
+        assert "cascaded" not in response.json()["summary"]
+        with app_client.factory() as db:
+            assert [db.get(models.ExecutionRecord, rid).status for rid in records[1:]] == ["running", "running"]
+
+
+def test_every_endpoint_requires_login(app_client):
+    app_client.app.dependency_overrides.pop(app_client.get_current_user)
+    client = app_client.client
+
+    assert client.get(LIST).status_code == 401
+    assert client.get(f"{LIST}/stats").status_code == 401
+    assert client.delete(f"{LIST}/cleanup").status_code == 401
+    assert client.get(f"{LIST}/1").status_code == 401
+    assert client.post(EXECUTE.format(1), json={"case_id": 1}).status_code == 401
+    assert client.post(BATCH, json={"case_ids": [1]}).status_code == 401
+    assert client.post(REPLAY.format(1), json={}).status_code == 401
+    assert client.post(RESUME.format(1)).status_code == 401
+    assert client.post(TERMINATE.format(1)).status_code == 401

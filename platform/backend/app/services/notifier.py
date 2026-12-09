@@ -12,7 +12,11 @@ notifier 自己查表，webhook 存在性与 enable_on_success/enable_on_failure
   recipients[], enable_on_failure, enable_on_success}——host/发件人/收件人
   齐备才视为已配置；缺任一跳过该渠道。
 """
+import logging
+
 from .. import models
+
+logger = logging.getLogger(__name__)
 
 # 企微 markdown content 上限 4096 字节（UTF-8），失败原因区块按字节预算控制，
 # 给正文（用例名/环境等）留余量；中文 3 字节/字，不能按字符数截断
@@ -107,16 +111,16 @@ def _send_wecom(notify_config: dict, title: str, content: str, *, success_event:
     """门控 + 发送单点：webhook 存在性 + 成功/失败开关（成功默认关、失败默认开）。"""
     webhook = notify_config.get("wecom_webhook")
     if not webhook:
-        print("[通知发送] 跳过：未配置 wecom_webhook")
+        logger.info("[通知发送] 跳过：未配置 wecom_webhook")
         return
     if success_event and not notify_config.get("enable_on_success", False):
-        print("[通知发送] 跳过：用例成功但 enable_on_success=False")
+        logger.debug("[通知发送] 跳过：用例成功但 enable_on_success=False")
         return
     if not success_event and not notify_config.get("enable_on_failure", True):
-        print("[通知发送] 跳过：用例失败但 enable_on_failure=False")
+        logger.debug("[通知发送] 跳过：用例失败但 enable_on_failure=False")
         return
     from utils.wecom_util import WeComRobot
-    print(f"[通知发送] 发送企微通知：{title}")
+    logger.info("[通知发送] 发送企微通知：%s", title)
     WeComRobot(webhook).send_markdown(title, content)
 
 
@@ -143,13 +147,13 @@ def _send_email(email_cfg: dict, subject: str, content: str, *, success_event: b
     from_addr = (email_cfg.get("from_addr") or "").strip()
     recipients = [r.strip() for r in (email_cfg.get("recipients") or []) if str(r).strip()]
     if not host or not from_addr or not recipients:
-        print("[通知发送] 跳过：邮件渠道未配置（smtp_host/from_addr/recipients 需齐备）")
+        logger.info("[通知发送] 跳过：邮件渠道未配置（smtp_host/from_addr/recipients 需齐备）")
         return
     if success_event and not email_cfg.get("enable_on_success", False):
-        print("[通知发送] 跳过：邮件渠道成功通知未开启")
+        logger.debug("[通知发送] 跳过：邮件渠道成功通知未开启")
         return
     if not success_event and not email_cfg.get("enable_on_failure", True):
-        print("[通知发送] 跳过：邮件渠道失败通知已关闭")
+        logger.debug("[通知发送] 跳过：邮件渠道失败通知已关闭")
         return
     import smtplib
     from email.header import Header
@@ -163,7 +167,7 @@ def _send_email(email_cfg: dict, subject: str, content: str, *, success_event: b
     msg["Subject"] = str(Header(subject, "utf-8"))
     msg["From"] = from_addr
     msg["To"] = ", ".join(recipients)
-    print(f"[通知发送] 发送邮件通知：{subject} → {recipients}")
+    logger.info("[通知发送] 发送邮件通知：%s → %s", subject, recipients)
     smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
     client = smtp_cls(host, port, timeout=15)
     try:
@@ -187,12 +191,12 @@ def _dispatch_channels(env, title: str, content: str, *, email_subject: str,
     try:
         _send_wecom(cfg, title, content, success_event=success_event)
     except Exception as e:
-        print(f"[通知发送] 企微通知发送失败（忽略）: {e}")
+        logger.warning("[通知发送] 企微通知发送失败（忽略）: %s", e)
     try:
         _send_email(cfg.get("email") or {}, email_subject, content,
                     success_event=success_event)
     except Exception as e:
-        print(f"[通知发送] 邮件通知发送失败（忽略）: {e}")
+        logger.warning("[通知发送] 邮件通知发送失败（忽略）: %s", e)
 
 
 def send_notify(db, env, case, record) -> None:
@@ -232,7 +236,7 @@ def send_notify(db, env, case, record) -> None:
                            success_event=is_success)
     except Exception as e:
         # 通知失败不影响执行结果
-        print(f"[通知发送] 通知发送失败（忽略）: {e}")
+        logger.warning("[通知发送] 通知发送失败（忽略）: %s", e)
 
 
 # ---------- 方案聚合通知（plan 执行完全部结束后一条汇总） ----------
@@ -338,4 +342,4 @@ def send_plan_notify(db, plan_id: int | None, record_ids: list) -> None:
                 email_subject=f"方案执行通知｜{plan_name}（{result_label}）",
                 success_event=is_success)
     except Exception as e:
-        print(f"[通知发送] 方案聚合通知发送失败（忽略）: {e}")
+        logger.warning("[通知发送] 方案聚合通知发送失败（忽略）: %s", e)

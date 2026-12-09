@@ -21,8 +21,8 @@
 job id 规范：schedule-{schedule_id}（单用例定时）/ plan-{plan_id}（方案内嵌定时），
 与业务表主键一一对应；reload 双源扫描两张业务表全量重建。
 """
-import os
 import threading
+import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
@@ -40,10 +40,13 @@ TZ = "Asia/Shanghai"
 MISFIRE_GRACE = 60  # 秒：错过超过 60s 的触发直接丢弃，不补跑
 
 from .. import models
+from ..core.settings import settings
 from ..crud.executions import _RUNNING_ZOMBIE_HOURS
 from ..database import SessionLocal
 from .execution_launcher import build_launch_plan, commit_launch
 from .plan_executor import run_plan
+
+logger = logging.getLogger(__name__)
 
 
 def _job_id(schedule_id: int) -> str:
@@ -80,13 +83,18 @@ class SchedulerService:
     def available(self) -> bool:
         return APSCHEDULER_AVAILABLE
 
+    @property
+    def running(self) -> bool:
+        """调度器已启动（与 available 区分：装了但没启动 / 已关闭时为 False）"""
+        return self._scheduler is not None
+
     def start(self) -> None:
         """启动调度器并从业务表全量加载启用中的定时任务（应用 startup 时调用）"""
         if not APSCHEDULER_AVAILABLE:
-            print("[定时任务] 未安装 APScheduler，定时执行功能已关闭（pip install APScheduler 后重启启用）")
+            logger.warning("[定时任务] 未安装 APScheduler，定时执行功能已关闭（pip install APScheduler 后重启启用）")
             return
-        if os.getenv("WEB_CONCURRENCY", "1") not in ("1", ""):
-            print("[定时任务][警告] 检测到多 worker 部署，定时任务会重复触发！请保持单 worker 或将调度独立部署")
+        if not settings.single_worker:
+            logger.warning("[定时任务] 检测到多 worker 部署，定时任务会重复触发！请保持单 worker 或将调度独立部署")
         with self._lock:
             if self._scheduler is not None:
                 return
@@ -135,8 +143,8 @@ class SchedulerService:
                 if len(self._scheduler.get_jobs()) > before:
                     plan_count += 1
             if schedules or plans:
-                print(f"[定时任务] 已加载 {count}/{len(schedules)} 个用例定时、"
-                      f"{plan_count}/{len(plans)} 个方案定时")
+                logger.info("[定时任务] 已加载 %s/%s 个用例定时、%s/%s 个方案定时",
+                      count, len(schedules), plan_count, len(plans))
         finally:
             db.close()
 
@@ -145,7 +153,7 @@ class SchedulerService:
         assert self._scheduler is not None
         trigger = self._build_trigger(schedule.schedule_type, schedule.interval_minutes, schedule.daily_time)
         if trigger is None:
-            print(f"[定时任务] schedule#{schedule.id} 触发配置非法（type={schedule.schedule_type}），已跳过")
+            logger.warning("[定时任务] schedule#%s 触发配置非法（type=%s），已跳过", schedule.id, schedule.schedule_type)
             return
         self._scheduler.add_job(
             _run_schedule_job,
@@ -165,7 +173,7 @@ class SchedulerService:
         trigger = self._build_trigger(plan.schedule_type, plan.schedule_interval_minutes,
                                       plan.schedule_daily_time)
         if trigger is None:
-            print(f"[方案定时] plan#{plan.id} 触发配置非法（type={plan.schedule_type}），已跳过")
+            logger.warning("[方案定时] plan#%s 触发配置非法（type=%s），已跳过", plan.id, plan.schedule_type)
             return
         self._scheduler.add_job(
             _run_plan_job,
@@ -373,8 +381,8 @@ def _run_schedule_job(schedule_id: int) -> None:
             return
         with _case_launch_lock(schedule.case_id):
             _launch_scheduled_case(db, schedule_id)
-    except Exception as e:
-        print(f"[定时任务] schedule#{schedule_id} 触发失败: {e}")
+    except Exception:
+        logger.exception("[定时任务] schedule#%s 触发失败", schedule_id)
     finally:
         db.close()
 
@@ -398,14 +406,14 @@ def _launch_scheduled_case(db: Session, schedule_id: int) -> None:
         schedule.next_run_at = None
         db.commit()
         scheduler_service.remove(schedule_id)
-        print(f"[定时任务] schedule#{schedule_id} 引用的用例已删除，已自动禁用")
+        logger.warning("[定时任务] schedule#%s 引用的用例已删除，已自动禁用", schedule_id)
         return
     # 防重叠：上一轮由定时触发的执行还没结束就跳过本轮。
     # APScheduler 的 max_instances=1 管不到这里——本函数把执行提交给线程池就返回了，
     # 真正耗时的执行在别的线程里，间隔小于执行时长时同一个用例会被并发叠加执行
     # （写接口重复提交）。
     if _has_running_schedule_execution(db, case.id):
-        print(f"[定时任务] schedule#{schedule_id} 用例「{case.name}」上一轮定时执行尚未结束，跳过本轮")
+        logger.info("[定时任务] schedule#%s 用例「%s」上一轮定时执行尚未结束，跳过本轮", schedule_id, case.name)
         return
     # 记录最近触发时间；执行人归属 schedule 创建者（审计可追溯）
     schedule.last_run_at = datetime.now()
@@ -418,7 +426,7 @@ def _launch_scheduled_case(db: Session, schedule_id: int) -> None:
                                  trigger_type="schedule")
         commit_launch([plan])
     except ValueError as e:
-        print(f"[定时任务] schedule#{schedule_id} 数据集不可执行，跳过本轮: {e}")
+        logger.warning("[定时任务] schedule#%s 数据集不可执行，跳过本轮: %s", schedule_id, e)
 
 
 def _run_plan_job(plan_id: int) -> None:
@@ -436,18 +444,18 @@ def _run_plan_job(plan_id: int) -> None:
             scheduler_service.remove_plan_job(plan_id)
             return
         if not plan.enabled or not plan.schedule_enabled:
-            print(f"[方案定时] plan#{plan_id} 方案/定时开关已关，跳过本轮")
+            logger.info("[方案定时] plan#%s 方案/定时开关已关，跳过本轮", plan_id)
             return
         # 防重叠（同单用例定时）：上一轮方案定时执行还没结束就跳过本轮
         if _has_running_plan_execution(db, plan.id):
-            print(f"[方案定时] plan#{plan_id} 上一轮方案定时执行尚未结束，跳过本轮")
+            logger.info("[方案定时] plan#%s 上一轮方案定时执行尚未结束，跳过本轮", plan_id)
             return
         assert plan.created_by is not None  # 方案必由用户创建
         run_plan(db, plan, plan.created_by, trigger_type="plan_schedule")
     except ValueError as e:
-        print(f"[方案定时] plan#{plan_id} 成员预检失败，跳过本轮: {e}")
-    except Exception as e:
-        print(f"[方案定时] plan#{plan_id} 触发失败: {e}")
+        logger.warning("[方案定时] plan#%s 成员预检失败，跳过本轮: %s", plan_id, e)
+    except Exception:
+        logger.exception("[方案定时] plan#%s 触发失败", plan_id)
     finally:
         db.close()
 

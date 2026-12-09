@@ -8,9 +8,7 @@
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app import models, schemas
 from app.routers import environments as env_router
@@ -155,8 +153,8 @@ class TestRestoreMasked:
 
 # ==================== 路由层：真实 SQLite ====================
 @pytest.fixture()
-def db():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+def db(make_sqlite_engine):
+    engine = make_sqlite_engine()
     models.Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
     yield session

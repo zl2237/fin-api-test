@@ -1,12 +1,25 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from .. import crud, models, schemas
 from ..auth import get_current_user
-from ..core.errors import ResourceInUseError
+from ..core.errors import AppError, ResourceInUseError
 from ..database import get_db
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(tags=["项目版本"])
+
+
+class RollbackFailed(AppError):
+    """回滚中途失败：重建那一笔已撤销，接口和用例还是回滚前的样子。
+    只有「回滚前自动快照」留在了版本列表里——它在重建之前就已提交（并入同一笔事务排在批次 4，DATA-14）。
+    数据库的原始报错只进服务端日志，响应里是通用文案和可检索的请求 ID（安全审计 REL-15）"""
+
+    status_code = 500
+    code = "rollback_failed"
 
 
 @router.post("/api/projects/{project_id}/versions", response_model=schemas.ProjectVersionOut)
@@ -105,10 +118,12 @@ def rollback_version(version_id: int, db: Session = Depends(get_db), user: model
         db.rollback()
         raise HTTPException(409, str(e))
     except Exception as e:
+        # 回滚中途失败（多半撞了数据约束）：整笔已撤销，项目数据保持原样。
+        # 驱动报错和堆栈只进日志，不回给前端
         db.rollback()
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(500, f"回滚失败：{e}")
+        logger.exception("项目 %s 回滚到 v%s 失败", project.id, v.version_no)
+        raise RollbackFailed("回滚失败：接口和用例仍是回滚前的样子（版本列表里会多出一个「回滚前自动快照」，"
+                             "可以删掉）。如持续出现，请联系管理员并提供请求 ID") from e
     # 回滚会删掉定时任务、再用新 id 重建：调度器里的 job 还挂在旧 id 上（每次触发空转），
     # 新任务没有 job。整体重载一次（清孤儿 job、注册新任务），否则回滚后定时任务要等到重启才恢复
     from ..services.scheduler import scheduler_service

@@ -9,28 +9,27 @@ fin-api-test 平台后端入口。
     # 方式二：通过系统环境变量
     set JWT_SECRET_KEY=你的随机密钥
     python -m uvicorn app.main:app --reload --port 8000
+
+环境变量全部在 core/settings.py 里读取和校验（.env 也在那里加载）。
 """
-# 必须在导入 database/auth 之前加载 .env，否则环境变量读不到
-from dotenv import load_dotenv
-
-load_dotenv()
-
-import os
 import re
+import logging
 import secrets
 import sys
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import auth as auth_module
 from . import models
+from .core import APP_VERSION
+from .core.errors import register_error_handlers
+from .core.settings import settings
 from .crud.executions import fail_stale_running_executions
-from .database import SessionLocal, init_db
+from .database import SessionLocal, check_schema, init_db
 from .json_safe import BigintSafeJSONResponse
 from .routers import (
     api_keys,
@@ -41,6 +40,7 @@ from .routers import (
     executions,
     field_dictionaries,
     files,
+    health,
     home,
     operation_logs,
     plans,
@@ -51,23 +51,36 @@ from .routers import (
     users,
     versions,
 )
+from .core.logging import RequestContextMiddleware, setup_logging
 from .services.scheduler import scheduler_service
+
+logger = logging.getLogger(__name__)
+
+
+
+def _docs_urls(docs_enabled: bool) -> dict:
+    """交互式文档与 OpenAPI 的地址。它们免登录可达（安全审计 S15）：公开实例用
+    DOCS_ENABLED=false 整个关掉，内网保留。"""
+    if docs_enabled:
+        return {"docs_url": "/docs", "redoc_url": "/redoc", "openapi_url": "/openapi.json"}
+    return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
 
 app = FastAPI(
     title="fin-api-test 平台",
     description="API 测试平台：DAG 编排 + 可视化断言/提取 + 结构化报告",
-    version="0.1.0",
+    version=APP_VERSION,
+    **_docs_urls(settings.docs_enabled),
     # 自定义响应类：把超出 JS 安全整数范围的大整数（如雪花 ID）序列化为字符串，
     # 避免前端 JSON.parse 精度丢失（343557272766513152 → 343557272766513150）
     default_response_class=BigintSafeJSONResponse,
 )
 
-# CORS 白名单：从环境变量读取，逗号分隔；未配置时默认仅允许本地前端开发
+# CORS 白名单（CORS_ORIGINS，逗号分隔）：未配置时默认仅允许本地前端开发
 # 注意：allow_origins 不能用 "*" 与 allow_credentials=True 同时使用，浏览器会拒绝
-_cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_cors_origins,
+    allow_origins=list(settings.cors_origins),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -90,48 +103,65 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
-@app.exception_handler(RequestValidationError)
-async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    """422 参数校验错误折叠为中文一句话。
-
-    FastAPI 默认把 pydantic errors 数组塞进 detail；前端拦截器契约只读
-    detail 字符串（数组会退化成英文逗号串），在此统一为「字段路径: 原因」拼接。
-    """
-    parts = []
-    for e in exc.errors():
-        loc = ".".join(str(x) for x in e.get("loc", []) if x != "body")
-        msg = e.get("msg", "参数校验失败")
-        parts.append(f"{loc}: {msg}" if loc else msg)
-    return JSONResponse(status_code=422, content={"detail": "；".join(parts) or "请求参数校验失败"})
+# 请求 ID + 访问日志（core/logging.py）。最后注册 = 最外层：异常处理器产生的响应也经过它
+app.add_middleware(RequestContextMiddleware)
 
 
-def _check_secret_key():
-    """启动前校验 JWT 密钥：未设置则抛错中断启动，避免用默认空密钥跑起来"""
-    if not os.getenv("JWT_SECRET_KEY"):
-        msg = (
-            "\n[启动失败] 未设置 JWT_SECRET_KEY 环境变量。\n"
-            "请生成一个随机密钥并设置环境变量后重启：\n"
-            "  Windows (PowerShell): $env:JWT_SECRET_KEY='你的随机密钥'\n"
-            "  Windows (CMD):        set JWT_SECRET_KEY=你的随机密钥\n"
-            "  Linux/Mac:            export JWT_SECRET_KEY='你的随机密钥'\n"
-            "可用 Python 生成：python -c \"import secrets; print(secrets.token_hex(32))\"\n"
-        )
+# 全局错误处理器（core/errors.py）：422 折叠成中文一句话；业务错误带错误码；
+# 数据库约束冲突回 409 通用文案；未捕获异常只回「内部错误 + 请求 ID」，堆栈和 SQL 留在服务端日志
+register_error_handlers(app)
+
+
+def _check_config():
+    """启动前校验配置：有问题就中断启动（例如没设 JWT 密钥，不能拿空密钥跑起来）。
+    所有问题一次列全——改一个、重启、再报下一个，是最折磨人的失败方式。"""
+    problems = settings.problems()
+    if problems:
+        msg = "\n[启动失败] 配置不正确：\n" + "\n".join(f"  - {p}" for p in problems) + "\n"
         sys.stderr.write(msg)
         raise RuntimeError(msg)
 
 
 @app.on_event("startup")
 def on_startup():
-    _check_secret_key()
-    init_db()
+    # 最先做：后面每一步的日志都要经过统一出口（级别、格式、请求 ID、脱敏）
+    setup_logging(log_format=settings.log_format, level=settings.log_level,
+                  log_http_traffic=settings.log_http_traffic)
+    _check_config()
+    _init_database()
+    _check_schema()
     _ensure_default_admin()
     _cleanup_old_executions()
     # 启动对账：单 worker 部署下，库里残留的 running 记录只可能属于上一个进程
     # （执行线程已随进程消失）。多 worker 时不做——别的进程可能真有执行在跑
-    if os.getenv("WEB_CONCURRENCY", "1") in ("1", ""):
+    if settings.single_worker:
         _reconcile_running_executions()
     # 定时任务调度器：未安装 APScheduler 时优雅降级（available=False，功能关闭不报错）
     scheduler_service.start()
+
+
+def _init_database():
+    """建表 / 迁移。连不上库、账号没权限、迁移出错时服务必须起不来——半可用的服务比不可用更危险
+    （接口全 500，而人以为什么都好）；部署脚本重启后会请求健康检查，当场判失败。
+    异常照旧抛出（启动中断），但先用一句话写明原因：SQLAlchemy 的异常带 orig（驱动原始报错），
+    它才是原因所在；只取第一行，驱动报错里不会带密码"""
+    try:
+        init_db()
+    except Exception as e:
+        reason = getattr(e, "orig", None) or e
+        logger.error("[启动失败] 数据库初始化失败（连不上、账号无权限或迁移出错）：%s",
+                     str(reason).splitlines()[0][:300])
+        raise
+
+
+def _check_schema():
+    """迁移跑完之后对一次账：模型里有、库里没有的表和列说明迁移没写到最新。
+    不中断启动（那会让一次发版直接下线），但必须留下带表名列名的警告，/api/health 里也能看出来。"""
+    result = check_schema()
+    if not result["ok"]:
+        logger.warning("[结构对账] 模型与库结构不一致（迁移没写到最新？）。缺表：%s；缺列：%s",
+                       result["missing_tables"], result["missing_columns"])
+    return result
 
 
 def _reconcile_running_executions():
@@ -140,9 +170,9 @@ def _reconcile_running_executions():
     try:
         count = fail_stale_running_executions(db)
         if count:
-            print(f"[启动对账] 上次运行遗留 {count} 条执行中记录，已标记为失败（可续跑）")
+            logger.info("[启动对账] 上次运行遗留 %s 条执行中记录，已标记为失败（可续跑）", count)
     except Exception as e:
-        print(f"[启动对账] 处理遗留执行记录失败（忽略）: {e}")
+        logger.warning("[启动对账] 处理遗留执行记录失败（忽略）: %s", e)
         db.rollback()
     finally:
         db.close()
@@ -167,9 +197,9 @@ def _cleanup_old_executions(days: int = 30):
             db.delete(exec_obj)
         if count > 0:
             db.commit()
-            print(f"[启动清理] 已自动清理 {count} 条 {days} 天前的执行记录")
+            logger.info("[启动清理] 已自动清理 %s 条 %s 天前的执行记录", count, days)
     except Exception as e:
-        print(f"[启动清理] 清理执行记录失败（忽略）: {e}")
+        logger.warning("[启动清理] 清理执行记录失败（忽略）: %s", e)
         db.rollback()
     finally:
         db.close()
@@ -181,7 +211,7 @@ def _initial_admin_password() -> tuple[str, bool]:
     返回 (口令, 是否随机生成)。随机口令保证同时含字母与数字（满足强度规则）。
     不再使用固定默认值 admin123——它写在公开仓库里，且强制改密过去只靠前端
     （安全审计 S5）。"""
-    configured = os.getenv("ADMIN_INITIAL_PASSWORD")
+    configured = settings.admin_initial_password
     if configured:
         return configured, False
     for _ in range(64):
@@ -225,13 +255,17 @@ _FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 _HAS_FRONTEND = (_FRONTEND_DIST / "index.html").is_file()
 
 
-@app.get("/", include_in_schema=_HAS_FRONTEND is False)
+# 根路由不进 OpenAPI：否则接口文档会随「本机有没有前端构建产物」而变——开发机上有 dist（不注册根路由），
+# CI 的干净检出里没有（注册），同一个提交的漂移检查结果就不一样
+@app.get("/", include_in_schema=False)
 def root():
     if _HAS_FRONTEND:
         return FileResponse(_FRONTEND_DIST / "index.html")
-    return {"name": "fin-api-test 平台", "docs": "/docs"}
+    return {"name": "fin-api-test 平台", "version": APP_VERSION,
+            "health": "/api/health", "docs": "/docs" if settings.docs_enabled else None}
 
 
+app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(api_keys.router)
 app.include_router(users.router)

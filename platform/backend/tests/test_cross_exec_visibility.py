@@ -9,9 +9,7 @@
 - home_summary：case_count / recent_execs / recent_cases 同口径
 """
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app import crud, models
 from app.crud.executions import aggregate_stats
@@ -19,10 +17,8 @@ from app.routers import home as home_router
 
 
 @pytest.fixture()
-def db():
-    engine = create_engine("sqlite://",
-                           connect_args={"check_same_thread": False},
-                           poolclass=StaticPool)
+def db(make_sqlite_engine):
+    engine = make_sqlite_engine()
     models.Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
     yield session

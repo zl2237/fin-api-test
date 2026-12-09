@@ -1,9 +1,15 @@
 # =============================================================================
 # pre-commit 预检查：与 .gitlab-ci.yml 的 lint stage 同口径
 #   backend-lint  : ruff check --select F platform/backend（未定义变量/未用 import）
-#   backend-mypy  : mypy app（advisory，基线 375 个 SQLAlchemy 类型推断错误）
-#   frontend-lint : cd platform/frontend && npx vue-tsc --noEmit && npm run test
+#   backend-mypy  : mypy app（阻塞，0 错误基线）
+#   frontend-typecheck : npx vue-tsc --noEmit
+#   frontend-vitest    : npm run test（全量 vitest）
 # -----------------------------------------------------------------------------
+# 2026-12-08 修正两处形同虚设：
+#   - vitest 钩子原先只在暂存了 *.test.ts 时才跑，只改源码的提交零测试；
+#     现在前端目录下任何源码 / 配置变动都跑
+#   - mypy 钩子原先带 `|| true` 恒通过，且 Windows 下没有 bash；现在走
+#     scripts/backend_typecheck.py，退出码如实返回
 # 安装（一次性）：
 #   pip install pre-commit && pre-commit install
 # 手动全量跑：pre-commit run --all-files
@@ -45,15 +51,14 @@ repos:
         args: [--select, F]
         files: ^platform/backend/
 
-  # ---- 后端：mypy（advisory，与 CI backend-mypy 同口径） ----
-  # 基线 375 个 SQLAlchemy 类型推断错误，verbose 输出但默认不阻塞（--install-types 自动装存根）
+  # ---- 后端：mypy（阻塞，与 CI backend-check 同口径；Python 运行器保证 Windows/Linux 可用、UTF-8） ----
   - repo: local
     hooks:
       - id: backend-mypy
-        name: mypy (backend, advisory)
-        entry: bash -c 'cd platform/backend && mypy app --install-types --non-interactive || true'
+        name: mypy (backend)
+        entry: python scripts/backend_typecheck.py
         language: system
-        files: ^platform/backend/app/.*\.py$
+        files: ^platform/backend/.*\.py$
         pass_filenames: false
         verbose: true
 
@@ -71,9 +76,10 @@ repos:
     hooks:
       - id: frontend-vitest
         name: vitest 单测 (frontend)
-        entry: bash -c 'cd platform/frontend && npm run test'
+        entry: python scripts/frontend_test.py
         language: system
-        files: ^platform/frontend/src/.*\.(test|spec)\.ts$
+        files: ^platform/frontend/
+        exclude: ^platform/frontend/package-lock\.json$
         pass_filenames: false
 
   # ---- 密钥防复发（2026-11-18 泄漏处置配套；python 内建，零依赖）----

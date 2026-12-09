@@ -2,11 +2,12 @@
 
 提取到独立模块便于单元测试，避免测试时触发 FastAPI 路由装饰器加载。
 """
-import os
 from pathlib import Path
 
-# 上传根目录：默认 backend/uploads，可通过 .env UPLOAD_ROOT 覆盖
-UPLOAD_ROOT = os.getenv("UPLOAD_ROOT", "uploads")
+from ..core.settings import settings
+
+# 上传根目录：默认 backend/uploads，可通过 .env 的 UPLOAD_ROOT 覆盖
+UPLOAD_ROOT = settings.upload_root
 
 # 预览支持的 MIME 类型
 IMAGE_TYPES = {

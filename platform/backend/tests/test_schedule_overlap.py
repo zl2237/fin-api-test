@@ -5,14 +5,13 @@
   单用例定时与方案定时各有一份执行级检查；单用例的「检查 → 建记录」持用例级锁。
 - 启动对账：进程重启会杀掉执行线程，上一次运行遗留的 running 记录永远等不到收尾。
 """
+import logging
 import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app import models
 from app.crud import executions as exec_domain
@@ -20,8 +19,8 @@ from app.services import scheduler as sched_mod
 
 
 @pytest.fixture()
-def engine():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+def engine(make_sqlite_engine):
+    engine = make_sqlite_engine()
     models.Base.metadata.create_all(engine)
     yield engine
     engine.dispose()
@@ -258,16 +257,17 @@ class TestStartupReconciliation:
         assert case_row.last_exec_status == "failed"
         assert exec_domain.fail_stale_running_executions(db) == 0  # 幂等
 
-    def test_app_startup_reports_reconciled_count(self, engine, db, case, monkeypatch, capsys):
+    def test_app_startup_reports_reconciled_count(self, engine, db, case, monkeypatch, caplog):
         from app import main as app_main
 
         _record(db, case.case_id)
         _record(db, case.case_id)
         monkeypatch.setattr(app_main, "SessionLocal", sessionmaker(bind=engine))
 
-        app_main._reconcile_running_executions()
+        with caplog.at_level(logging.INFO, logger="app.main"):
+            app_main._reconcile_running_executions()
 
-        assert "[启动对账] 上次运行遗留 2 条执行中记录" in capsys.readouterr().out
+        assert "[启动对账] 上次运行遗留 2 条执行中记录" in caplog.text
         check = sessionmaker(bind=engine)()
         try:
             assert check.query(models.ExecutionRecord).filter(models.ExecutionRecord.status == "running").count() == 0

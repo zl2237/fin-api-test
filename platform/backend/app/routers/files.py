@@ -7,7 +7,6 @@
 - 预览：图片/PDF 直接流式返回，其他类型仅下载
 """
 import hashlib
-import os
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -15,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from .. import crud, models, schemas
 from ..auth import get_current_user
+from ..core.settings import settings
 from ..database import get_db
 from ..services.file_helpers import (
     build_storage_path as _build_storage_path,
@@ -28,7 +28,7 @@ from ..services.file_helpers import (
 
 router = APIRouter(prefix="/api/files", tags=["文件中心"])
 
-_MAX_UPLOAD_SIZE_MB = int(os.getenv("MAX_UPLOAD_SIZE_MB", "50"))
+_MAX_UPLOAD_SIZE_MB = settings.max_upload_size_mb  # MAX_UPLOAD_SIZE_MB
 
 
 # ============ 文件上传 ============

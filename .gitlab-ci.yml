@@ -30,6 +30,7 @@ stages:
   - build
   - deploy
   - notify
+  - audit
 
 variables:
   # 服务器连接（真实 host/端口 2026-11-18 起不再入库：在 GitLab Settings → CI/CD → Variables
@@ -42,6 +43,8 @@ variables:
   BACKEND_VENV: "/opt/fin-api-test/platform/backend/venv"
   FRONTEND_DIST: "/opt/fin-api-test/platform/frontend/dist"
   SYSTEMD_SERVICE: "fin-api-test"
+  # 部署后请求的健康检查地址（服务监听 8001，见 fin-api-test.service）
+  HEALTH_URL: "http://127.0.0.1:8001/api/health"
   # 镜像源
   PIP_INDEX: "https://pypi.tuna.tsinghua.edu.cn/simple"
   NPM_REGISTRY: "https://registry.npmmirror.com"
@@ -77,21 +80,31 @@ backend-lint:
     # ruff --select F 仅检查 pyflakes 类错误（未定义变量、未使用 import 等），
     # 不因代码风格问题阻塞流水线
     - ruff check --select F platform/backend
+    # 依赖锁文件必须覆盖 requirements.txt，且每一项都带哈希（改了依赖忘了重新生成会在这里失败）
+    - pip install packaging -i $PIP_INDEX
+    - python scripts/check_lock.py
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
 
 # 后端检查：mypy（blocking，0 错误基线）+ pytest 全量单测（blocking，带覆盖率）
+# 依赖按锁文件安装（带哈希校验）：测的就是部署时会装的那一份
 # pytest 复用本 job 的依赖安装，fake-db 模式 759 条实测 ≈ 4s，几乎零增量耗时
 backend-check:
   stage: lint
   image: python:3.12-slim
   script:
     - cd platform/backend
-    - pip install -r requirements.txt mypy pytest pytest-cov -i $PIP_INDEX
+    - pip install --require-hashes -r requirements.lock -i $PIP_INDEX
+    - pip install -r requirements-dev.txt -i $PIP_INDEX
     # 类型检查（2026-10-10 起 0 错误基线，回归即阻塞部署）
     - mypy app
-    # 后端全量单测（fake-db，不依赖真实 MySQL）；覆盖率口径见 .coveragerc
-    - python -m pytest tests -q --cov=app --cov-report=term
+    # 后端全量单测（fake-db，不依赖真实 MySQL）。覆盖率有门槛、只升不降：整体一个数、路由层单独一个数。
+    # pytest 只留数据文件，报告和门槛由后面的 coverage 命令出；要调高门槛先在本地跑出实际值
+    - python -m pytest tests -q --cov=app --cov-report=
+    - python -m coverage report --skip-covered --fail-under=93
+    - python -m coverage report --include="*/routers/*" --skip-covered --fail-under=99
+    # 接口文档入库：接口有变动而没重新导出 openapi.json 时失败
+    - python ../../scripts/export_openapi.py --check
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
 
@@ -106,6 +119,37 @@ frontend-lint:
     - npx vue-tsc --noEmit
     # vitest 单测（utils 纯函数 + composables，blocking）
     - npm run test
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# 依赖漏洞审计：只报告，不阻塞部署（allow_failure）。要看的不是「此刻有没有」，
+# 而是「和上次比有没有新增」。修复方式通常是重新生成锁文件 / npm audit fix，见 scripts/check_lock.py。
+# 放在最后一个阶段并限时：排在 deploy 之后，不占发布前的排队（runner 单并发）；
+# 审计要直连官方源，网络不通时也挂不住 runner。以后要让它拦发布：改回 stage: lint 并去掉 allow_failure
+backend-audit:
+  stage: audit
+  timeout: 20 minutes
+  image: python:3.12-slim
+  allow_failure: true
+  script:
+    - pip install --require-hashes -r platform/backend/requirements.lock -i $PIP_INDEX
+    - pip install pip-audit -i $PIP_INDEX
+    # 审的是按锁文件装出来的环境（pip 自身的告警与本项目无关，忽略）
+    - pip-audit --ignore-vuln PYSEC-2026-3721 || echo "[audit] 后端依赖存在已知漏洞，见上表"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+frontend-audit:
+  stage: audit
+  timeout: 20 minutes
+  image: node:20-alpine
+  allow_failure: true
+  script:
+    - cd platform/frontend
+    - npm config set registry $NPM_REGISTRY
+    - npm ci
+    # npm audit 的数据端点只有官方源有，npmmirror 不支持
+    - npm audit --registry=https://registry.npmjs.org --audit-level=moderate || echo "[audit] 前端依赖存在已知漏洞，见上表"
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
 
@@ -153,6 +197,8 @@ deploy:
     - echo "DB_PASSWORD=$DB_PASSWORD" >> /tmp/.env.deploy
     - echo "DB_NAME=$DB_NAME" >> /tmp/.env.deploy
     - echo "CORS_ORIGINS=http://$SSH_HOST:8088" >> /tmp/.env.deploy
+    # 内网保留交互式文档（/docs 现在默认关闭，靠这个变量显式打开）
+    - echo "DOCS_ENABLED=true" >> /tmp/.env.deploy
     - cd platform/frontend
     - tar czf /tmp/frontend-dist.tar.gz -C dist .
     - cd -
@@ -160,9 +206,10 @@ deploy:
     - scp -P $SSH_PORT /tmp/frontend-dist.tar.gz $SSH_USER@$SSH_HOST:/tmp/frontend-dist.tar.gz
     - rm -f /tmp/.env.deploy /tmp/frontend-dist.tar.gz
     # ---- 3.2 服务器：单脚本原子部署（trap 兜底重启）----
-    # heredoc 带引号阻断本地展开；$SYSTEMD_SERVICE 经 ssh 命令行注入远程环境
+    # heredoc 带引号阻断本地展开；$SYSTEMD_SERVICE、$HEALTH_URL 经 ssh 命令行注入远程环境
+    # （远程 shell 看不到流水线变量，不注入的话 set -u 会直接报未定义）
     - |
-      ssh -p $SSH_PORT $SSH_USER@$SSH_HOST "SYSTEMD_SERVICE='$SYSTEMD_SERVICE' bash -s" <<'REMOTE'
+      ssh -p $SSH_PORT $SSH_USER@$SSH_HOST "SYSTEMD_SERVICE='$SYSTEMD_SERVICE' HEALTH_URL='$HEALTH_URL' bash -s" <<'REMOTE'
         set -u
         DEPLOY_DIR=/opt/fin-api-test
         BACKEND_DIR=$DEPLOY_DIR/platform/backend
@@ -179,6 +226,21 @@ deploy:
             echo "[deploy][严重] 重启后服务未运行！请执行 journalctl -u $SYSTEMD_SERVICE -n 50 排查"
             exit 1
           fi
+          # 重启后请求健康检查：进程起来了但连不上库、迁移没跑到最新，都在这里当场暴露，
+          # 不用等用户发现。最多等 30 秒（启动对账、建连接池需要几秒）。
+          healthy=0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if "$DEPLOY_DIR/platform/backend/venv/bin/python" -c "import urllib.request,sys; sys.exit(0 if urllib.request.build_opener(urllib.request.ProxyHandler({})).open('$HEALTH_URL', timeout=5).status == 200 else 1)" 2>/dev/null; then
+              healthy=1
+              break
+            fi
+            sleep 3
+          done
+          if [ "$healthy" != "1" ]; then
+            echo "[deploy][严重] 重启后健康检查未通过（$HEALTH_URL）！请执行 journalctl -u $SYSTEMD_SERVICE -n 100 排查"
+            exit 1
+          fi
+          echo "[deploy] 健康检查通过"
         }
         trap finish EXIT
 
@@ -193,14 +255,15 @@ deploy:
         tar xzf /tmp/frontend-dist.tar.gz -C "$DEPLOY_DIR/platform/frontend/dist"
         rm -f /tmp/frontend-dist.tar.gz
 
-        # 后端依赖：失败降级警告（依赖通常未变；真缺依赖时服务起不来会立刻暴露）
+        # 后端依赖：按锁文件安装（带哈希校验，装的就是 CI 测过的那一份）
+        # 失败降级警告（依赖通常未变；真缺依赖时服务起不来会立刻暴露）
         if ! (
           cd "$BACKEND_DIR"
           # 首次部署自动创建 venv（需 python3.12）
           [ -d venv ] || python3.12 -m venv venv
           source venv/bin/activate
           pip install -U pip -q -i https://pypi.tuna.tsinghua.edu.cn/simple
-          pip install -r requirements.txt -q -i https://pypi.tuna.tsinghua.edu.cn/simple
+          pip install --require-hashes -r requirements.lock -q -i https://pypi.tuna.tsinghua.edu.cn/simple
         ); then
           warn="$warn 依赖安装失败(已用现有依赖重启);"
         fi
