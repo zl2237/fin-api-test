@@ -145,7 +145,7 @@ def setup_logging(*, log_format: str = "text", level: str = "INFO",
                   log_http_traffic: bool = False) -> None:
     """配置进程日志。幂等：重复调用只调整，不叠加 handler。
 
-    - 根 logger：一个 stdout handler。应用、共享的根目录模块（utils.*）、第三方库都经它
+    - 根 logger：一个 stdout handler。应用、第三方库都经它
     - uvicorn 的 error / startup 日志照旧走它自己的 handler，但挂上脱敏：兜底的 500 之后
       Starlette 会把异常再抛一次，uvicorn 记下的那份堆栈里有 SQL 参数
     - uvicorn 的访问日志关掉，由 RequestContextMiddleware 记一行带请求 ID 的

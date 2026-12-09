@@ -18,7 +18,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install ruff packaging
+      # ruff 用开发依赖清单里钉死的版本（与 GitLab CI、本地钩子同一个）
+      - run: >-
+          pip install "$(grep -E '^ruff==' platform/backend/requirements-dev.txt)" packaging
       # 仅 pyflakes 类错误（未定义变量/未使用 import），风格问题不阻塞
       - run: ruff check --select F platform/backend
       # 依赖锁文件必须覆盖 requirements.txt，且每一项都带哈希

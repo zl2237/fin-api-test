@@ -321,7 +321,7 @@ class TestRatchets:
         actual = _counts(counter)
         assert actual == baseline, (
             f"基线过期或出现新增。\n"
-            f"  有新增：删掉它，或者先在 RISK_BACKLOG.md 登记再调基线。\n"
+            f"  有新增：删掉它；确实要留，先写明原因再调基线。\n"
             f"  只是变少：把基线更新为\n{actual!r}"
         )
 

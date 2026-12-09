@@ -13,9 +13,7 @@
 [![Vue](https://img.shields.io/badge/Vue-3.5-42b883.svg)](https://vuejs.org/)
 [![Element Plus](https://img.shields.io/badge/Element_Plus-2.9-409EFF.svg)](https://element-plus.org/)
 [![Vue Flow](https://img.shields.io/badge/Vue_Flow-DAG-ff6b6b.svg)](https://vueflow.dev/)
-[![Tests](https://img.shields.io/badge/pytest-2312
-3
-03_passed-brightgreen.svg)](#testing)
+[![Tests](https://img.shields.io/badge/pytest-2313_passed-brightgreen.svg)](#testing)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
 ## Features
@@ -23,7 +21,7 @@
 - **DAG 可视化编排** — 拖拽节点 + 连线描述执行顺序，自动布局 / 新节点防重叠 / minimap
 - **字段级接口配置** — 字段表维护请求体（字段路径、中文名、类型、示例值），告别手写 JSON
 - **多格式导入** — cURL / HAR / Swagger 2.0 / OpenAPI 3.0 一键导入接口与字段
-- **参数四来源模型** — 每个入参单选取值来源：常量（容器内嵌来源递归解析）/ 内置函数（12 个注册表函数，入参可引用上游变量）/ 上游引用（结构化 `node_id + var_path`）/ 参数级标量 SQL（`{{节点.变量}}` 占位）；保存时静态校验悬空引用并定位到参数，运行期引用失败即节点失败
+- **参数四来源模型** — 每个入参单选取值来源：常量（容器内嵌来源递归解析）/ 内置函数（14 个注册表函数，入参可引用上游变量）/ 上游引用（结构化 `node_id + var_path`）/ 参数级标量 SQL（`{{节点.变量}}` 占位）；保存时静态校验悬空引用并定位到参数，运行期引用失败即节点失败
 - **执行方案** — 跨系统用例编排：成员并行组合（各成员「多选数据集 × 执行次数」条记录独立并行，方案级并发上限）、成员级数据集整组覆盖、方案内嵌定时（interval/daily 双档，调度器双源 reload）、执行记录 plan_id 溯源（串行链/`__prev__` 相邻传参已随 2026-11-12 B3 删链废止，跨用例依赖改跨系统融合用例）
 - **数据集行入参** — 数据集行承载各节点入参配置（`{"nodes": {...}}`），多行即多场景；支持粘贴 JSON / 表单串 / cURL 预览导入（引用型参数不覆盖）；复用靠复制数据集；访问记忆按「用户|项目」分槽、槽内按用例嵌套（切走再切回各恢复各的）
 - **17 种断言** — JSONPath / 状态码 / 耗时 / DB 查询 / DB 与响应交叉校验，DB 断言支持重试应对异步落库
@@ -43,8 +41,8 @@ cp .env.example .env   # 填写 DB_PASSWORD 与 JWT_SECRET_KEY
 pip install --require-hashes -r requirements.lock   # 与部署、CI 装的是同一份依赖（带哈希校验）
 python -m uvicorn app.main:app --port 8001   # 自动迁移建表 + 创建 admin 账号
 
-# 3. 启动前端
-cd platform/frontend
+# 3. 启动前端（上一段停在 platform/backend）
+cd ../frontend
 npm install && npm run dev
 ```
 
@@ -120,9 +118,7 @@ pip install --require-hashes -r platform/backend/requirements.lock
 pip install -r platform/backend/requirements-dev.txt
 
 cd platform/backend
-python -m pytest tests/ -q          # 2312
-3
-03 passed
+python -m pytest tests/ -q          # 2313 passed
 python -m ruff check --select F .   # 与 CI backend-lint 同口径
 python -m mypy app                  # 与 CI backend-check 同口径（0 错误基线）
 python ../../scripts/export_openapi.py --check   # 接口变了要重新导出 openapi.json

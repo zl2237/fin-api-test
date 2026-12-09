@@ -2,9 +2,9 @@
 DAG 拓扑执行引擎。
 
 复用现有能力：
-- utils.http_client.HttpClient   （请求 + 401 自动重登 + 业务码校验 + 日志脱敏）
-- db.db_client.DBClient          （MySQL 查询，用于 db_query_* 断言）
-- utils.generator_util           （通过表达式引擎调用）
+- core.http_client.HttpClient    （请求 + 401 自动重登 + 业务码校验 + 日志脱敏）
+- core.db_client.DBClient        （MySQL 查询，用于 db_query_* 断言）
+- engine/functions.py            （单号 / 唯一 ID 生成器，通过内置函数调用）
 
 执行流程：
 1. 按 env 构建 HttpClient，按 variables 登录并注册 token 刷新回调

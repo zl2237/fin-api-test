@@ -5,7 +5,7 @@ services:
     name: fin-api-test
     runtime: docker
     dockerfilePath: ./platform/Dockerfile # 相对仓库根
-    dockerContext: . # 仓库根：镜像内需包含 utils/ 等仓库根模块，且目录层级与仓库一致
+    dockerContext: . # 仓库根：目录层级要与仓库一致（main.py 以 parents[2] 定位 platform/）
     plan: free
     region: singapore # 离中国大陆最近的可用节点
     healthCheckPath: /api/health # 免登录；数据库不可用时返回 503。原来指向 /docs，而文档入口现在默认关闭

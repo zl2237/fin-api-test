@@ -4,11 +4,11 @@ fin-api-test 平台后端入口。
 启动方式（在 platform/backend 目录下）：
     # 方式一：使用 .env 文件（推荐，python-dotenv 自动加载）
     #   先复制 .env.example 为 .env，填写真实配置，然后：
-    python -m uvicorn app.main:app --port 8000
+    python -m uvicorn app.main:app --port 8001
 
     # 方式二：通过系统环境变量
     set JWT_SECRET_KEY=你的随机密钥
-    python -m uvicorn app.main:app --reload --port 8000
+    python -m uvicorn app.main:app --reload --port 8001
 
 环境变量全部在 core/settings.py 里读取和校验（.env 也在那里加载）。
 """
@@ -307,4 +307,4 @@ if _HAS_FRONTEND:
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("app.main:app", host="0.0.0.0", port=8001, reload=True)  # 8001：前端开发服务器代理的目标
