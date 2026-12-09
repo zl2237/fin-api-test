@@ -457,7 +457,7 @@ class TestRollback:
             assert db.get(models.ApiDefinition, foreign_api_id) is not None
         assert reloaded == [1]
 
-    def test_a_failure_during_the_rebuild_is_a_500_and_leaves_the_data_as_it_was(self, app_client, reloaded):
+    def test_a_failure_during_the_rebuild_is_a_500_and_leaves_the_data_as_it_was(self, app_client, reloaded, capsys, caplog):
         """快照里的接口编码在快照之后被别的项目占用（编码全局唯一）：重建撞唯一约束，整笔回滚撤销"""
         with app_client.factory() as db:
             home, other = _projects(db, "本系统", "对方系统")
@@ -473,7 +473,14 @@ class TestRollback:
         response = app_client.client.post(ROLLBACK.format(base["id"]))
 
         assert response.status_code == 500
-        assert response.json()["detail"].startswith("回滚失败")
+        body = response.json()
+        assert body["code"] == "rollback_failed" and body["detail"].startswith("回滚失败")
+        # 数据库的原始报错不回给前端，堆栈不打到标准输出：细节只进服务端日志，靠请求 ID 对上
+        assert response.headers["x-request-id"]
+        assert "UNIQUE" not in response.text and "IntegrityError" not in response.text
+        printed = capsys.readouterr()
+        assert "Traceback" not in printed.out + printed.err
+        assert any("回滚到 v1 失败" in record.getMessage() for record in caplog.records)
         with app_client.factory() as db:
             assert [(a.code, a.project_id) for a in db.query(models.ApiDefinition)] == [("order_create", other)]
             assert db.query(models.TestCase).count() == 0  # 删了一半的重建已整体撤销，回到回滚前

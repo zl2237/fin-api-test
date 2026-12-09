@@ -54,7 +54,7 @@ DELAYED_IMPORT_BASELINE = {
     "app/routers/projects.py": 1,
     "app/routers/schedules.py": 1,
     "app/routers/testcases.py": 12,
-    "app/routers/versions.py": 2,
+    "app/routers/versions.py": 1,
     "app/services/case_combine_service.py": 5,
     "app/services/contract_sync.py": 1,
     "app/services/dataset_service.py": 1,
