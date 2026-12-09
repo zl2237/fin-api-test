@@ -1,27 +1,27 @@
 <template>
   <div class="report" v-loading="loading">
-    <!-- 执行中提示条：running 态自动轮询，与列表页行为一致 -->
+    <!-- 进行中提示条：排队中 / 执行中自动轮询，与列表页行为一致 -->
     <el-alert
-      v-if="record?.status === 'running'"
+      v-if="isExecutionActive(record?.status)"
       class="running-banner"
       type="info"
       :closable="false"
       show-icon
     >
       <template #title>
-        用例执行中，每 3 秒自动刷新…
+        用例{{ statusText(record?.status) }}，每 3 秒自动刷新…
         <el-icon class="is-loading"><Loading /></el-icon>
       </template>
     </el-alert>
     <!-- 执行级错误横幅：登录失败/环境异常等无步骤产出的失败，原因只在 summary.error -->
     <el-alert
-      v-if="record?.status === 'failed' && record.summary?.error"
+      v-if="record && unsuccessful && record.summary?.error"
       class="exec-error-banner"
       type="error"
       :closable="false"
       show-icon
     >
-      <template #title>执行失败原因：{{ record.summary.error }}</template>
+      <template #title>执行{{ record?.status === 'interrupted' ? '中断' : '失败' }}原因：{{ record.summary.error }}</template>
     </el-alert>
     <!-- 页面级加载失败：内联错误块 + 重试（详情页失败后不能只剩空壳） -->
     <div v-if="loadError" class="app-load-error">
@@ -79,9 +79,10 @@
           >
             重新执行
           </el-button>
-          <!-- 断点续跑：从首个失败节点用当前配置+数据集重新执行（改参数调试的主路径） -->
+          <!-- 断点续跑：从首个失败节点用当前配置+数据集重新执行（改参数调试的主路径）；
+               已中断与失败同义（都没跑完），同样可续 -->
           <el-button
-            v-if="record?.status === 'failed'"
+            v-if="unsuccessful && resumable"
             size="small"
             type="warning"
             :loading="resuming"
@@ -89,8 +90,9 @@
           >
             断点续跑
           </el-button>
+          <!-- 终止对进行中（排队中/执行中）开放：后端终止接口两者都受理，排队中的记录开跑前会被跳过 -->
           <el-button
-            v-if="record?.status === 'running'"
+            v-if="isExecutionActive(record?.status)"
             size="small"
             type="danger"
             :loading="terminating"
@@ -479,7 +481,7 @@ import { execApi, caseApi, type ExecutionRecord, type StepRecord } from '@/api'
 import { CALLBACK_PREFILL_KEY } from '@/constants/tools'
 import { generateReportFilename } from '@/utils/reportFilename'
 import { quickRun, quickRunLocation, quickRunMessage } from '@/utils/runCase'
-import { execStatusType as stepType, execStatusText as statusText } from '@/utils/format'
+import { execStatusType as stepType, execStatusText as statusText, isExecutionActive } from '@/utils/format'
 import { useExecutionRunner } from '@/composables/useExecutionRunner'
 
 const route = useRoute()
@@ -502,13 +504,32 @@ function openReplay() {
 }
 
 // ===== 断点续跑：从首个失败节点用当前配置+当前数据集重新执行 =====
+/**
+ * 未通过的终态：failed（断言/请求失败）与 interrupted（进程重启或停机时执行被打断）。
+ * 两者对用户同义——都没跑完，都可断点续跑，结论章同按失败色呈现。
+ */
+const unsuccessful = computed(() => {
+  const s = record.value?.status
+  return s === 'failed' || s === 'interrupted'
+})
+/**
+ * 有可续的起点才给「断点续跑」，口径与后端一致：
+ * - 摘要里有「未执行节点」清单（执行线程收尾时写；被重启 / 停机打断的由停机流程补算）→ 清单非空才可续
+ * - 摘要里没有这份清单（老报告、登录就失败的那种）→ 看有没有没通过的步骤（续跑从它起）
+ * 排队时被中断的记录一步都没跑：两样都没有，只能重新执行
+ */
+const resumable = computed(() => {
+  const leftover = record.value?.summary?.leftover
+  if (Array.isArray(leftover)) return leftover.length > 0
+  return (record.value?.steps ?? []).some((s) => s.status !== 'success')
+})
 const resuming = ref(false)
 async function onResume() {
   const id = Number(route.params.id)
   if (!id || !record.value) return
   try {
     await ElMessageBox.confirm(
-      '从首个失败节点按当前配置与数据集续跑，成功节点不重跑，结果覆盖本记录。',
+      '从首个未通过的节点按当前配置与数据集续跑，已通过的节点不重跑，结果覆盖本记录。',
       '断点续跑',
       { type: 'warning', confirmButtonText: '续跑', cancelButtonText: '取消' },
     )
@@ -554,8 +575,14 @@ async function onTerminate() {
   const id = Number(route.params.id)
   if (!id || !record.value) return
   try {
+    // 后果确认按实际情况列全：排队中的记录还没开始跑，没有在途请求；
+    // 方案成员会连带终止同方案其余成员——批量执行时多数成员都在排队，从任何一个成员的报告页点终止都是整批停
+    const inPlan = !!record.value.plan_id
+    const scope = inPlan ? '同方案其余排队中 / 执行中的成员一并终止。' : ''
     await ElMessageBox.confirm(
-      '确认终止本次执行？正在运行的请求不会被强杀，剩余节点/成员将不再执行。',
+      record.value.status === 'queued'
+        ? `本次执行仍在排队、尚未开始，终止后将不再执行。${scope}`
+        : `确认终止本次执行？正在运行的请求不会被强杀，剩余节点将不再执行。${scope}`,
       '终止执行',
       { type: 'warning', confirmButtonText: '终止', cancelButtonText: '取消' },
     )
@@ -714,27 +741,28 @@ function formatDuration(ms: number): string {
 }
 const durationText = computed(() => formatDuration(durationMs.value))
 
-// ===== 结论章（verdict）：状态 → 章文案/配色；执行中为静态琥珀章（不做脉冲动画） =====
+// ===== 结论章（verdict）：状态 → 章文案/配色；进行中（排队中/执行中）为静态琥珀章（不做脉冲动画） =====
 const verdictClass = computed(() => {
   const s = record.value?.status
   if (s === 'success') return 'is-success'
-  if (s === 'failed') return 'is-failed'
-  if (s === 'running') return 'is-running'
+  if (unsuccessful.value) return 'is-failed'
+  if (isExecutionActive(s)) return 'is-running'
   return 'is-unknown'
 })
 const stampText = computed(() => {
   const s = record.value?.status
   if (s === 'success') return '通过'
   if (s === 'failed') return '未通过'
-  if (s === 'running') return '执行中'
+  if (s === 'interrupted') return '已中断'
+  if (isExecutionActive(s)) return statusText(s)
   if (s === 'terminated') return '已终止'
   return '—'
 })
-/** 结论分子配色：通过=绿、失败=红、执行中/未知=墨色 */
+/** 结论分子配色：通过=绿、未通过（失败/已中断）=红、进行中/未知=墨色 */
 const numClass = computed(() => {
   const s = record.value?.status
   if (s === 'success') return 'num-ok'
-  if (s === 'failed') return 'num-bad'
+  if (unsuccessful.value) return 'num-bad'
   return ''
 })
 
@@ -904,7 +932,7 @@ async function downloadExport(format: 'csv' | 'html', okMsg: string) {
   }
 }
 
-// running 态轮询：单次触发静默刷新，load 内部再决定是否续排（保持原递归语义）
+// 进行中（排队中/执行中）轮询：单次触发静默刷新，load 内部再决定是否续排（保持原递归语义）
 const runner = useExecutionRunner()
 let stopRefresh: (() => void) | null = null
 
@@ -913,19 +941,22 @@ function stopPolling() {
   stopRefresh = null
 }
 
-/** running 态自动轮询直到出结果；终态即停（含页面失活兜底） */
+/** 进行中自动轮询直到出结果；终态即停（含页面失活兜底） */
 function schedulePollIfRunning() {
   stopPolling()
-  if (record.value?.status !== 'running') return
+  if (!isExecutionActive(record.value?.status)) return
   stopRefresh = runner.refreshWhileRunning(async () => {
-    await load(true)
-    return false // load(true) 完成后会再调 schedulePollIfRunning，由它决定续排与否
+    // 成功：load 内部会再调 schedulePollIfRunning（它会先停掉本循环），由它决定续排与否，这里返回 false。
+    // 失败：保留已有数据，本循环下一拍再试——服务重启的那几秒接口不通，一次失败就停的话，
+    // 页面会一直停在「执行中」，再也刷不到重启之后的「已中断」（连续失败的上限由循环兜底）
+    return !(await load(true))
   }, { interval: 3000 })
 }
 
-async function load(silent = false) {
+/** 加载报告。返回是否成功——静默轮询靠它决定下一拍还要不要试 */
+async function load(silent = false): Promise<boolean> {
   const id = Number(route.params.id)
-  if (!id) return
+  if (!id) return false
   if (!silent) {
     loading.value = true
     loadError.value = ''
@@ -938,9 +969,11 @@ async function load(silent = false) {
       currentStepId.value = (firstFailed ?? steps.value[0]).id
     }
     schedulePollIfRunning()
+    return true
   } catch (e: any) {
     // 静默轮询失败不清已有数据、不打错误块（瞬时网络抖动）；首次加载失败才展示错误块 + 重试
     if (!silent) loadError.value = e?.message || '加载失败'
+    return false
   } finally {
     if (!silent) loading.value = false
   }

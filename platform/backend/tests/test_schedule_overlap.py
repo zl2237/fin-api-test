@@ -54,6 +54,19 @@ def case(db):
 
 
 @pytest.fixture()
+def launchable(db, case):
+    """让这个用例真的建得出执行记录：绑定环境 + 一套单行数据集"""
+    testcase = db.get(models.TestCase, case.case_id)
+    testcase.env_id = case.env_id
+    dataset = models.DataSet(project_id=case.project_id, case_id=case.case_id, name="默认数据集", bound=True)
+    db.add(dataset)
+    db.flush()
+    db.add(models.DataSetRow(dataset_id=dataset.id, row_index=1, data={"nodes": {}}))
+    db.commit()
+    return case
+
+
+@pytest.fixture()
 def plan(db, case):
     """配了间隔定时的执行方案，成员是上面那个用例"""
     row = models.ExecutionPlan(project_id=case.project_id, name="夜间方案", created_by=1,
@@ -69,7 +82,8 @@ def plan(db, case):
 def _record(db, case_id, *, trigger="schedule", status="running", started=None, plan_id=None):
     db.add(models.ExecutionRecord(
         case_id=case_id, status=status, trigger_type=trigger, plan_id=plan_id,
-        started_at=started or datetime.now(), ended_at=datetime.now() if status != "running" else None,
+        started_at=started or datetime.now(),
+        ended_at=datetime.now() if status not in ("running", "queued") else None,
         summary={"total": 1, "passed": 0, "failed": 1},
     ))
     db.commit()
@@ -79,8 +93,8 @@ def _record(db, case_id, *, trigger="schedule", status="running", started=None, 
 def launcher(monkeypatch):
     """替身：不真正建记录、不起线程，只记录是否触发"""
     calls = []
-    monkeypatch.setattr(sched_mod, "build_launch_plan",
-                        lambda db, c, user_id, *, trigger_type="manual", **kw: SimpleNamespace(records=[], specs=[]))
+    monkeypatch.setattr(sched_mod, "build_launch_plans",
+                        lambda db, user_id, members, **kw: [SimpleNamespace(records=[], specs=[])])
     monkeypatch.setattr(sched_mod, "commit_launch", lambda plans, concurrency=4: calls.append(list(plans)))
     return calls
 
@@ -144,15 +158,15 @@ class TestConcurrentTriggersOfOneCase:
         release_first = threading.Event()
         launched = []
 
-        def build(db_, case_, user_id, *, trigger_type="manual", **kwargs):
+        def build(db_, user_id, members, *, trigger_type="manual", **kwargs):
             if not first_parked.is_set():
                 first_parked.set()
                 assert release_first.wait(5), "第一个触发一直没被放行"
-            _record(db_, case_.id, trigger=trigger_type)  # 真实路径：每条记录一次提交
+            _record(db_, members[0].case.id, trigger=trigger_type)  # 真实路径：每条记录一次提交
             launched.append(threading.current_thread().name)
-            return SimpleNamespace(records=[], specs=[])
+            return [SimpleNamespace(records=[], specs=[])]
 
-        monkeypatch.setattr(sched_mod, "build_launch_plan", build)
+        monkeypatch.setattr(sched_mod, "build_launch_plans", build)
         monkeypatch.setattr(sched_mod, "commit_launch", lambda plans, concurrency=4: None)
 
         # MySQL / TiDB 的一致性读是快照读：检查之前必须先结束本会话早先的读事务，
@@ -236,8 +250,9 @@ class TestPlanScheduleOverlap:
 
 
 class TestStartupReconciliation:
-    def test_stale_running_records_are_failed_with_reason(self, engine, db, case):
-        """上次进程遗留的 running → failed，原因写进摘要，原有摘要字段保留，用例最近执行状态同步"""
+    def test_stale_running_records_are_interrupted_with_reason(self, engine, db, case):
+        """上次进程遗留的 running → interrupted：原因写进摘要、原有摘要字段保留、用例最近执行状态同步。
+        不再记成 failed：它不是用例跑出来的失败，而是没跑完——可以续跑"""
         _record(db, case.case_id, started=datetime.now() - timedelta(hours=1))
         _record(db, case.case_id, started=datetime.now() - timedelta(hours=2))
         _record(db, case.case_id, status="success", started=datetime.now() - timedelta(hours=3))
@@ -246,16 +261,43 @@ class TestStartupReconciliation:
 
         assert count == 2
         records = db.query(models.ExecutionRecord).order_by(models.ExecutionRecord.id).all()
-        assert [r.status for r in records] == ["failed", "failed", "success"]
+        assert [r.status for r in records] == ["interrupted", "interrupted", "success"]
         for record in records[:2]:
             assert record.summary["error"] == exec_domain.INTERRUPTED_BY_RESTART
             assert record.summary["total"] == 1  # 原有字段不被覆盖
             assert record.ended_at is not None
             db.refresh(record)
-            assert record.status == "failed"  # 已提交，不只是内存态
+            assert record.status == "interrupted"  # 已提交，不只是内存态
         case_row = db.query(models.TestCase).one()
-        assert case_row.last_exec_status == "failed"
+        assert case_row.last_exec_status == "interrupted"
         assert exec_domain.fail_stale_running_executions(db) == 0  # 幂等
+
+    def test_records_left_in_the_queue_are_interrupted_too(self, db, case):
+        """上次进程重启时还在排队的记录同样等不到线程：标成 interrupted，原因说明「未开始执行」"""
+        _record(db, case.case_id, status="queued")
+
+        assert exec_domain.fail_stale_running_executions(db) == 1
+
+        record = db.query(models.ExecutionRecord).one()
+        assert (record.status, record.summary["error"]) == ("interrupted", exec_domain.INTERRUPTED_IN_QUEUE)
+        assert record.ended_at is not None
+
+    def test_interrupting_a_batch_leaves_final_records_alone(self, db, case):
+        """优雅停机时把一批执行标成 interrupted：已经自己结束的、或被终止的不动"""
+        for status in ("success", "terminated", "running", "queued"):
+            _record(db, case.case_id, status=status)
+
+        by_status = {r.status: r.id for r in db.query(models.ExecutionRecord)}
+        changed = exec_domain.interrupt_executions(db, list(by_status.values()),
+                                                   running=exec_domain.STOPPED_WHILE_RUNNING,
+                                                   queued=exec_domain.STOPPED_IN_QUEUE)
+
+        assert changed == 2
+        db.expire_all()
+        rows = {r.id: r.status for r in db.query(models.ExecutionRecord)}
+        assert rows == {by_status["success"]: "success", by_status["terminated"]: "terminated",
+                       by_status["running"]: "interrupted", by_status["queued"]: "interrupted"}
+        assert exec_domain.interrupt_executions(db, [by_status["running"]], running="x", queued="x") == 0   # 已是终态：幂等
 
     def test_app_startup_reports_reconciled_count(self, engine, db, case, monkeypatch, caplog):
         from app import main as app_main
@@ -267,9 +309,87 @@ class TestStartupReconciliation:
         with caplog.at_level(logging.INFO, logger="app.main"):
             app_main._reconcile_running_executions()
 
-        assert "[启动对账] 上次运行遗留 2 条执行中记录" in caplog.text
+        assert "[启动对账] 上次运行遗留 2 条未结束的执行记录，已标记为已中断" in caplog.text
         check = sessionmaker(bind=engine)()
         try:
-            assert check.query(models.ExecutionRecord).filter(models.ExecutionRecord.status == "running").count() == 0
+            active = (models.ExecutionRecord.status == "running") | (models.ExecutionRecord.status == "queued")
+            assert check.query(models.ExecutionRecord).filter(active).count() == 0
         finally:
             check.close()
+
+
+class TestQueuedAndQueueFull:
+    """批次 3：上一轮的执行还在排队也算「尚未结束」；执行队列已满时跳过本轮而不是报错"""
+
+    def test_a_record_still_queued_from_the_previous_round_blocks_this_one(self, engine, db, case, launcher, caplog):
+        _record(db, case.case_id, status="queued")          # 上一轮触发的执行还没开跑
+        sched_mod.SessionLocal = sessionmaker(bind=engine)   # 调度线程用自己的会话工厂
+
+        with caplog.at_level(logging.INFO, logger="app.services.scheduler"):
+            _run(engine, case.schedule_id)
+
+        assert launcher == []
+        assert "上一轮定时执行尚未结束，跳过本轮" in caplog.text
+
+    def test_plan_schedule_treats_queued_the_same_way(self, engine, db, case, plan, monkeypatch, caplog):
+        calls = []
+        monkeypatch.setattr(sched_mod, "run_plan", lambda *a, **kw: calls.append(a))
+        _record(db, case.case_id, status="queued", trigger="plan_schedule", plan_id=plan)
+
+        with caplog.at_level(logging.INFO, logger="app.services.scheduler"):
+            sched_mod.SessionLocal = sessionmaker(bind=engine)
+            sched_mod._run_plan_job(plan)
+
+        assert calls == []
+        assert "上一轮方案定时执行尚未结束，跳过本轮" in caplog.text
+
+    def test_a_full_queue_skips_the_round_without_raising(self, engine, db, case, launchable, monkeypatch, caplog):
+        """队列已满：建记录之前就被拒，一条记录都没留；调度线程只记一条警告，下一轮到点再试。
+        走真实的建记录（不换成替身），「一条都没留」才不是空转的断言"""
+        from app.runtime import launch
+
+        supervisor = launch.get_supervisor()
+        monkeypatch.setattr(supervisor, "_max_workers", 0)
+        monkeypatch.setattr(supervisor, "_max_queue", 0)
+        with caplog.at_level(logging.WARNING, logger="app.services.scheduler"):
+            sched_mod.SessionLocal = sessionmaker(bind=engine)
+            sched_mod._run_schedule_job(case.schedule_id)
+            with sessionmaker(bind=engine)() as check:
+                assert check.query(models.ExecutionRecord).count() == 0
+                assert check.get(models.TestSchedule, case.schedule_id).last_run_at is None
+        assert "执行队列已满，跳过本轮" in caplog.text
+
+    def test_records_left_behind_by_a_rejected_submit_are_failed_not_left_queued(
+            self, engine, db, case, launchable, monkeypatch, caplog):
+        """记录已经落库、提交执行时才被拒（「检查放得下」与「提交」之间队列刚好被别的提交占满）：
+        这一轮不跑，记录要当场收尾成失败。此前只记了一条日志，记录一直停在「排队中」——
+        用例 6 小时内不能保存，这个用例的定时任务也每轮都被「上一轮尚未结束」压住"""
+        from app.runtime.supervisor import QueueFull
+
+        def full(plans, concurrency=4):
+            raise QueueFull("执行队列已满（等待中 200 条，上限 200 条）")
+
+        monkeypatch.setattr(sched_mod, "commit_launch", full)
+        with caplog.at_level(logging.WARNING, logger="app.services.scheduler"):
+            sched_mod.SessionLocal = sessionmaker(bind=engine)
+            sched_mod._run_schedule_job(case.schedule_id)
+            with sessionmaker(bind=engine)() as check:
+                records = check.query(models.ExecutionRecord).all()
+                assert [(r.status, r.trigger_type) for r in records] == [("failed", "schedule")]   # 真的建过记录
+                assert records[0].summary["error"].startswith("执行提交失败")
+                assert check.get(models.TestCase, case.case_id).last_exec_status == "failed"
+                assert check.get(models.TestSchedule, case.schedule_id).last_run_at is None
+        assert "执行队列在提交时被占满" in caplog.text
+        assert not exec_domain.running_execution_of(db, case.case_id)      # 不再挡着下一轮 / 保存
+
+    def test_plan_schedule_survives_a_full_queue_too(self, engine, db, case, plan, monkeypatch, caplog):
+        from app.runtime.supervisor import QueueFull
+
+        def full(*args, **kwargs):
+            raise QueueFull("执行队列已满")
+
+        monkeypatch.setattr(sched_mod, "run_plan", full)
+        with caplog.at_level(logging.WARNING, logger="app.services.scheduler"):
+            sched_mod.SessionLocal = sessionmaker(bind=engine)
+            sched_mod._run_plan_job(plan)                # 不抛异常：APScheduler 的任务线程不会因此报错
+        assert "执行队列已满，跳过本轮" in caplog.text

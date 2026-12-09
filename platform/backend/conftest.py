@@ -90,15 +90,40 @@ def pytest_runtest_setup(item):
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item):
-    """夹具收尾之前：测试结束时还有新起的线程在跑，就先等它们结束（免得收尾关引擎时它们正在查库）；
-    几秒内自己结束的同样算失败——换个慢一点的机器它就来不及结束。"""
+    """在夹具收尾之前检查。还有线程在跑就先等它们结束（免得收尾关引擎时它们正在查库）；
+    几秒内自己结束的同样算失败——换个慢一点的机器它就来不及结束。
+    声明了 own_threads 夹具的测试除外：它的线程由自己的夹具负责收尾（夹具收尾晚于本检查）。"""
     before = item.stash.get(_THREADS_AT_START, None)
-    alive = _new_threads(before) if before is not None else []
+    if before is None or item.stash.get(_THREADS_OWNED_BY_TEST, False):
+        yield
+        return
+    alive = _new_threads(before)
     stuck = _wait_for_threads(before, _THREAD_WAIT_SECONDS) if alive else []
     yield
     if alive:
         pytest.fail(f"{_THREAD_LEAK_HINT}；{'等了 30 秒仍在运行' if stuck else '收尾前已等它结束'}："
                     f"{[t.name for t in alive]}", pytrace=False)
+
+
+_THREADS_OWNED_BY_TEST = pytest.StashKey[bool]()
+
+
+@pytest.fixture()
+def own_threads(request):
+    """给有意起线程的测试用：线程由测试自己的夹具负责收尾，上面的守卫不把它判成泄漏。
+    不声明的话，测试一留下线程就会失败（见 tests/test_supervisor.py 的用法）"""
+    request.node.stash[_THREADS_OWNED_BY_TEST] = True
+
+
+@pytest.fixture(autouse=True)
+def fresh_execution_supervisor():
+    """执行主管是进程内单例，停机（测试里进出 TestClient 的 with）之后不再接单。
+    每个测试从干净的一个开始，免得前一个测试的停机把后面的提交全拒了。"""
+    from app.runtime import launch
+
+    launch.reset_supervisor()
+    yield
+    launch.reset_supervisor()
 
 
 @pytest.fixture()

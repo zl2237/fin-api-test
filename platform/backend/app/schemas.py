@@ -554,7 +554,7 @@ class TestCaseOut(ORMBase):
     involved_project_ids: list[int] = []  # 派生归属：原生项目 ∪ 节点引用接口的项目（跨系统用例>1）
     project_env_bindings: list[ProjectEnvBindingOut] = []  # 跨系统用例的各项目环境绑定（详情回填）
     last_exec_at: datetime | None = None  # 最近一次执行开始时间（终结回写；NULL=从未执行）
-    last_exec_status: str | None = None   # 最近一次执行终态：success/failed/terminated
+    last_exec_status: str | None = None   # 最近一次执行终态：success/failed/terminated/interrupted
     created_at: datetime | None = None
     updated_at: datetime | None = None
     created_by: int | None = None

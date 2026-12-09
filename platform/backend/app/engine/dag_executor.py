@@ -18,9 +18,11 @@ import re
 import time
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Dict, cast
 
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import ObjectDeletedError
 
 # 复用现有项目代码（异常分类已收敛至 services.request_sender）
 from ..core.http_client import HttpClient
@@ -152,6 +154,44 @@ class DagExecutor:
                             file_fields=file_fields, timeout=timeout, headers=headers,
                             cipher_out=cipher_out)
 
+    def _finalize(self, record: models.ExecutionRecord) -> None:
+        """收尾落库。终态只在记录仍未结束时写入：终止接口、优雅停机可能已经先写了
+        terminated / interrupted（各带原因），不能被这里的汇总覆盖（审计 REL-10）。
+
+        「仍未结束」不看读出来的状态：执行会话自开跑起、到第一步落库之前一直是同一个读事务，
+        MySQL / TiDB 的可重复读下读到的还是开跑时的快照，看不到这期间别人写的终态。
+        所以写成带条件的 UPDATE（只改仍在排队 / 执行中的行），按实际改了几行来定——
+        UPDATE 读的是最新提交的版本。例外是执行途中自己看到了终止标记：那时库里和内存里
+        都是 terminated，把统计补上。"""
+        try:
+            state = sa_inspect(record)
+            pending: dict[str, Any] = {key: state.attrs[key].value
+                                       for key in models.ExecutionRecord.__table__.columns.keys()
+                                       if state.attrs[key].history.has_changes()}
+            if not pending:
+                self.db.commit()
+                return
+            allowed = ["queued", "running"] + (["terminated"] if pending.get("status") == "terminated" else [])
+            record_id = record.id     # 回滚会让对象过期，到时再读就要查库（记录若已被删就抛错）
+        except ObjectDeletedError:
+            self.db.rollback()        # 记录在执行期间被删了：没有谁会被覆盖
+            return
+        # 丢开内存里的改动和开跑以来的读事务：下面按条件重新写
+        self.db.rollback()
+        #（键是列名；类型标注只过了 dict 不变性的关卡，运行时就是一张「列名 → 值」的表）
+        changed = (self.db.query(models.ExecutionRecord)
+                   .filter(models.ExecutionRecord.id == record_id,
+                           models.ExecutionRecord.status.in_(allowed))
+                   .update(cast(Dict[Any, Any], pending), synchronize_session=False))
+        if changed:
+            self.db.commit()
+        else:
+            self.db.rollback()      # 已经是别人写的终态：保住它
+        try:
+            self.db.refresh(record)  # 交还给调用方的也是库里的状态
+        except ObjectDeletedError:
+            pass                     # 记录已被删除：没有谁会被覆盖
+
     # ---------- 执行入口 ----------
     def _terminated(self, execution_id: int) -> bool:
         """查询手动终止标记（每步后 sink 已 commit，本查询开新事务能看到
@@ -275,7 +315,7 @@ class DagExecutor:
                 record.summary["contract_gaps"] = self._contract_gaps
         finally:
             record.ended_at = datetime.now()
-            self.db.commit()
+            self._finalize(record)
             # 用例列表「最近执行」回写（统计列，失败静默不影响收尾）
             touch_case_last_exec(self.db, record)
             if self.db_client:

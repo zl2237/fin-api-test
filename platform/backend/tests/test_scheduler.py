@@ -133,7 +133,7 @@ class FakeDb:
 
 
 class TestRunScheduleJob:
-    """触发动作编排：monkeypatch 掉 SessionLocal/build_launch_plan/commit_launch。
+    """触发动作编排：monkeypatch 掉 SessionLocal/build_launch_plans/commit_launch。
     展开语义（按行展开/聚合抑制）已收敛到 execution_launcher，在
     test_execution_launcher.py 单测；此处只测 scheduler 的编排与自愈。"""
 
@@ -142,17 +142,18 @@ class TestRunScheduleJob:
         built = []
         committed = []
 
-        def fake_build(db, case, user_id, *, trigger_type="manual", **kw):
+        def fake_build(db, user_id, members, *, trigger_type="manual", **kw):
+            case = members[0].case
             plan = SimpleNamespace(trigger_type=trigger_type, records=[], specs=[],
                                    aggregate_groups=[])
             built.append(dict(case=case, user_id=user_id,
                               trigger_type=trigger_type))
-            return plan
+            return [plan]
 
         def fake_commit(plans, concurrency=4):
             committed.append((plans, concurrency))
 
-        monkeypatch.setattr(sched_mod, "build_launch_plan", fake_build)
+        monkeypatch.setattr(sched_mod, "build_launch_plans", fake_build)
         monkeypatch.setattr(sched_mod, "commit_launch", fake_commit)
         return SimpleNamespace(built=built, committed=committed)
 
@@ -201,10 +202,10 @@ class TestRunScheduleJob:
         db = self._mk_db(sched_mod, schedule, case=SimpleNamespace(dataset_id=7))
         monkeypatch.setattr(sched_mod, "SessionLocal", lambda: db)
 
-        def boom(db_, case, user_id, **kw):
+        def boom(db_, user_id, members, **kw):
             raise ValueError("数据集无数据行，请先录入数据再执行")
 
-        monkeypatch.setattr(sched_mod, "build_launch_plan", boom)
+        monkeypatch.setattr(sched_mod, "build_launch_plans", boom)
 
         sched_mod._run_schedule_job(13)  # 不应抛出
 

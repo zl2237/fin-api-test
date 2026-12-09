@@ -81,7 +81,7 @@ npm install && npm run dev
 │  plan_executor · contract_sync · spec_parser     │
 │  report_export · replay_service · notifier       │
 └──────────────────────────┬──────────────────────┘
-                           │ 线程池异步执行
+                           │ 执行主管调度（有界线程池 + 等待队列）
 ┌──────────────────────────▼──────────────────────┐
 │              DAG 执行引擎 engine/                  │
 │  topo_order 唯一实现 → prepare_request 统一组装    │
@@ -101,7 +101,7 @@ npm install && npm run dev
 - 单次 HTTP 请求（GET/POST/multipart + 异常四分类）只有一份实现 `services/request_sender.py`，
   执行引擎与单接口调试共用
 - 执行编排（数据集展开→建记录→提交→聚合通知）只有一份实现 `services/execution_launcher.py`，
-  单次/批量/定时三入口共用；`runner.submit_batch_execution` 收 `list[ExecutionSpec]`
+  单次/批量/定时三入口共用。建记录只有 `build_launch_plans` 一个入口（整批一个事务，队列放得下才提交）；提交交给进程内唯一的执行主管 `runtime/`（线程数与队列长度有上限，放不下回 429；`EXECUTION_SUPERVISOR=false` 退回「每批一个线程池」）
 - 请求组装四来源参数模型（constant/func/ref/sql 单选，按 order_params 拓扑序解析，
   结果按节点命名空间注册，引用失败即失败）单点 `engine/prepare_request.py`；
   参数解析唯一定义点 `engine/param_resolver.py`；

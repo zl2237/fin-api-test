@@ -13,7 +13,7 @@ from app.engine.events import StepResult
 
 
 class FakeDb:
-    """最小 Session 替身：支持 query().filter().first() 链式调用"""
+    """最小 Session 替身：支持 query().filter().first() / .scalar() 链式调用（scalar 恒 None）"""
 
     def __init__(self, first_results: list[Any] | None = None):
         # first_results 按查询顺序依次弹出；空则返回 None
@@ -31,6 +31,12 @@ class FakeDb:
             def first(self):
                 return db._firsts.pop(0) if db._firsts else None
 
+            def scalar(self):
+                return None
+
+            def update(self, *_a, **_kw):
+                return 1            # 收尾的条件更新：这条记录仍未结束，写进去了
+
         return _Q()
 
     def add(self, obj):
@@ -38,6 +44,9 @@ class FakeDb:
 
     def commit(self):
         self.commits += 1
+
+    def rollback(self):
+        pass                    # 收尾先丢开内存里的改动、再按条件重写；替身不做过期，对象上还是新值
 
     def refresh(self, _obj):
         pass

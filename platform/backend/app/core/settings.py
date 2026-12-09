@@ -45,6 +45,20 @@ def _as_int(raw: str) -> int:
         raise ConfigError("应为整数") from None
 
 
+def _as_positive_int(raw: str) -> int:
+    value = _as_int(raw)
+    if value < 1:
+        raise ConfigError("须为不小于 1 的整数")
+    return value
+
+
+def _as_non_negative_int(raw: str) -> int:
+    value = _as_int(raw)
+    if value < 0:
+        raise ConfigError("须为不小于 0 的整数")
+    return value
+
+
 def _as_csv(raw: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw.split(",") if item.strip())
 
@@ -84,6 +98,11 @@ class Settings:
     log_format: str
     log_level: str
     log_http_traffic: bool
+    execution_supervisor: bool
+    max_concurrent_executions: int
+    max_execution_queue: int
+    shutdown_grace_seconds: int
+    allow_multi_worker_unsafe: bool
 
     # (字段, 环境变量, 解析, 默认值, 说明)。默认值写在这里，不再散落在各处 `getenv(key, default)` 里
     _FIELDS = (
@@ -100,7 +119,8 @@ class Settings:
         ("docs_enabled", "DOCS_ENABLED", _as_bool, False,
          "是否开放 /docs 与 /openapi.json（免登录可达）。默认关：内网与本地开发显式设为 true"),
         ("web_concurrency", "WEB_CONCURRENCY", _as_int, 1,
-         "worker 数（uvicorn 多 worker 时由它自己写入）。调度器与启动对账只在单 worker 下工作"),
+         "worker 数。调度器与启动对账只在单 worker 下工作。uvicorn 以这个变量决定 worker 数；"
+         "用 --workers N 启动时应用读不到它，多 worker 部署请用环境变量指定"),
         ("admin_initial_password", "ADMIN_INITIAL_PASSWORD", _as_optional_str, None,
          "初始管理员 admin 的口令：仅在库中没有任何用户时生效；不设则随机生成并打印一次"),
         ("register_enabled", "REGISTER_ENABLED", _as_bool, False, "是否开放自助注册"),
@@ -109,6 +129,16 @@ class Settings:
         ("log_format", "LOG_FORMAT", _as_log_format, "text", "日志格式：text / json"),
         ("log_level", "LOG_LEVEL", _as_log_level, "INFO", "应用日志级别"),
         ("log_http_traffic", "LOG_HTTP_TRAFFIC", _as_bool, False, "是否记录被测系统的出站请求与响应（可能含业务数据）"),
+        ("execution_supervisor", "EXECUTION_SUPERVISOR", _as_bool, True,
+         "执行是否交给执行主管（进程内唯一的有界线程池 + 等待队列）。关掉则退回「每批一个线程池」的旧做法，仅作退路"),
+        ("max_concurrent_executions", "MAX_CONCURRENT_EXECUTIONS", _as_positive_int, 8,
+         "整个进程同时执行的用例数上限；多出来的排队（须 ≥ 1）"),
+        ("max_execution_queue", "MAX_EXECUTION_QUEUE", _as_non_negative_int, 200,
+         "等待执行的队列长度上限，放不下时提交被拒（HTTP 429）；0 表示不排队（须 ≥ 0）"),
+        ("shutdown_grace_seconds", "SHUTDOWN_GRACE_SECONDS", _as_non_negative_int, 30,
+         "服务停止时等待在途执行结束的秒数，到点仍在跑的标成已中断（须 ≥ 0）"),
+        ("allow_multi_worker_unsafe", "ALLOW_MULTI_WORKER_UNSAFE", _as_bool, False,
+         "多 worker 部署时仍然启动。不推荐：调度器、启动对账、执行主管都假设只有一个进程"),
     )
 
     @classmethod
@@ -155,6 +185,13 @@ class Settings:
             )
         if not self.db_password:
             found.append("未设置 DB_PASSWORD。请配置数据库密码后重启")
+        if not self.single_worker and not self.allow_multi_worker_unsafe:
+            found.append(
+                f"检测到多 worker 部署（WEB_CONCURRENCY={self.web_concurrency}），拒绝启动。\n"
+                "        调度器、启动对账和执行主管都假设整个服务只有一个进程：多 worker 会重复触发定时任务、\n"
+                "        把别的进程正在跑的执行标成已中断、线程总数也失去上限。\n"
+                "        请去掉 worker 参数（或把 WEB_CONCURRENCY 设为 1）；确实要在多 worker 下运行，\n"
+                "        设置 ALLOW_MULTI_WORKER_UNSAFE=yes（以上问题自担）")
         return found
 
 

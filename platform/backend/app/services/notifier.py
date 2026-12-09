@@ -16,6 +16,8 @@ import logging
 
 from .. import models
 from ..core.wecom import WeComRobot
+# 终态清单与方案聚合通知的看门狗共用一份（interrupted = 重启 / 停机时被中断，可续跑）
+from ..crud.executions import FINAL_STATUSES as _TERMINAL_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -244,11 +246,10 @@ def send_notify(db, env, case, record) -> None:
 # 失败成员列表上限（同上限保护企微 4096 字节预算；轮数多时同名成员会各占一行）
 _PLAN_FAIL_LIST_MAX = 5
 
-_TERMINAL_STATUSES = {"success", "failed", "terminated"}
 
 
 def all_terminal(records) -> bool:
-    """记录集是否全部到达终态（success/failed/terminated）——方案看门狗轮询用。"""
+    """记录集是否全部到达终态——方案看门狗轮询用（终态清单见 crud.executions.FINAL_STATUSES）。"""
     return bool(records) and all(r.status in _TERMINAL_STATUSES for r in records)
 
 
@@ -288,7 +289,8 @@ def send_plan_notify(db, plan_id: int | None, record_ids: list) -> None:
 
         n_total = len(records)
         n_success = sum(1 for r in records if r.status == "success")
-        n_failed = sum(1 for r in records if r.status == "failed")
+        # 已中断（进程重启 / 停机）与失败同等对待：都是没跑完
+        n_failed = sum(1 for r in records if r.status in ("failed", "interrupted"))
         n_terminated = sum(1 for r in records if r.status == "terminated")
         n_running = n_total - n_success - n_failed - n_terminated
         is_success = n_failed == 0 and n_terminated == 0 and n_running == 0
@@ -306,7 +308,7 @@ def send_plan_notify(db, plan_id: int | None, record_ids: list) -> None:
             + (f"/未结束 {n_running}" if n_running else "")
             + f"（共 {n_total} 条）",
         ]
-        failed_records = [r for r in records if r.status == "failed"]
+        failed_records = [r for r in records if r.status in ("failed", "interrupted")]
         if failed_records:
             lines += ["> ", "**失败成员**"]
             budget = [_FAIL_SECTION_MAX_BYTES]

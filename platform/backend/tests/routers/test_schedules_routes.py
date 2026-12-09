@@ -84,7 +84,7 @@ def sched(monkeypatch):
     monkeypatch.setattr(scheduler_service, "add_or_update", calls.updates.append)
     monkeypatch.setattr(scheduler_service, "remove", calls.removes.append)
     # 路由在函数内按名取触发函数：打在模块上才生效
-    monkeypatch.setattr(sched_mod, "_run_schedule_job", calls.runs.append)
+    monkeypatch.setattr(sched_mod, "run_schedule_now", calls.runs.append)
     return calls
 
 

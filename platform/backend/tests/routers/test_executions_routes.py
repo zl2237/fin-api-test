@@ -12,6 +12,8 @@
 - 续跑在后台线程里执行：threading.Thread 换成只记录、不起线程的替身；
 - 清理按「当前时间」算截止点：把路由里的 datetime 换成固定时钟。
 """
+import threading
+import time
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -22,6 +24,8 @@ from app import models
 from app.engine import runner
 from app.engine.orchestration import collect_node_bindings, compute_structure_fingerprint
 from app.routers import executions as executions_router
+from app.runtime import launch
+from app.runtime import supervisor as supervisor_module
 from app.services import execution_launcher as launcher
 from app.services import replay_service
 from app.services.deletion_service import delete_environment
@@ -143,13 +147,13 @@ class TestExecuteSingleCase:
         assert response.status_code == 404
         assert response.json() == {"detail": "用例不存在: 999"}
 
-    def test_creates_a_running_record_and_submits_it_once(self, app_client, world, launches):
+    def test_creates_a_queued_record_and_submits_it_once(self, app_client, world, launches):
         response = app_client.client.post(EXECUTE.format(world.b_id), json={"case_id": world.b_id})
 
         assert response.status_code == 200, response.text
         record = response.json()
         assert (record["case_id"], record["env_id"], record["status"], record["trigger_type"]) == (
-            world.b_id, world.env_id, "running", "manual")
+            world.b_id, world.env_id, "queued", "manual")   # 先排队；真正开跑由后台线程改成执行中
         assert record["dataset_id"] == world.b_dataset_id
         assert record["dataset_row"] == {"row_index": 1, "data": ROW, "label": "融资-数据"}
         assert (record["case_name"], record["env_name"], record["project_id"], record["project_name"]) == (
@@ -157,7 +161,7 @@ class TestExecuteSingleCase:
         assert (record["created_by"], record["created_by_name"]) == (1, "测试员")
 
         assert _stored_records(app_client) == [
-            (record["id"], world.b_id, world.b_dataset_id, world.env_id, "running", None)]
+            (record["id"], world.b_id, world.b_dataset_id, world.env_id, "queued", None)]
         assert len(launches) == 1
         specs, concurrency = launches[0]
         assert concurrency == 4  # 缺省并发
@@ -274,20 +278,23 @@ class TestExecuteSingleCase:
         assert launches[0][1] == concurrency
 
 
-class _PoolOutOfThreads:
-    """线程池替身：前 ok 次 submit 成功，之后起不了线程（系统线程耗尽）。不执行任何任务。"""
+def _cannot_start():
+    def spawn(name, target, args):
+        raise RuntimeError("can't start new thread")
+    return spawn
 
-    def __init__(self, ok: int):
-        self.ok = ok
-        self.shutdown_calls = 0
 
-    def submit(self, fn, *args):
-        if self.ok <= 0:
-            raise RuntimeError("can't start new thread")
-        self.ok -= 1
+def _wait_until(predicate, timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
 
-    def shutdown(self, wait=True):
-        self.shutdown_calls += 1
+
+def _in_flight():
+    return bool(launch.get_supervisor().in_flight_ids())
 
 
 class TestBatchExecute:
@@ -309,11 +316,11 @@ class TestBatchExecute:
             (world.a_id, world.a_dataset_ids[0]), (world.a_id, world.a_dataset_ids[1]),
             (world.a_id, world.a_dataset_ids[0]), (world.a_id, world.a_dataset_ids[1]),
             (world.b_id, world.b_dataset_id)]
-        assert all(r["status"] == "running" and r["trigger_type"] == "manual" for r in records)
+        assert all(r["status"] == "queued" and r["trigger_type"] == "manual" for r in records)
         assert {(r["env_id"], r["env_name"], r["project_name"]) for r in records} == {
             (world.env_id, "test", "订单系统")}
         assert _stored_records(app_client) == [
-            (r["id"], r["case_id"], r["dataset_id"], world.env_id, "running", None) for r in records]
+            (r["id"], r["case_id"], r["dataset_id"], world.env_id, "queued", None) for r in records]
 
         assert len(launches) == 1  # 整批一次提交
         specs, concurrency = launches[0]
@@ -372,35 +379,87 @@ class TestBatchExecute:
             "detail": "用例 没绑环境的用例: 用例「没绑环境的用例」未绑定执行环境，请先在用例列表的「执行环境」列选择"}
         assert launches == [] and _stored_records(app_client) == []
 
-    def test_submit_failure_fails_every_record_instead_of_leaving_them_running(self, app_client, world, monkeypatch):
-        """线程池提交失败（如起不了线程）：记录不能停在 running——当场收尾成失败"""
-        pool = _PoolOutOfThreads(0)
-        monkeypatch.setattr(runner, "ThreadPoolExecutor", lambda **kwargs: pool)
+    def test_records_whose_threads_cannot_start_are_failed_with_a_reason(self, app_client, world, monkeypatch):
+        """线程起不来（系统线程耗尽）：记录不能停在排队中——当场收尾成失败、写明原因；
+        请求本身照常返回，响应里看到的就是失败后的状态"""
+        monkeypatch.setattr(runner, "run_execution_background", lambda *args: None)
+        monkeypatch.setattr(supervisor_module, "_spawn", _cannot_start())
 
         response = app_client.client.post(BATCH, json={"case_ids": [world.a_id]})
 
-        assert response.status_code == 500
-        assert response.json()["code"] == "internal_error"
+        assert response.status_code == 200, response.text
+        records = response.json()
+        assert [r["status"] for r in records] == ["failed", "failed"]  # 提单用例绑了 2 套数据集
+        assert all(r["summary"]["error"].startswith("执行未能启动") and r["ended_at"] for r in records)
         with app_client.factory() as db:
-            records = db.query(models.ExecutionRecord).all()
-            assert [r.status for r in records] == ["failed", "failed"]  # 提单用例绑了 2 套数据集
-            assert all(r.summary["error"].startswith("执行提交失败") and r.ended_at is not None for r in records)
             assert db.get(models.TestCase, world.a_id).last_exec_status == "failed"
-        assert pool.shutdown_calls == 1
 
-    def test_only_records_never_submitted_are_failed_when_the_pool_runs_out_midway(self, app_client, world, monkeypatch):
-        """提交进行到一半失败：已交给线程池的那条不动（会有线程执行它），只收尾没提交出去的"""
-        pool = _PoolOutOfThreads(1)
-        monkeypatch.setattr(runner, "ThreadPoolExecutor", lambda **kwargs: pool)
+    def test_only_the_record_whose_thread_cannot_start_is_failed(self, app_client, world, monkeypatch):
+        """一批里只有第一条起不了线程：它当场收尾，其余的照常交给执行线程"""
+        started = []
+        monkeypatch.setattr(runner, "run_execution_background", lambda execution_id, *args: started.append(execution_id))
+        real_spawn = supervisor_module._spawn
+        attempts = []
+
+        def first_one_fails(name, target, args):
+            attempts.append(name)
+            if len(attempts) == 1:
+                raise RuntimeError("can't start new thread")
+            real_spawn(name, target, args)
+
+        monkeypatch.setattr(supervisor_module, "_spawn", first_one_fails)
 
         response = app_client.client.post(BATCH, json={"case_ids": [world.b_id, world.a_id]})
 
-        assert response.status_code == 500
+        assert response.status_code == 200, response.text
+        assert len(attempts) == 3
+        assert _wait_until(lambda: len(started) == 2), "其余两条应被真正执行"
         with app_client.factory() as db:
-            status_by_case = [(r.case_id, r.status)
-                              for r in db.query(models.ExecutionRecord).order_by(models.ExecutionRecord.id).all()]
-        assert status_by_case == [(world.b_id, "running"), (world.a_id, "failed"), (world.a_id, "failed")]
-        assert pool.shutdown_calls == 1
+            rows = db.query(models.ExecutionRecord).order_by(models.ExecutionRecord.id).all()
+        assert rows[0].status == "failed" and rows[0].summary["error"].startswith("执行未能启动")
+        assert rows[0].ended_at is not None
+        # 另两条交给了替身执行（替身不改状态）：仍是排队中，没有被连坐
+        assert [r.status for r in rows[1:]] == ["queued", "queued"]
+
+    @pytest.mark.usefixtures("own_threads")
+    def test_a_queued_record_can_be_terminated_and_is_never_run(self, app_client, world, monkeypatch):
+        """排队中的记录被终止：轮到它时不再执行，状态保持「已终止」。
+        走真实的 run_execution_background（「排队期间被终止就跳过」在那里面），只把真正干活的
+        DagExecutor 换成会等待的替身"""
+        gate = threading.Event()
+        ran = []
+
+        class BlockingExecutor:
+            def __init__(self, db, case, env, **kwargs):
+                self.record_id = kwargs["execution_record"].id
+
+            def execute(self):
+                ran.append(self.record_id)
+                gate.wait(10)
+
+        monkeypatch.setattr(runner, "DagExecutor", BlockingExecutor)
+        released = False
+        try:
+            # 并发 1：第一条占着线程，第二条排队
+            records = app_client.client.post(BATCH, json={"case_ids": [world.b_id, world.c_id], "concurrency": 1}).json()
+            assert _wait_until(lambda: ran == [records[0]["id"]])
+            with app_client.factory() as db:
+                assert db.get(models.ExecutionRecord, records[1]["id"]).status == "queued"
+
+            response = app_client.client.post(TERMINATE.format(records[1]["id"]))
+
+            assert response.status_code == 200, response.text
+            assert response.json()["status"] == "terminated"
+            gate.set()
+            released = True
+            assert _wait_until(lambda: not _in_flight()), "两条都离开了在途登记表"
+            with app_client.factory() as db:
+                # 被终止的那条轮到时被跳过：没有执行，状态也没被改写
+                assert db.get(models.ExecutionRecord, records[1]["id"]).status == "terminated"
+            assert ran == [records[0]["id"]]
+        finally:
+            if not released:
+                gate.set()
 
 
 def _seed_history(app_client):
@@ -899,7 +958,20 @@ class TestResumeExecution:
         response = app_client.client.post(RESUME.format(refs.record_id))
 
         assert response.status_code == 400
-        assert response.json() == {"detail": "仅失败报告可续跑（当前状态: success），成功/执行中请直接执行"}
+        assert response.json() == {"detail": "仅失败或已中断的报告可续跑（当前状态: success），成功/执行中请直接执行"}
+        assert threads == []
+
+    @pytest.mark.parametrize("status", ["running", "queued"])
+    def test_unfinished_reports_cannot_be_resumed(self, app_client, threads, status):
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+            db.get(models.ExecutionRecord, refs.record_id).status = status
+            db.commit()
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 400
+        assert "仅失败或已中断的报告可续跑" in response.json()["detail"]
         assert threads == []
 
     def test_report_from_before_the_feature_is_rejected(self, app_client, threads):
@@ -988,6 +1060,37 @@ class TestResumeExecution:
         assert executors[0]["execution_id"] == refs.record_id
 
 
+    def test_an_interrupted_report_resumes_from_the_first_node_that_never_ran(
+            self, app_client, threads, monkeypatch):
+        """多步用例跑到一半被打断（发版、重启）：已落库的步骤都是成功的。停机流程在中断时补算了
+        「跑到哪了」，续跑从第一个没跑的节点起。此前摘要里只有原因，这一步回 400——
+        而界面、文档都写着「可断点续跑」"""
+        from app import main as app_main
+        from app.crud import executions as exec_domain
+
+        executors = []
+        monkeypatch.setattr(replay_service, "DagExecutor", lambda _db, _case, _env, **kw: executors.append(kw))
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db, statuses=("success",))     # 只有 n1 落了库：n2 还没跑
+            record = db.get(models.ExecutionRecord, refs.record_id)
+            record.status = "running"
+            db.commit()
+            assert exec_domain.interrupt_executions(
+                db, [record.id], running=exec_domain.STOPPED_WHILE_RUNNING,
+                queued=exec_domain.STOPPED_IN_QUEUE, summarize=app_main._progress_of) == 1
+            db.expire_all()
+            assert db.get(models.ExecutionRecord, refs.record_id).summary == {
+                "error": exec_domain.STOPPED_WHILE_RUNNING, "total": 2, "passed": 1, "failed": 1, "leftover": ["n2"]}
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 200, response.text
+        threads[0].target()   # 后台线程要做的事在这里同步跑一遍（执行器已换成记录器）
+        assert (executors[0]["start_node"], executors[0]["suppress_notify"]) == ("n2", True)
+        assert _op_logs(app_client, "execute", "case") == [
+            (refs.case_id, f"resume execution#{refs.record_id} from node n2", "tester")]
+
+
 class TestGetExecution:
     def test_unknown_record_is_404(self, app_client):
         response = app_client.client.get(f"{LIST}/999")
@@ -1040,8 +1143,8 @@ class TestTerminateExecution:
         assert response.status_code == 404
         assert response.json() == {"detail": "执行记录不存在"}
 
-    @pytest.mark.parametrize("status", ["success", "failed", "terminated"])
-    def test_only_running_records_can_be_terminated(self, app_client, status):
+    @pytest.mark.parametrize("status", ["success", "failed", "terminated", "interrupted"])
+    def test_only_unfinished_records_can_be_terminated(self, app_client, status):
         with app_client.factory() as db:
             _project, env = _project_with_env(db)
             case = _case(db, env, "提单用例")
@@ -1053,7 +1156,7 @@ class TestTerminateExecution:
         response = app_client.client.post(TERMINATE.format(record_id))
 
         assert response.status_code == 400
-        assert response.json() == {"detail": "仅运行中的执行可终止"}
+        assert response.json() == {"detail": "仅排队中或执行中的记录可终止"}
         with app_client.factory() as db:
             assert db.get(models.ExecutionRecord, record_id).status == status
 

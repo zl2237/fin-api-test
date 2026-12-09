@@ -524,6 +524,11 @@ class TestAllTerminal:
     def test_terminated_is_terminal(self):
         assert all_terminal([_plan_record(1, status="terminated")]) is True
 
+    def test_interrupted_is_terminal_and_queued_is_not(self):
+        assert all_terminal([_plan_record(1, status="interrupted")]) is True
+        recs = [_plan_record(1), _plan_record(2, status="queued")]
+        assert all_terminal(recs) is False
+
 
 class TestSendPlanNotify:
     def _plan(self, name="冒烟方案"):
@@ -566,6 +571,20 @@ class TestSendPlanNotify:
             assert "用例2（#22）" in content and "断言失败" in content
             assert "用例3（#23）" in content
             assert "方案定时" in content  # trigger_type=plan_schedule 覆盖
+
+    def test_interrupted_members_count_as_failures(self):
+        """进程重启 / 停机时被中断的成员：和失败同等对待——列进失败成员，通知不报成功"""
+        env = _env(notify_config=WEBHOOK_CFG)
+        recs = [
+            _plan_record(24, case_id=1),
+            _plan_record(25, case_id=2, status="interrupted", summary={"error": "服务重启，执行被中断"}),
+        ]
+        db = _PlanDb(recs, plan=self._plan(name="夜间方案"), env_by_id={1: env})
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
+            send_plan_notify(db, 5, [24, 25])
+            content = MockRobot.return_value.send_markdown.call_args[0][1]
+        assert "❌ 存在失败" in content and "1/1/0" in content
+        assert "用例2（#25）" in content and "被中断" in content
 
     def test_dispatch_per_distinct_env(self):
         env1 = _env(name="环境A", notify_config=WEBHOOK_CFG)

@@ -102,7 +102,7 @@ class TestRecordSnapshot:
         def fake_add(obj):
             captured["rec"] = obj
 
-        db = SimpleNamespace(add=fake_add, commit=lambda: None, refresh=lambda o: None)
+        db = SimpleNamespace(add=fake_add, commit=lambda: None, refresh=lambda o: None, flush=lambda: None)
         rec = exec_domain.create_execution(
             db, case_id=1, env_id=2, user_id=3,
             dataset_id=7, dataset_row={"row_index": 2, "data": {"bl_no": "BL002"}, "label": "BL002"})
@@ -117,7 +117,7 @@ class TestRecordSnapshot:
         def fake_add(obj):
             captured["rec"] = obj
 
-        db = SimpleNamespace(add=fake_add, commit=lambda: None, refresh=lambda o: None)
+        db = SimpleNamespace(add=fake_add, commit=lambda: None, refresh=lambda o: None, flush=lambda: None)
         exec_domain.create_execution(db, case_id=1, env_id=2, user_id=3)
         assert captured["rec"].dataset_id is None
         assert captured["rec"].dataset_row is None

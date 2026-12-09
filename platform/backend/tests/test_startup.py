@@ -55,7 +55,8 @@ class TestStartup:
             assert health.json() == {
                 "status": "ok", "version": app_main.APP_VERSION, "db": "ok",
                 "scheduler": "running",
-                "pool": {"size": None, "checked_out": None},
+            "pool": {"size": None, "checked_out": None},
+            "executor": {"mode": "supervisor", "queued": 0, "running": 0, "max_workers": 8, "max_queue": 200},
                 "schema": {"ok": True, "missing_tables": 0, "missing_columns": 0},
             }
             assert health.headers["x-request-id"]

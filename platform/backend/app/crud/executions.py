@@ -1,7 +1,10 @@
 """executions 域：执行记录的创建与清理。
 
-router 只管 HTTP 语义与触发线程池；记录创建/批量创建/清理收敛到此，
+router 只管 HTTP 语义与触发后台执行；记录创建/批量创建/清理收敛到此，
 消除 router 内联 ORM 与 legacy 中无人调用的 create_execution 死代码。
+
+状态（重构路线图批次 3）：queued（已受理、排队中）→ running（执行中）→ success / failed；
+另有 terminated（用户终止）、interrupted（进程重启或停机时被中断，可续跑）。
 """
 from datetime import datetime, timedelta
 
@@ -9,25 +12,40 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import models
+from ..core.settings import settings
+
+# 还没结束的状态：排队中 + 执行中。保存拦截、定时防重叠、启动对账都按它算
+ACTIVE_STATUSES = ("queued", "running")
+# 终态：interrupted = 进程重启或停机时被中断（没跑完，可续跑）
+FINAL_STATUSES = ("success", "failed", "terminated", "interrupted")
+# 进程重启 / 停机时，未结束的记录等不到线程来收尾；原因分「已在跑」和「还在排队」两种写
+INTERRUPTED_BY_RESTART = "服务重启，执行被中断；可在报告页「断点续跑」"
+INTERRUPTED_IN_QUEUE = "服务重启时仍在排队，未开始执行；可重新执行"
+STOPPED_IN_QUEUE = "服务停止时仍在排队，未开始执行；可重新执行"
+STOPPED_WHILE_RUNNING = "服务停止时执行未结束，被中断；可在报告页「断点续跑」"
 
 
 def create_execution(db: Session, case_id: int, env_id: int | None, user_id: int,
                      trigger_type: str = "manual",
                      dataset_id: int | None = None, dataset_row: dict | None = None,
-                     plan_id: int | None = None) -> models.ExecutionRecord:
-    """创建 running 状态的执行记录（触发执行前先落库，前端立即可轮询）。
+                     plan_id: int | None = None, commit: bool = True) -> models.ExecutionRecord:
+    """创建一条执行记录（触发执行前先落库，前端立即可轮询）。
 
+    执行主管开着时初始状态是「排队中」，真正开跑才变「执行中」；关着时沿用「执行中」。
+    commit=False 时只 flush 不提交：调用方（execution_launcher）建完一批记录后
+    确认队列放得下再统一提交，被拒的请求一条记录都不留。
     dataset_id/dataset_row：数据驱动执行时的数据行快照（失败可溯源是哪行）。
     plan_id：执行方案来源（一键/方案定时/方案成员），纯溯源无外键。
     """
     record = models.ExecutionRecord(
-        case_id=case_id, env_id=env_id, status="running", created_by=user_id,
-        trigger_type=trigger_type, dataset_id=dataset_id, dataset_row=dataset_row,
+        case_id=case_id, env_id=env_id, status="queued" if settings.execution_supervisor else "running",
+        created_by=user_id, trigger_type=trigger_type, dataset_id=dataset_id, dataset_row=dataset_row,
         plan_id=plan_id,
     )
     db.add(record)
-    db.commit()
-    db.refresh(record)
+    db.flush()
+    if commit:
+        db.commit()
     return record
 
 
@@ -37,11 +55,11 @@ _RUNNING_ZOMBIE_HOURS = 6
 
 
 def running_execution_of(db: Session, case_id: int) -> models.ExecutionRecord | None:
-    """用例当前执行中的记录（用于保存拦截）。僵尸 running（超时未结束）返回 None。"""
+    """用例当前未结束的记录：排队中或执行中（用于保存拦截）。僵尸记录（超时未结束）返回 None。"""
     cutoff = datetime.now() - timedelta(hours=_RUNNING_ZOMBIE_HOURS)
     return (db.query(models.ExecutionRecord)
             .filter(models.ExecutionRecord.case_id == case_id,
-                    models.ExecutionRecord.status == "running",
+                    models.ExecutionRecord.status.in_(ACTIVE_STATUSES),
                     models.ExecutionRecord.started_at >= cutoff)
             .order_by(models.ExecutionRecord.id.desc())
             .first())
@@ -69,28 +87,59 @@ def cleanup_old_records(db: Session, cutoff: datetime) -> int:
     return len(old_execs)
 
 
-INTERRUPTED_BY_RESTART = "服务重启，执行被中断；可在报告页「断点续跑」"
+def _interrupt(db: Session, records, *, running: str, queued: str, summarize=None) -> int:
+    """把一批未结束的记录标成 interrupted，返回实际改动的条数。
+
+    原因按每条记录当时的状态写：还在排队的写 queued（一步都没跑，可重新执行），在跑的写 running
+    （可断点续跑）。调用方交进来的「阶段」只是它那一眼的判断——已经出队、线程还没把记录改成
+    执行中的那几条，实际上还在排队。在跑过的记录由 summarize 补上「跑到哪了」的统计（None = 补不了）。
+
+    写入是带条件的 UPDATE（只改状态没变的行），并按实际改了几行算：查询与写入之间记录刚好跑完的话，
+    它的 success 不会被改成 interrupted。"""
+    changed = 0
+    for record in records:
+        was_queued = record.status == "queued"
+        summary = {**(record.summary or {}), "error": queued if was_queued else running}
+        extra = summarize(db, record) if (summarize and not was_queued) else None
+        if extra:
+            summary = {**summary, **extra}
+        changed += (db.query(models.ExecutionRecord)
+                    .filter(models.ExecutionRecord.id == record.id,
+                            models.ExecutionRecord.status == record.status)
+                    .update({"status": "interrupted", "ended_at": datetime.now(), "summary": summary},
+                            synchronize_session=False))
+    if changed:
+        db.commit()
+    for record in records:
+        touch_case_last_exec(db, record)
+    return changed
 
 
-def fail_stale_running_executions(db: Session) -> int:
-    """启动对账：把上一次进程遗留的 running 记录收尾成 failed，返回处理条数。
+def fail_stale_running_executions(db: Session, summarize=None) -> int:
+    """启动对账：把上一个进程遗留的「排队中 / 执行中」记录收尾成 interrupted，返回处理条数。
 
     进程重启会杀掉执行线程，这些记录永远等不到线程的收尾写入。此前它们一直停在
     running：报告页永远「执行中」，用例在僵尸阈值内被保存拦截，定时任务也被
-    「上一轮尚未结束」压住。失败原因写进 summary.error；编排指纹仍在的记录可以续跑。
+    「上一轮尚未结束」压住。原因写进 summary.error；在跑过的记录由 summarize 补上进度
+    （通过数、未执行的节点），编排指纹仍在的可以续跑。
 
     只应在单 worker 部署的启动流程里调用——多 worker 时别的进程可能真有执行在跑。"""
-    stale = db.query(models.ExecutionRecord).filter(models.ExecutionRecord.status == "running").all()
-    now = datetime.now()
-    for record in stale:
-        record.status = "failed"
-        record.ended_at = now
-        record.summary = {**(record.summary or {}), "error": INTERRUPTED_BY_RESTART}
+    stale = db.query(models.ExecutionRecord).filter(models.ExecutionRecord.status.in_(ACTIVE_STATUSES)).all()
     if stale:
-        db.commit()
-        for record in stale:
-            touch_case_last_exec(db, record)
+        _interrupt(db, stale, running=INTERRUPTED_BY_RESTART, queued=INTERRUPTED_IN_QUEUE, summarize=summarize)
     return len(stale)
+
+
+def interrupt_executions(db: Session, execution_ids: list[int], *, running: str, queued: str,
+                         summarize=None) -> int:
+    """优雅停机时用：把一批未结束的记录标成 interrupted，返回实际改动的条数。
+    已经是终态的（执行自己先结束了、或被终止）不动。参数含义见 _interrupt。"""
+    records = (db.query(models.ExecutionRecord)
+               .filter(models.ExecutionRecord.id.in_(execution_ids),
+                       models.ExecutionRecord.status.in_(ACTIVE_STATUSES)).all()) if execution_ids else []
+    if not records:
+        return 0
+    return _interrupt(db, records, running=running, queued=queued, summarize=summarize)
 
 
 def touch_case_last_exec(db: Session, record: models.ExecutionRecord) -> None:
@@ -100,7 +149,7 @@ def touch_case_last_exec(db: Session, record: models.ExecutionRecord) -> None:
     批量执行下多行并发回写同一用例时最后写者胜——各行 started_at 同批近同，
     语义仍是「最近一次执行」。
     """
-    if record.status == "running":
+    if record.status in ACTIVE_STATUSES:
         return
     cid = getattr(record, "case_id", None)
     if cid is None:

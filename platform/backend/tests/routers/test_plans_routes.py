@@ -332,16 +332,6 @@ def _delete_case_row_without_cascade(engine, case_id: int) -> None:
         raw.close()
 
 
-class _PoolThatCannotStart:
-    """线程池替身：一提交就起不了线程（系统线程耗尽）。不执行任何任务。"""
-
-    def submit(self, fn, *args):
-        raise RuntimeError("can't start new thread")
-
-    def shutdown(self, wait=True):
-        pass
-
-
 class TestUpdatePlan:
     def test_unknown_plan_is_404(self, app_client):
         response = app_client.client.put(f"{PLANS}/999", json={"name": "x"})
@@ -623,7 +613,7 @@ class TestExecutePlan:
         assert response.json() == {"detail": "执行方案不存在"}
         assert launches == []
 
-    def test_creates_one_running_record_per_dataset_per_run_and_submits_once(self, app_client, seeded, launches):
+    def test_creates_one_queued_record_per_dataset_per_run_and_submits_once(self, app_client, seeded, launches):
         with app_client.factory() as db:
             a = db.get(models.TestCase, seeded.a_id)
             b = db.get(models.TestCase, seeded.b_id)
@@ -637,7 +627,7 @@ class TestExecutePlan:
         assert [(r["case_id"], r["dataset_id"]) for r in records] == [
             (seeded.a_id, seeded.a_dataset_ids[0]), (seeded.a_id, seeded.a_dataset_ids[1]),
             (seeded.b_id, seeded.b_dataset_id), (seeded.b_id, seeded.b_dataset_id)]
-        assert all(r["status"] == "running" and r["trigger_type"] == "plan" and r["plan_id"] == plan_id
+        assert all(r["status"] == "queued" and r["trigger_type"] == "plan" and r["plan_id"] == plan_id
                    for r in records)
         first = records[0]
         assert (first["env_id"], first["created_by"], first["created_by_name"]) == (
@@ -646,7 +636,7 @@ class TestExecutePlan:
         assert first["dataset_row"] == {"row_index": 1, "data": ROW, "label": "提单-主数据"}
 
         assert _records(app_client) == [
-            (r["id"], r["case_id"], r["dataset_id"], "running", plan_id) for r in records]
+            (r["id"], r["case_id"], r["dataset_id"], "queued", plan_id) for r in records]
         with app_client.factory() as db:
             assert db.get(models.ExecutionPlan, plan_id).last_run_at is not None
 
@@ -721,9 +711,13 @@ class TestExecutePlan:
         assert response.json() == {"detail": "数据集「提单-空数据」无数据行，请先在数据集页完成入参配置"}
         assert launches == [] and _records(app_client) == []
 
-    def test_submit_failure_fails_every_record_instead_of_leaving_them_running(self, app_client, seeded, monkeypatch):
-        """线程池提交失败（如起不了线程）：记录不能停在 running——当场收尾成失败"""
-        monkeypatch.setattr(runner, "ThreadPoolExecutor", lambda **kwargs: _PoolThatCannotStart())
+    def test_records_whose_threads_cannot_start_are_failed_with_a_reason(self, app_client, seeded, monkeypatch):
+        """线程起不来（系统线程耗尽）：方案成员的记录当场收尾成失败、写明原因（与手动批量执行同一套收尾）"""
+        from app.runtime import supervisor as supervisor_module
+        monkeypatch.setattr(runner, "run_execution_background", lambda *args: None)
+        monkeypatch.setattr(supervisor_module, "_spawn",
+                            lambda name, target, args: (_ for _ in ()).throw(RuntimeError("can't start new thread")))
+        monkeypatch.setattr(plan_executor, "_spawn_plan_notify_watcher", lambda *args: None)
         with app_client.factory() as db:
             a = db.get(models.TestCase, seeded.a_id)
             plan = _plan(db, items=[(a, None, 1)])
@@ -731,13 +725,11 @@ class TestExecutePlan:
 
         response = app_client.client.post(f"{PLANS}/{plan_id}/execute")
 
-        assert response.status_code == 500
-        assert response.json()["code"] == "internal_error"
+        assert response.status_code == 200, response.text
+        assert [r["status"] for r in response.json()] == ["failed", "failed"]  # 提单用例绑了 2 套数据集
         with app_client.factory() as db:
             records = db.query(models.ExecutionRecord).order_by(models.ExecutionRecord.id).all()
-            assert [r.status for r in records] == ["failed", "failed"]  # 提单用例绑了 2 套数据集
-            assert all(r.summary["error"].startswith("执行提交失败") and r.ended_at is not None for r in records)
-            assert db.get(models.ExecutionPlan, plan_id).last_run_at is None  # 没真正跑起来，不记最近执行时间
+            assert all(r.summary["error"].startswith("执行未能启动") and r.ended_at is not None for r in records)
 
 
 class TestDeletePlan:

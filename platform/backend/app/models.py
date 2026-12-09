@@ -231,7 +231,7 @@ class TestCase(Base):
     last_exec_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True,
                           comment="最近一次执行开始时间（执行终结时回写；NULL=从未执行）")
     last_exec_status: Mapped[str | None] = mapped_column(String(20), nullable=True,
-                          comment="最近一次执行的终态：success/failed/terminated（执行中不回写，保持上一次终态）")
+                          comment="最近一次执行的终态：success/failed/terminated/interrupted（执行中不回写，保持上一次终态）")
 
     project: Mapped["Project"] = relationship("Project", back_populates="test_cases")
     group: Mapped["CaseGroup | None"] = relationship("CaseGroup", back_populates="cases")

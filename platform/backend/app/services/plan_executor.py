@@ -2,15 +2,15 @@
 
 并行组合（2026-11-12 B3 删链定案，串行链/轮次/相邻传参已废止）：
 成员相互独立（无依赖、无变量传递、无阻断），各自「选中数据集 × run_count」
-条记录按 plan.concurrency 平铺进批次线程池。跨系统链路用融合用例编排
+条记录按 plan.concurrency 平铺成一批提交。跨系统链路用融合用例编排
 （跨项目接口 + 节点级环境绑定），不再由方案组织传参。
 
 两阶段执行（run_plan 核心不变量，见 execution_launcher 模块注释的扩展约定）：
 ①预检全部成员——环境绑定 + plan_case_expansion 只读试算（数据集悬空、
   无数据行均在此报错），失败抛 ValueError，零记录产生；
-②建记录——逐成员 build_launch_plan（成员级多选数据集 + run_count），
-  一次 commit_launch 并行提交。
-预检必须先于建记录：create_execution 逐条 commit，先建后检会产生半批 running。
+②建记录——全部成员的记录在同一个事务里建成、执行队列放得下整批才一起提交
+  （build_launch_plans，成员级多选数据集 + run_count），再一次 commit_launch 并行提交。
+预检让报错点名是哪个成员；建记录整批一个事务，后面成员出问题时一条记录都不留。
 
 API 平台数据集为单套语义（每个数据集恒第 1 行），成员记录数 = 选中数据集数 × run_count。
 """
@@ -19,8 +19,9 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from .. import crud, models
+from ..crud.executions import FINAL_STATUSES
 from . import dataset_service
-from .execution_launcher import build_launch_plan, commit_launch, fail_unlaunched_records
+from .execution_launcher import LaunchMember, build_launch_plans, commit_launch, fail_unlaunched_records
 
 # 与 executions 路由的批量执行同上限（routers/executions.py MAX_RUN_COUNT）
 MAX_RUN_COUNT = 9999
@@ -57,7 +58,8 @@ def run_plan(db: Session, plan: models.ExecutionPlan, user_id: int, *,
     """执行方案：预检 → 建记录 → 并行提交（concurrency=方案配置）。
 
     trigger_type：'plan'（一键）/ 'plan_schedule'（方案定时）。
-    任何成员不可执行抛 ValueError（调用方转 400 或定时跳过本轮），零记录产生。
+    任何成员不可执行、或整批放不进执行队列（QueueFull）：抛 ValueError / QueueFull
+    （调用方转 400 / 429 或定时跳过本轮），零记录产生。
     返回本次产生的全部执行记录（各成员 选中数据集数 × run_count）。
     """
     items = sorted(plan.items, key=lambda x: x.sort_order)
@@ -65,34 +67,28 @@ def run_plan(db: Session, plan: models.ExecutionPlan, user_id: int, *,
         raise ValueError("方案未配置成员，请先在方案编辑中添加用例")
 
     # 阶段 1：全量预检（只读）——任何失败在产生记录前抛出
+    members: list[LaunchMember] = []
     for item in items:
         case = crud.get_testcase(db, item.case_id)
         if not case:
             raise ValueError(f"成员用例已不存在（id={item.case_id}），请移除后重试")
         _validate_item_launchable(db, item, case)
+        members.append(LaunchMember(case, item.dataset_ids, item.run_count))
 
-    # 阶段 2：逐成员发射（成员级多选数据集 + 次数）
-    plans = []
-    for item in items:
-        case = crud.get_testcase(db, item.case_id)
-        plans.append((case, build_launch_plan(
-            db, case, user_id,
-            trigger_type=trigger_type,
-            dataset_ids=item.dataset_ids,
-            run_count=item.run_count,
-            plan_id=plan.id)))
-
+    # 阶段 2：建记录（成员级多选数据集 + 次数）——整批一个事务，放得下才一起提交
+    plans = build_launch_plans(db, user_id, members, concurrency=plan.concurrency,
+                               trigger_type=trigger_type, plan_id=plan.id)
     try:
-        commit_launch([p for _, p in plans], concurrency=plan.concurrency)
+        commit_launch(plans, concurrency=plan.concurrency)
     except Exception as e:
-        # 提交线程池失败：记录已落库为 running 却没有线程会执行，当场收尾成失败
-        fail_unlaunched_records(db, [p for _, p in plans], e)
+        # 提交失败：记录已落库为「排队中」却没有线程会执行，当场收尾成失败
+        fail_unlaunched_records(db, plans, e)
         raise
 
     plan.last_run_at = datetime.now()
     db.commit()
 
-    records = [r for _, p in plans for r in p.records]
+    records = [record for plan in plans for record in plan.records]
     _spawn_plan_notify_watcher(plan.id, [r.id for r in records])
     return records
 
@@ -118,7 +114,7 @@ def _watch_and_notify(SessionLocal, plan_id: int, record_ids: list) -> None:
     def _all_terminal(db) -> bool:
         rows = (db.query(models.ExecutionRecord.status)
                 .filter(models.ExecutionRecord.id.in_(record_ids)).all())
-        return bool(rows) and all(s in ("success", "failed", "terminated") for (s,) in rows)
+        return bool(rows) and all(s in FINAL_STATUSES for (s,) in rows)
 
     for _ in range(12 * 60 * 24):  # 24h @ 5s
         time.sleep(5)

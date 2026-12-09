@@ -8,6 +8,7 @@ GET /api/health 免登录：部署脚本在重启后请求它，失败即判定�
 
 状态：
 - ok       数据库可用，模型与库结构一致
+- executor：执行主管的排队 / 在跑条数（执行主管关闭时为 mode=legacy）
 - degraded 数据库可用，但模型与库结构有出入（迁移没跑到最新）：返回 200，部署不算失败，
            但问题要在日志和监控里看得见
 - down     数据库不可用：返回 503，部署判失败
@@ -20,7 +21,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..core import APP_VERSION
+from ..core.settings import settings
 from ..database import engine, last_schema_check
+from ..runtime.launch import get_supervisor
 from ..services.scheduler import scheduler_service
 
 logger = logging.getLogger(__name__)
@@ -51,6 +54,13 @@ def _pool_state() -> dict:
             "checked_out": checked_out() if callable(checked_out) else None}
 
 
+def _executor_state() -> dict:
+    """执行主管的排队 / 在跑计数。只给数字：健康检查免登录，不暴露具体是哪些用例"""
+    if not settings.execution_supervisor:
+        return {"mode": "legacy"}
+    return {"mode": "supervisor", **get_supervisor().stats()}
+
+
 @router.get("/health")
 def health():
     db = _db_state()
@@ -64,6 +74,7 @@ def health():
             "version": APP_VERSION,
             "db": db,
             "scheduler": _scheduler_state(),
+            "executor": _executor_state(),
             "pool": _pool_state(),
             "schema": {
                 "ok": schema_ok,

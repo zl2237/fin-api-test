@@ -126,12 +126,13 @@ def delete(schedule_id: int, db: Session = Depends(get_db), user: models.User = 
 
 @router.post("/{schedule_id}/run", response_model=schemas.MessageOut)
 def run_now(schedule_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
-    """立即执行一次（不等调度到达）：走定时任务同一路径，记录 trigger_type=schedule"""
+    """立即执行一次（不等调度到达）：走定时任务同一路径，记录 trigger_type=schedule。
+    没有真的触发时如实回给调用方：队列已满 429、数据集不可执行 400、任务已停用或上一轮尚未结束 409"""
     _require_scheduler()
     obj = db.query(models.TestSchedule).filter(models.TestSchedule.id == schedule_id).first()
     if not obj:
         raise HTTPException(404, "定时任务不存在")
-    from ..services.scheduler import _run_schedule_job
-    _run_schedule_job(schedule_id)
+    from ..services.scheduler import run_schedule_now
+    run_schedule_now(schedule_id)
     crud.log_operation(db, user, "execute", "schedule", obj.id, f"case#{obj.case_id}")
     return {"message": "已触发执行"}

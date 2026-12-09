@@ -1,6 +1,10 @@
-"""执行入口：从数据库加载用例与环境，驱动 DAG 执行"""
+"""执行入口：从数据库加载用例与环境，驱动 DAG 执行。
+
+提交到线程的方式不在这里：见 runtime/launch.py（执行主管）与下面的 submit_batch_execution（退路）。
+"""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 
 from .. import crud, models
 from ..database import SessionLocal
@@ -12,7 +16,7 @@ DEFAULT_CONCURRENCY = 4
 
 @dataclass
 class ExecutionSpec:
-    """单条执行的提交规格：record 已建为 running，executor 按此执行。
+    """单条执行的提交规格：record 已建好（排队中，或旧做法下的执行中），executor 按此执行。
     env_id 为用例绑定环境。"""
 
     execution_id: int
@@ -22,48 +26,69 @@ class ExecutionSpec:
     dataset_row: dict | None = None
 
 
+def begin_execution(record: models.ExecutionRecord, db) -> bool:
+    """排队结束、真正开跑：queued → running，立即提交（列表页马上从「排队中」变成「执行中」）。
+    返回这条执行要不要继续：排队期间被终止的记录不再执行。
+    执行主管关着时记录一建就是 running，照常执行。
+
+    写成带条件的 UPDATE（只改仍在排队中的行），并按实际改了几行来定：工作线程读到记录之后、
+    落「执行中」之前，终止接口 / 停机可能已经先写了终态——无条件写入会把它顶掉，
+    接口回了「已终止」、执行却照常跑完。"""
+    if record.status != "queued":
+        return record.status == "running"
+    changed = (db.query(models.ExecutionRecord)
+               .filter(models.ExecutionRecord.id == record.id,
+                       models.ExecutionRecord.status == "queued")
+               .update({"status": "running", "started_at": datetime.now()}, synchronize_session=False))
+    if not changed:
+        db.rollback()      # 排队期间已被终止 / 中断：不动别人写的终态
+        db.refresh(record)
+        return False
+    db.commit()
+    db.refresh(record)
+    return True
+
+
 def run_execution_background(execution_id: int, case_id: int, env_id: int | None,
                              dataset_row: dict | None = None) -> None:
     """在后台线程中执行用例，使用独立的数据库会话。
-    execution_id 对应的 ExecutionRecord 已由调用方创建（status=running）。
+    execution_id 对应的 ExecutionRecord 已由调用方创建（排队中，或旧做法下的 running）。
     dataset_row：数据集行数据（{"nodes": {...}}，节点入参配置源）。"""
     db = SessionLocal()
     try:
         case = crud.get_testcase(db, case_id)
-        if not case:
-            # 用例不存在，标记执行失败
-            rec = db.query(models.ExecutionRecord).filter(models.ExecutionRecord.id == execution_id).first()
-            if rec:
-                rec.status = "failed"
-                rec.ended_at = __import__("datetime").datetime.now()
-                rec.summary = {"total": 0, "passed": 0, "failed": 1, "error": f"用例不存在: {case_id}"}
-                db.commit()
-            return
         # 加载已有的 record 并传入 DagExecutor，避免重复创建
         record = db.query(models.ExecutionRecord).filter(models.ExecutionRecord.id == execution_id).first()
         if not record:
             return  # record 已被删除，放弃执行
+        if not begin_execution(record, db):
+            return
+        if not case:
+            # 用例不存在，标记执行失败
+            record.status = "failed"
+            record.ended_at = datetime.now()
+            record.summary = {"total": 0, "passed": 0, "failed": 1, "error": f"用例不存在: {case_id}"}
+            db.commit()
+            return
         # 普通用例：按用例绑定环境执行（launcher 已校验；此处兜底拦截脏数据）
         env = crud.get_environment(db, env_id) if env_id else None
         if not env:
-            rec = db.query(models.ExecutionRecord).filter(models.ExecutionRecord.id == execution_id).first()
-            if rec:
-                rec.status = "failed"
-                rec.ended_at = __import__("datetime").datetime.now()
-                reason = f"环境不存在: {env_id}" if env_id else "用例未绑定执行环境"
-                rec.summary = {**(rec.summary or {}), "total": 0, "passed": 0, "failed": 1, "error": reason}
-                db.commit()
-                from ..crud.executions import touch_case_last_exec
-                touch_case_last_exec(db, rec)
+            record.status = "failed"
+            record.ended_at = datetime.now()
+            reason = f"环境不存在: {env_id}" if env_id else "用例未绑定执行环境"
+            record.summary = {**(record.summary or {}), "total": 0, "passed": 0, "failed": 1, "error": reason}
+            db.commit()
+            from ..crud.executions import touch_case_last_exec
+            touch_case_last_exec(db, record)
             return
         DagExecutor(db, case, env, execution_record=record, dataset_row=dataset_row).execute()
     except Exception as e:
         # 兜底：任何异常都标记执行失败，避免 record 永远停在 running
         try:
             rec = db.query(models.ExecutionRecord).filter(models.ExecutionRecord.id == execution_id).first()
-            if rec and rec.status == "running":
+            if rec and rec.status in ("running", "queued"):
                 rec.status = "failed"
-                rec.ended_at = __import__("datetime").datetime.now()
+                rec.ended_at = datetime.now()
                 rec.summary = {**(rec.summary or {}), "error": str(e)}
                 db.commit()
                 from ..crud.executions import touch_case_last_exec
@@ -90,7 +115,7 @@ class LaunchSubmitError(RuntimeError):
 
 def submit_batch_execution(specs: list[ExecutionSpec],
                            concurrency: int = DEFAULT_CONCURRENCY) -> None:
-    """提交批量并行执行到线程池（非阻塞）。specs 为空则什么都不做。
+    """旧做法（执行主管关闭时的退路）：每批一个线程池，非阻塞。specs 为空则什么都不做。
 
     每条 spec 独立 submit 到批次专用线程池（max_workers=concurrency）：
     concurrency=1 时逐个串行（一个结束再下一个），>1 并行。环境为每 spec

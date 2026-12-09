@@ -39,6 +39,16 @@ describe('generateReportFilename', () => {
     expect(name).toContain('weirdstatus')
   })
 
+  it.each([
+    ['queued', '排队中'],
+    ['interrupted', '已中断'],
+    ['running', '执行中'],
+    ['failed', '失败'],
+  ])('执行记录状态 %s → 文件名用中文标签 %s', (status, label) => {
+    const name = generateReportFilename({ caseName: 'case', envName: 'env', status, ext: 'html' })
+    expect(name).toBe(`case_env_20260906_143045_${label}.html`)
+  })
+
   it('非法字符清理', () => {
     const name = generateReportFilename({
       caseName: 'case/name?*',
