@@ -76,12 +76,12 @@ backend-lint:
   stage: lint
   image: python:3.12-slim
   script:
-    - pip install ruff -i $PIP_INDEX
+    # ruff 用开发依赖清单里钉死的版本：与本地钩子、后端检查作业是同一个（新版本可能带来新规则）
+    - pip install "$(grep -E '^ruff==' platform/backend/requirements-dev.txt)" packaging -i $PIP_INDEX
     # ruff --select F 仅检查 pyflakes 类错误（未定义变量、未使用 import 等），
     # 不因代码风格问题阻塞流水线
     - ruff check --select F platform/backend
     # 依赖锁文件必须覆盖 requirements.txt，且每一项都带哈希（改了依赖忘了重新生成会在这里失败）
-    - pip install packaging -i $PIP_INDEX
     - python scripts/check_lock.py
   rules:
     - if: $CI_COMMIT_BRANCH == "main"

@@ -1,9 +1,11 @@
+# 来自仓库根目录的共享模块（重构路线图批次 2：拆仓后平台与遗留 pytest 框架各留一份，互不依赖）
 from typing import Any
 
-import requests
-from utils.log_util import get_logger
+import logging
 
-logger = get_logger()
+import requests
+
+logger = logging.getLogger(__name__)
 
 
 class WeComRobot:

@@ -7,7 +7,7 @@ args=[] 会把 SQL 里的字面量 %（如 LIKE '%'）误当占位符，
 """
 import pytest
 
-from db.db_client import DBClient
+from app.core.db_client import DBClient
 
 
 class _FakeCursor:

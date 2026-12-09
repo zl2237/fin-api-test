@@ -1,9 +1,11 @@
+# 来自仓库根目录的共享模块（重构路线图批次 2：拆仓后平台与遗留 pytest 框架各留一份，互不依赖）
+import logging
+
 import pymysql
 from pymysql.cursors import DictCursor
-from utils.log_util import get_logger
-from utils.exceptions import DBQueryError
+from .exceptions import DBQueryError
 
-logger = get_logger()
+logger = logging.getLogger(__name__)
 
 # 连接与读写超时（秒）。pymysql 默认 connect_timeout=10、读写不超时：
 # 被测业务库一旦慢查询 / 锁等待 / 网络黑洞，执行线程会永久阻塞在 cursor.execute 上，

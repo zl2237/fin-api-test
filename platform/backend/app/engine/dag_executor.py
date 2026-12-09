@@ -2,9 +2,9 @@
 DAG 拓扑执行引擎。
 
 复用现有能力：
-- utils.http_client.HttpClient   （请求 + 401 自动重登 + 业务码校验 + 日志脱敏）
-- db.db_client.DBClient          （MySQL 查询，用于 db_query_* 断言）
-- utils.generator_util           （通过表达式引擎调用）
+- core.http_client.HttpClient    （请求 + 401 自动重登 + 业务码校验 + 日志脱敏）
+- core.db_client.DBClient        （MySQL 查询，用于 db_query_* 断言）
+- engine/functions.py            （单号 / 唯一 ID 生成器，通过内置函数调用）
 
 执行流程：
 1. 按 env 构建 HttpClient，按 variables 登录并注册 token 刷新回调
@@ -23,12 +23,9 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 # 复用现有项目代码（异常分类已收敛至 services.request_sender）
-from utils.http_client import HttpClient
+from ..core.http_client import HttpClient
 
-from .. import (
-    models,
-    path_setup,  # noqa: F401
-)
+from .. import models
 from ..crud.executions import touch_case_last_exec
 from ..services.cipher_service import build_assertion_cipher_ctx
 from ..services.contract_sync import node_contract_gaps

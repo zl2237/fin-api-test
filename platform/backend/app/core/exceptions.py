@@ -1,3 +1,4 @@
+# 来自仓库根目录的共享模块（重构路线图批次 2：拆仓后平台与遗留 pytest 框架各留一份，互不依赖）
 class HttpStatusError(Exception):
     """HTTP响应状态码异常（非200）"""
     def __init__(self, status_code: int, url: str, resp_text: str):

@@ -6,7 +6,8 @@
 - `app/core/` 不得依赖任何业务模块：它是基础设施包，被所有人依赖，一旦反向依赖就成环
 - 环境变量只许 `app/core/settings.py` 读：散在各处读的话，配置项没有清单、改一个要在
   全仓库找，也测不了
-- 只许 `app/path_setup.py` 改 `sys.path`
+- `app` 内不许改 `sys.path`：平台不依赖仓库根目录的任何模块，不需要把谁加进搜索路径
+- `app` 与 `tests` 不得 import 遗留 pytest 框架的模块（拆仓之后两边各过各的，批次 2）
 - 测试不得自己建 SQLite 引擎：一律走 conftest 的 `make_sqlite_engine`（外键约束默认打开）
 - 分层里现在已经是 0 的方向不许回潮：`models` / `schemas` 不依赖业务层；除 `main.py` 外
   谁都不 import `routers`；`crud` 不依赖 `engine`
@@ -25,9 +26,10 @@ BACKEND = Path(__file__).resolve().parents[1]
 APP = BACKEND / "app"
 TESTS = BACKEND / "tests"
 SETTINGS = "app/core/settings.py"
-PATH_SETUP = "app/path_setup.py"
+# 遗留 pytest 框架（已拆到另一个仓库）当年的顶层模块名。平台与它互不依赖，谁也不许再 import 对方
+LEGACY_ROOT_MODULES = frozenset({"api", "config", "data", "db", "flows", "run", "steps", "testcases", "utils"})
 
-# ---- 棘轮基线（2026-12-08）----
+# ---- 棘轮基线（2026-12-08 立，批次 2 拆仓时下调）----
 PRINT_BASELINE = {
     "app/crud/executions.py": 1,
     "app/engine/dag_executor.py": 10,
@@ -53,7 +55,7 @@ DELAYED_IMPORT_BASELINE = {
     "app/main.py": 1,
     "app/routers/apis.py": 4,
     "app/routers/datasets.py": 2,
-    "app/routers/environments.py": 9,
+    "app/routers/environments.py": 6,
     "app/routers/projects.py": 1,
     "app/routers/schedules.py": 1,
     "app/routers/testcases.py": 12,
@@ -62,7 +64,7 @@ DELAYED_IMPORT_BASELINE = {
     "app/services/contract_sync.py": 1,
     "app/services/dataset_service.py": 1,
     "app/services/execution_launcher.py": 1,
-    "app/services/notifier.py": 7,
+    "app/services/notifier.py": 6,
     "app/services/plan_executor.py": 4,
     "app/services/replay_service.py": 1,
     "app/services/runtime_service.py": 4,
@@ -278,14 +280,28 @@ class TestHardRules:
                 offenders[rel] = lines
         assert offenders == {}, f"环境变量只能在 {SETTINGS} 里读: {offenders}"
 
-    def test_only_path_setup_touches_sys_path(self):
+    def test_nothing_in_app_touches_sys_path(self):
         offenders = {}
         for path in _py_files(APP):
             rel = path.relative_to(BACKEND).as_posix()
             lines = sys_path_mutations(path.read_text(encoding="utf-8"))
-            if lines and rel != PATH_SETUP:
+            if lines:
                 offenders[rel] = lines
-        assert offenders == {}, f"sys.path 只能在 {PATH_SETUP} 里改: {offenders}"
+        assert offenders == {}, (
+            f"app 内不许改 sys.path：平台不依赖仓库根目录的任何模块，要用的模块收进 app 里: {offenders}")
+
+    def test_nothing_imports_the_legacy_framework(self):
+        """拆仓（批次 2）：平台后端和它的测试都不得 import 遗留 pytest 框架的顶层模块"""
+        offenders = {}
+        for path in _py_files(APP) + _py_files(TESTS):
+            rel = path.relative_to(BACKEND).as_posix()
+            roots = {name.split(".")[0]
+                     for names in import_statements(path.read_text(encoding="utf-8"), rel) for name in names}
+            legacy = sorted(roots & LEGACY_ROOT_MODULES)
+            if legacy:
+                offenders[rel] = legacy
+        assert offenders == {}, (
+            f"这些文件 import 了遗留 pytest 框架的模块；两边已拆成两个仓库，需要的代码在 app 里自己留一份: {offenders}")
 
     def test_tests_do_not_build_their_own_sqlite_engines(self):
         offenders = [p.name for p in _py_files(TESTS)
@@ -305,7 +321,7 @@ class TestRatchets:
         actual = _counts(counter)
         assert actual == baseline, (
             f"基线过期或出现新增。\n"
-            f"  有新增：删掉它，或者先在 RISK_BACKLOG.md 登记再调基线。\n"
+            f"  有新增：删掉它；确实要留，先写明原因再调基线。\n"
             f"  只是变少：把基线更新为\n{actual!r}"
         )
 

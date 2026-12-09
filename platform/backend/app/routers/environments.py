@@ -1,9 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from .. import crud, models, path_setup, schemas  # noqa: F401
+from .. import crud, models, schemas
 from ..auth import get_current_user
+from ..core.db_client import DBClient
 from ..core.errors import ResourceInUseError
+from ..core.exceptions import CipherError
 from ..database import get_db
 from ..services import deletion_service
 # 环境里的凭证（数据库密码、登录口令、私钥等）不回显：下发一律走脱敏副本，
@@ -112,7 +114,6 @@ def test_db(env_id: int, db: Session = Depends(get_db), user: models.User = Depe
         return {"ok": False, "message": "未配置数据库 host，跳过测试"}
 
     try:
-        from db.db_client import DBClient
         client = DBClient(
             host=cfg.get("host"),
             port=int(cfg.get("port", 3306)),
@@ -192,7 +193,6 @@ def test_cipher(env_id: int, payload: schemas.CipherTestRequest | None = None,
     配对校验 + 600 字节样本分段加密→解密往返自检（段长按密钥位数自适应，
     文案展示实际位数与段数——1024/2048 位钥匙均可自检）。
     """
-    from utils.exceptions import CipherError
     from ..services.cipher_service import key_pairs_from_config, verify_key_pair
 
     env = crud.get_environment(db, env_id)
@@ -234,7 +234,6 @@ def verify_callback(env_id: int, payload: schemas.CallbackVerifyRequest,
     Fastjson2 字典序规则重建待签原串，用本环境密钥库中指定公钥（key_name 空=
     第一对）做 SHA256withRSA 验签。返回重建原串供人工比对。
     """
-    from utils.exceptions import CipherError
     from ..services.cipher_service import canonicalize_callback, key_pairs_from_config, verify_callback_sign
 
     env = crud.get_environment(db, env_id)

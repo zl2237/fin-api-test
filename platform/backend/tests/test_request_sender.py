@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import json
 
 import pytest
-from utils.exceptions import AuthError, BusinessError, HttpStatusError, HttpTimeoutError
+from app.core.exceptions import AuthError, BusinessError, HttpStatusError, HttpTimeoutError
 
 from app.services.request_sender import send_request
 
@@ -288,7 +288,7 @@ class TestSendRequestErrorTaxonomy:
 
     def test_json_parse_error_keeps_200_and_text(self):
         """非 JSON 响应（HTML/纯文本）：HTTP 已成功，状态码保留 200，原文进 text，err 为空"""
-        exc = __import__("utils.exceptions", fromlist=["JsonParseError"]).JsonParseError("/order", "<html>x</html>")
+        exc = __import__("app.core.exceptions", fromlist=["JsonParseError"]).JsonParseError("/order", "<html>x</html>")
         c = StubClient(exc=exc)
         code, data, err = send_request(None, c, _api(), {})
         assert code == 200 and err is None and data == {"text": "<html>x</html>"}

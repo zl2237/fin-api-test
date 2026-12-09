@@ -27,8 +27,8 @@ from app.services.cipher_service import (
     verify_pkcs1_sign,
 )
 from app.services.request_sender import send_request
-from utils.exceptions import CipherError
-from utils.http_client import HttpClient
+from app.core.exceptions import CipherError
+from app.core.http_client import HttpClient
 
 
 def make_pair_pems(key_size: int = 2048):

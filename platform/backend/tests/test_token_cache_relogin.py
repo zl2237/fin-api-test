@@ -16,8 +16,8 @@ import pytest
 
 from app.services.runtime_service import login
 from app.services.token_cache import EnvTokenCache
-from utils.exceptions import AuthError, HttpStatusError
-from utils.http_client import HttpClient
+from app.core.exceptions import AuthError, HttpStatusError
+from app.core.http_client import HttpClient
 
 
 class _Response:

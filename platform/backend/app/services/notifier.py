@@ -15,6 +15,7 @@ notifier 自己查表，webhook 存在性与 enable_on_success/enable_on_failure
 import logging
 
 from .. import models
+from ..core.wecom import WeComRobot
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +120,6 @@ def _send_wecom(notify_config: dict, title: str, content: str, *, success_event:
     if not success_event and not notify_config.get("enable_on_failure", True):
         logger.debug("[通知发送] 跳过：用例失败但 enable_on_failure=False")
         return
-    from utils.wecom_util import WeComRobot
     logger.info("[通知发送] 发送企微通知：%s", title)
     WeComRobot(webhook).send_markdown(title, content)
 

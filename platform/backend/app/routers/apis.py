@@ -6,7 +6,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from sqlalchemy.orm import Session
 
-from .. import crud, models, path_setup, schemas  # noqa: F401
+from .. import crud, models, schemas
 from ..auth import get_current_user
 from ..database import get_db
 from ..engine.curl_parser import parse_curl_to_previews

@@ -11,7 +11,6 @@ from unittest.mock import patch
 
 import pytest
 
-import utils.wecom_util  # noqa: F401  显式绑定子模块：utils 为命名空间包，不导入则 patch("utils.wecom_util.WeComRobot") 解析目标失败
 
 from app import crud, models
 from app.services.notifier import all_terminal, send_notify, send_plan_notify
@@ -98,7 +97,7 @@ class TestSendNotify:
         record.ended_at = ended
 
         db = _name_db(user=SimpleNamespace(username="张三"))
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             mock_instance = MockRobot.return_value
             send_notify(db, env, case, record)
             MockRobot.assert_called_once_with("http://fake/webhook")
@@ -119,7 +118,7 @@ class TestSendNotify:
         env = _env(notify_config=WEBHOOK_CFG)
         record = _record(status="success")
         record.created_by = 404
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(_name_db(), env, _case(), record)
             content = MockRobot.return_value.send_markdown.call_args[0][1]
             assert "> 执行人：\n" in content or content.endswith("> 执行人：")
@@ -129,7 +128,7 @@ class TestSendNotify:
         case = _case(name="退款流程")
         record = _record(status="failed", summary={"passed": 2, "total": 3, "failed": 1})
 
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             mock_instance = MockRobot.return_value
             send_notify(DB, env, case, record)
             content = mock_instance.send_markdown.call_args[0][1]
@@ -145,7 +144,7 @@ class TestSendNotify:
         record = _record(status="success")
 
         db = _name_db(project=SimpleNamespace(name="订单系统"))
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             mock_instance = MockRobot.return_value
             send_notify(db, env, case, record)
             content = mock_instance.send_markdown.call_args[0][1]
@@ -159,7 +158,7 @@ class TestSendNotify:
         env = _env(notify_config=WEBHOOK_CFG)
         record = _record()
 
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             mock_instance = MockRobot.return_value
             send_notify(DB, env, _case(), record)
             content = mock_instance.send_markdown.call_args[0][1]
@@ -173,7 +172,7 @@ class TestSendNotify:
         ended = datetime(2026, 1, 15, 10, 0, 5)
         record = _record(status="success", started_at=started, ended_at=ended)
 
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             mock_instance = MockRobot.return_value
             send_notify(DB, env, case, record)
             content = mock_instance.send_markdown.call_args[0][1]
@@ -184,7 +183,7 @@ class TestSendNotify:
         case = _case()
         record = _record(status="success", started_at=None, ended_at=None)
 
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             mock_instance = MockRobot.return_value
             send_notify(DB, env, case, record)
             content = mock_instance.send_markdown.call_args[0][1]
@@ -196,7 +195,7 @@ class TestSendNotify:
         case = _case()
         record = _record()
 
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             MockRobot.return_value.send_markdown.side_effect = RuntimeError("网络不可达")
             # 不应抛出
             send_notify(DB, env, case, record)
@@ -210,7 +209,7 @@ class TestSendNotify:
             started_at=None, ended_at=None,
         )
 
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             mock_instance = MockRobot.return_value
             send_notify(DB, env, case, record)
             content = mock_instance.send_markdown.call_args[0][1]
@@ -224,7 +223,7 @@ class TestSendNotify:
         cfg = {"wecom_webhook": "http://fake/webhook", "enable_on_success": False, "enable_on_failure": True}
         record = _record(status="success")
 
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(DB, _env(notify_config=cfg), _case(), record)
             MockRobot.return_value.send_markdown.assert_not_called()
 
@@ -233,7 +232,7 @@ class TestSendNotify:
         cfg = {"wecom_webhook": "http://fake/webhook", "enable_on_success": True, "enable_on_failure": False}
         record = _record(status="failed")
 
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(DB, _env(notify_config=cfg), _case(), record)
             MockRobot.return_value.send_markdown.assert_not_called()
 
@@ -242,7 +241,7 @@ class TestSendNotify:
         cfg = {"wecom_webhook": "http://fake/webhook", "enable_on_success": False, "enable_on_failure": True}
         record = _record(status="failed")
 
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(DB, _env(notify_config=cfg), _case(), record)
             MockRobot.return_value.send_markdown.assert_called_once()
 
@@ -251,7 +250,7 @@ class TestSendNotify:
         cfg = {"wecom_webhook": "http://fake/webhook"}
         record = _record(status="failed")
 
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(DB, _env(notify_config=cfg), _case(), record)
             MockRobot.return_value.send_markdown.assert_called_once()
 
@@ -260,7 +259,7 @@ class TestSendNotify:
         cfg = {"wecom_webhook": "http://fake/webhook"}
         record = _record(status="success")
 
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(DB, _env(notify_config=cfg), _case(), record)
             MockRobot.return_value.send_markdown.assert_not_called()
 
@@ -293,7 +292,7 @@ class TestSendNotify:
     def test_fail_section_includes_step_and_assertion(self):
         step = self._failed_step("创建订单", [self._failed_assert("状态码应为200")])
         record = self._failed_record([step])
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(DB, _env(notify_config=WEBHOOK_CFG), _case(), record)
             content = MockRobot.return_value.send_markdown.call_args[0][1]
             assert "**失败原因**" in content
@@ -304,7 +303,7 @@ class TestSendNotify:
         """断言无 message 时回退到 rule_type+期望/实际"""
         step = self._failed_step("分发", [self._failed_assert(message="")])
         record = self._failed_record([step])
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(DB, _env(notify_config=WEBHOOK_CFG), _case(), record)
             content = MockRobot.return_value.send_markdown.call_args[0][1]
             assert "json_path_equals" in content and "1" in content and "2" in content
@@ -314,7 +313,7 @@ class TestSendNotify:
         step = self._failed_step("付款", asserts=[], response_status=0,
                                  response_body={"error": "ConnectTimeout: 连接超时"})
         record = self._failed_record([step])
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(DB, _env(notify_config=WEBHOOK_CFG), _case(), record)
             content = MockRobot.return_value.send_markdown.call_args[0][1]
             assert "请求异常" in content and "连接超时" in content
@@ -324,7 +323,7 @@ class TestSendNotify:
         record = self._failed_record([step], summary={
             "passed": 0, "total": 3, "failed": 1, "error": "DB 断连", "leftover": ["n2", "n3"],
         })
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(DB, _env(notify_config=WEBHOOK_CFG), _case(), record)
             content = MockRobot.return_value.send_markdown.call_args[0][1]
             assert "执行异常：DB 断连" in content
@@ -340,7 +339,7 @@ class TestSendNotify:
         record = self._failed_record(steps, summary={
             "passed": 0, "total": 8, "failed": 8, "error": "异" * 400,
         })
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(DB, _env(notify_config=WEBHOOK_CFG), _case(name="名" * 100), record)
             content = MockRobot.return_value.send_markdown.call_args[0][1]
             assert len(content.encode("utf-8")) <= 4096
@@ -349,7 +348,7 @@ class TestSendNotify:
     def test_success_has_no_fail_section(self):
         record = _record(status="success")
         record.steps = []
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_notify(DB, _env(notify_config=WEBHOOK_CFG), _case(), record)
             content = MockRobot.return_value.send_markdown.call_args[0][1]
             assert "失败原因" not in content
@@ -538,7 +537,7 @@ class TestSendPlanNotify:
             _plan_record(12, case_id=2, ended=datetime(2026, 1, 15, 10, 0, 8)),
         ]
         db = _PlanDb(recs, plan=self._plan(), env_by_id={1: env})
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_plan_notify(db, 5, [11, 12])
             mock = MockRobot.return_value
             mock.send_markdown.assert_called_once()
@@ -560,7 +559,7 @@ class TestSendPlanNotify:
         ]
         db = _PlanDb(recs, plan=self._plan(name="回归方案"),
                      env_by_id={1: env})
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_plan_notify(db, 5, [21, 22, 23])
             content = MockRobot.return_value.send_markdown.call_args[0][1]
             assert "❌ 存在失败" in content
@@ -574,7 +573,7 @@ class TestSendPlanNotify:
         recs = [_plan_record(31, case_id=1, env_id=1),
                 _plan_record(32, case_id=2, env_id=2)]
         db = _PlanDb(recs, plan=self._plan(), env_by_id={1: env1, 2: env2})
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_plan_notify(db, 5, [31, 32])
             # 两个环境各发一条（同一 webhook 构造两次）
             assert MockRobot.call_count == 2
@@ -584,7 +583,7 @@ class TestSendPlanNotify:
         env = _env(notify_config=WEBHOOK_CFG)
         recs = [_plan_record(41)]
         db = _PlanDb(recs, plan=None, env_by_id={1: env})
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_plan_notify(db, 77, [41])
             content = MockRobot.return_value.send_markdown.call_args[0][1]
             assert "已删除方案 #77" in content
@@ -592,7 +591,7 @@ class TestSendPlanNotify:
     def test_no_channels_no_env_silent(self):
         recs = [_plan_record(51)]  # 环境已删（env_by_id 空）
         db = _PlanDb(recs, plan=self._plan(), env_by_id={})
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_plan_notify(db, 5, [51])  # 不抛异常、不发企微
             MockRobot.return_value.send_markdown.assert_not_called()
 
@@ -601,7 +600,7 @@ class TestSendPlanNotify:
                                   "enable_on_failure": False})
         recs = [_plan_record(61), _plan_record(62, status="terminated")]
         db = _PlanDb(recs, plan=self._plan(), env_by_id={1: env})
-        with patch("utils.wecom_util.WeComRobot") as MockRobot:
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
             send_plan_notify(db, 5, [61, 62])
             # 终止 ⇒ 失败事件；该环境失败通知已关 ⇒ 不发
             MockRobot.return_value.send_markdown.assert_not_called()

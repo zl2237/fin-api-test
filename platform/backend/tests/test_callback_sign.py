@@ -15,7 +15,7 @@ from app.services.cipher_service import (
     sign_callback_canonical,
     verify_callback_sign,
 )
-from utils.exceptions import CipherError
+from app.core.exceptions import CipherError
 
 # ===== 金标向量：对方回调验签协议文档里的两条真实待签原串（一字不改；文档不入库）=====
 GOLDEN_1 = ('batchNo=CUS-B-1000&items=[{"bizNo":"BIZ-1","decStatus":'

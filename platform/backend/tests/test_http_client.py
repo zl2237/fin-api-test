@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import requests
 
 import pytest
-from utils.exceptions import AuthError, BusinessError, JsonParseError
-from utils.http_client import HttpClient
+from app.core.exceptions import AuthError, BusinessError, JsonParseError
+from app.core.http_client import HttpClient
 
 
 class FakeRawResponse:

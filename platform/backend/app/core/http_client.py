@@ -1,10 +1,12 @@
+# 来自仓库根目录的共享模块（重构路线图批次 2：拆仓后平台与遗留 pytest 框架各留一份，互不依赖）
+import logging
+
 import requests
 from requests.exceptions import Timeout
 from typing import Dict, Optional, Callable
-from utils.exceptions import HttpStatusError, JsonParseError, AuthError, HttpTimeoutError, BusinessError
-from utils.log_util import get_logger
+from .exceptions import HttpStatusError, JsonParseError, AuthError, HttpTimeoutError, BusinessError
 
-logger = get_logger()
+logger = logging.getLogger(__name__)
 
 
 def _trunc_long_strings(obj, limit: int = 200):

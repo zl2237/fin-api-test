@@ -24,7 +24,8 @@ platform/frontend/openapi.json
 # .env 与 .env.local 任意层级生效；.env.example 示例文件正常入库
 .env
 .env.local
-# 真实环境配置；env_demo.yaml 为示例，正常入库
+# 下面两条是原 pytest 框架的本地文件（框架已拆到 fin-flow）。规则留着：
+# 这些文件若还留在本机工作区，含有真实口令，不能被误提交
 config/env_test.yaml
 config/env_pre.yaml
 # RSA 密钥材料（对接加密传输/验签交付物，仅存本地/平台环境配置，绝不入库）
@@ -34,7 +35,7 @@ public_key.pem
 # ================= 运行产物 =================
 logs/
 *.log
-# pytest-html 报告目录（pytest.ini addopts 与 run.py 均写入 report/）
+# 本地报告 / 日志目录
 report/
 # 文件中心物理存储（内容寻址落盘，路径可被 UPLOAD_ROOT 覆盖）
 platform/backend/uploads/
@@ -74,7 +75,7 @@ Thumbs.db
 architecture-reviews/
 
 # ---- 真实凭据/外部对接文档不入库（2026-11-18 泄漏处置）----
-# SUT 登录账号（真实值留本地，模板见 auth_data.example.yaml）
+# 原 pytest 框架的 SUT 登录账号数据（真实值留本地）
 data/*/auth/auth_data.yaml
 # 海关清关外部交付对接文档（含生产地址）
 docs/调用加密说明.txt

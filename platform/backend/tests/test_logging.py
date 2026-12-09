@@ -126,12 +126,12 @@ class TestSetupLogging:
 
     @pytest.mark.parametrize("traffic", [False, True])
     def test_outbound_http_bodies_are_logged_only_when_asked_for(self, restore_root_logger, capsys, traffic):
-        """走真实的出站客户端来验证：它把请求头、请求体、响应体记在共享的 api_auto 上（不是模块名）。
-        默认不记——登录请求体里有被测系统的口令、响应体里有业务数据；打开 LOG_HTTP_TRAFFIC 才记，
-        并且按键名脱敏。只断言「某个 logger 的级别」曾经让一个指错对象的开关蒙混过关"""
+        """走真实的出站客户端来验证。默认不记——登录请求体里有被测系统的口令、响应体里有业务数据；
+        打开 LOG_HTTP_TRAFFIC 才记，并且按键名脱敏。只断言「某个 logger 的级别」曾经让一个
+        指错对象的开关蒙混过关（当时压的是一个没人用的名字）"""
         from types import SimpleNamespace
 
-        from utils.http_client import HttpClient
+        from app.core.http_client import HttpClient
 
         setup_logging(log_http_traffic=traffic)
         client = HttpClient(base_url="http://sut")
@@ -145,6 +145,21 @@ class TestSetupLogging:
         assert ("【HTTP响应】" in out) is traffic
         if traffic:
             assert "sut-secret" not in out and "13800000000" in out  # 按键名脱敏；业务数据原样——所以默认不记
+
+    def test_the_switch_targets_the_loggers_the_outbound_modules_actually_use(self):
+        """开关按名字压 logger：出站 HTTP 与业务库客户端真正在用的 logger 必须在名单里。
+        模块挪了位置、改了 getLogger 的写法，这条会先红"""
+        from app.core import db_client, http_client
+
+        assert {http_client.logger.name, db_client.logger.name} <= set(app_logging.TRAFFIC_LOGGERS)
+
+    @pytest.mark.parametrize("name", ["app.core.http_client", "app.core.db_client"])
+    @pytest.mark.parametrize("traffic", [False, True])
+    def test_sql_with_business_data_is_quiet_unless_asked_for(self, restore_root_logger, capsys, name, traffic):
+        """业务库客户端把 SQL 和参数记在 INFO 里：和出站 HTTP 一样，默认不进日志"""
+        setup_logging(log_http_traffic=traffic)
+        logging.getLogger(name).info("执行SQL查询: SELECT mobile FROM users WHERE id = 7, args:(7,)")
+        assert ("SELECT mobile" in capsys.readouterr().out) is traffic
 
     def test_uvicorns_own_log_output_is_redacted_too(self, restore_root_logger):
         """兜底的 500 之后 Starlette 会把异常再抛一次，uvicorn 用它自己的 handler 记完整堆栈——

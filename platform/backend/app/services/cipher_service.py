@@ -29,8 +29,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from .. import path_setup  # noqa: F401  确保 utils 可导入（sys.path 指向本仓根）
-from utils.exceptions import CipherError
+from ..core.exceptions import CipherError
 
 # 默认分段 244 字节：海关协议约定值（RSA-2048 理论上限 245 = 256 - PKCS1v1.5 头 11）。
 # 分段上限/密文块长实际按密钥位数动态校验（见 encrypt/decrypt_from_base64），
