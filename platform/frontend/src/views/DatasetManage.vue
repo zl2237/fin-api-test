@@ -154,6 +154,7 @@
                         保存
                       </el-button>
                       <el-button size="small" :loading="savingNode" @click="resetNode(n.node_id)">放弃改动</el-button>
+                      <el-button size="small" @click="openExport(n.node_id)">导出</el-button>
                       <el-button size="small" @click="openImport(n.node_id)">导入</el-button>
                       <span class="node-tip">保存即整体替换该节点的全部参数取值来源（含引用拓扑/悬空校验）</span>
                     </div>
@@ -196,12 +197,20 @@
       </template>
     </el-dialog>
 
-    <!-- 导入请求体（JSON / 表单 / cURL 自动识别）：常量已配置字段替换，未配置字段初始化为常量入参，非常量不动，先进草稿 -->
+    <!-- 导入：请求体（JSON / 表单 / cURL 自动识别——常量替换、未配置字段新增、非常量不动），
+         或另一个节点「导出」的入参 JSON（连取值来源一起还原）。都先进草稿，点保存才落库 -->
     <ImportJsonDialog
       v-model:visible="importVisible"
       :body="drafts[importNodeId]?.params?.body || {}"
+      :params="drafts[importNodeId]?.params || {}"
+      :node-ids="view?.nodes.map((n) => n.node_id) || []"
+      :target-node-id="importNodeId"
       @apply="onImportApply"
+      @apply-params="onImportApplyParams"
     />
+
+    <!-- 导出当前节点的入参 JSON：到另一个用例的同名节点「导入」还原 -->
+    <NodeExportDialog v-model:visible="exportVisible" :exported="exported" :dirty="exportDirty" />
 
     <!-- 契约同步（节点保存后）：本节点绑定接口的字段契约 ↔ 各数据集参数出入预览，许可后全量同步 -->
     <ContractSyncDialog
@@ -224,7 +233,9 @@ import { useAppStore } from '@/stores'
 import EmptyState from '@/components/EmptyState.vue'
 import ContractSyncDialog from '@/components/ContractSyncDialog.vue'
 import ImportJsonDialog from '@/components/ImportJsonDialog.vue'
+import NodeExportDialog from '@/components/NodeExportDialog.vue'
 import NodeParamsTable from '@/components/NodeParamsTable.vue'
+import { buildNodeExport, type NodeExport, type NodeImportCounts } from '@/utils/nodeTransfer'
 import type { RefVarGroup } from '@/components/VarRefSelect.vue'
 
 const store = useAppStore()
@@ -512,6 +523,35 @@ function onImportApply(body: Record<string, ParamSpec>, replaced: number, added:
   if (!draft) return
   onDraftChange(importNodeId.value, { ...draft.params, body })
   ElMessage.success(`已替换 ${replaced} 个常量、新增 ${added} 个入参，点「保存本节点入参」生效`)
+}
+
+/** 应用另一个节点「导出」的入参：整份参数（含取值来源）写回该节点草稿，保存时才做静态校验 */
+function onImportApplyParams(params: NodeParams, counts: NodeImportCounts) {
+  const draft = drafts[importNodeId.value]
+  if (!draft) return
+  onDraftChange(importNodeId.value, params)
+  const skipped = counts.skip ? `，跳过 ${counts.skip} 个（引用了本用例没有的节点）` : ''
+  ElMessage.success(`已导入：新增 ${counts.add} 个、替换 ${counts.replace} 个参数${skipped}，点「保存」生效`)
+}
+
+// ===== 导出节点入参：当前草稿连取值来源打成 JSON，到另一个用例的同名节点「导入」还原 =====
+const exportVisible = ref(false)
+const exported = ref<NodeExport | null>(null)
+const exportDirty = ref(false)
+
+function openExport(nid: string) {
+  const draft = drafts[nid]
+  if (!draft || !view.value) return
+  const node = view.value.nodes.find((x) => x.node_id === nid)
+  exported.value = buildNodeExport({
+    caseName: currentCase.value?.name || '',
+    datasetName: current.value?.name || '',
+    nodeId: nid,
+    nodeLabel: node?.label,
+    apiName: node?.api_name,
+  }, draft.params)
+  exportDirty.value = isDirty(nid)
+  exportVisible.value = true
 }
 
 /** 清理悬空节点配置（画布已删节点的行内配置） */
