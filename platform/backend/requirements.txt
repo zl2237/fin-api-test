@@ -7,7 +7,7 @@ uvicorn[standard]==0.34.0
 # core/settings.py 用它加载 .env。必须显式声明：此前只是 uvicorn[standard] 顺手带进来的，
 # 代码却直接 import 它——哪天 uvicorn 不再依赖它，就只会在部署后才炸
 python-dotenv>=1.0
-sqlalchemy==2.0.52
+sqlalchemy==2.1.10
 alembic>=1.13.0
 pydantic>=2.11.3
 jsonpath-ng==1.6.1
