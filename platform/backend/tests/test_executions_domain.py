@@ -45,17 +45,34 @@ class FakeDb:
     def refresh(self, _obj):
         pass
 
+    def flush(self):
+        pass
+
 
 class TestCreateExecution:
-    def test_creates_running_record_with_created_by(self):
+    def test_creates_a_queued_record_with_created_by(self):
         db = FakeDb()
         rec = exec_domain.create_execution(db, case_id=7, env_id=3, user_id=99)
         assert rec.case_id == 7
         assert rec.env_id == 3
-        assert rec.status == "running"
+        assert rec.status == "queued"       # 执行主管开着：先排队，真正开跑才变执行中
         assert rec.created_by == 99
         assert db.added == [rec]
         assert db.committed == 1
+
+    def test_can_be_created_uncommitted_for_a_batch(self):
+        """调用方建完一批记录、确认队列放得下再统一提交"""
+        db = FakeDb()
+        exec_domain.create_execution(db, case_id=7, env_id=3, user_id=99, commit=False)
+        assert db.added and db.committed == 0
+
+    def test_legacy_mode_still_starts_as_running(self, monkeypatch):
+        """执行主管关着（退路）：记录一建就是执行中"""
+        from dataclasses import replace
+        from app.core.settings import settings
+        monkeypatch.setattr(exec_domain, "settings", replace(settings, execution_supervisor=False))
+        rec = exec_domain.create_execution(FakeDb(), case_id=7, env_id=3, user_id=99)
+        assert rec.status == "running"
 
 
 class TestCleanupOldRecords:

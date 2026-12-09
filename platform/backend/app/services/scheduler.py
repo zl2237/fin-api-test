@@ -41,9 +41,10 @@ MISFIRE_GRACE = 60  # 秒：错过超过 60s 的触发直接丢弃，不补跑
 
 from .. import models
 from ..core.settings import settings
-from ..crud.executions import _RUNNING_ZOMBIE_HOURS
+from ..crud.executions import ACTIVE_STATUSES, _RUNNING_ZOMBIE_HOURS
 from ..database import SessionLocal
-from .execution_launcher import build_launch_plan, commit_launch
+from ..runtime.supervisor import QueueFull
+from .execution_launcher import LaunchMember, build_launch_plans, commit_launch
 from .plan_executor import run_plan
 
 logger = logging.getLogger(__name__)
@@ -336,7 +337,7 @@ def _validate_schedule_payload(schedule_type, interval_minutes, daily_time) -> N
 
 
 def _has_running_schedule_execution(db: Session, case_id: int) -> bool:
-    """该用例是否还有「由定时触发、尚未结束」的执行。
+    """该用例是否还有「由定时触发、尚未结束」的执行（排队中或执行中）。
 
     定时执行记录的 trigger_type 固定为 schedule；同一用例的多个定时任务因此互斥
     （它们跑的是同一个用例，叠加执行没有意义）。只看僵尸阈值内开始的记录：
@@ -345,18 +346,18 @@ def _has_running_schedule_execution(db: Session, case_id: int) -> bool:
     return db.query(models.ExecutionRecord.id).filter(
         models.ExecutionRecord.case_id == case_id,
         models.ExecutionRecord.trigger_type == "schedule",
-        models.ExecutionRecord.status == "running",
+        models.ExecutionRecord.status.in_(ACTIVE_STATUSES),
         models.ExecutionRecord.started_at >= window_start,
     ).first() is not None
 
 
 def _has_running_plan_execution(db: Session, plan_id: int) -> bool:
-    """该方案是否还有「由方案定时触发、尚未结束」的执行（语义同单用例定时的防重叠）。"""
+    """该方案是否还有「由方案定时触发、尚未结束」的执行（排队中或执行中，语义同单用例定时）。"""
     window_start = datetime.now() - timedelta(hours=_RUNNING_ZOMBIE_HOURS)
     return db.query(models.ExecutionRecord.id).filter(
         models.ExecutionRecord.plan_id == plan_id,
         models.ExecutionRecord.trigger_type == "plan_schedule",
-        models.ExecutionRecord.status == "running",
+        models.ExecutionRecord.status.in_(ACTIVE_STATUSES),
         models.ExecutionRecord.started_at >= window_start,
     ).first() is not None
 
@@ -422,11 +423,14 @@ def _launch_scheduled_case(db: Session, schedule_id: int) -> None:
     # 多行批量失败聚合成一条通知（与手动执行同策略，编排统一在 execution_launcher）
     try:
         assert schedule.created_by is not None  # 定时任务必由用户创建
-        plan = build_launch_plan(db, case, schedule.created_by,
-                                 trigger_type="schedule")
+        plan = build_launch_plans(db, schedule.created_by, [LaunchMember(case)],
+                                  trigger_type="schedule")[0]
         commit_launch([plan])
     except ValueError as e:
         logger.warning("[定时任务] schedule#%s 数据集不可执行，跳过本轮: %s", schedule_id, e)
+    except QueueFull as e:
+        # 执行队列已满：这一轮不跑，记录一条也没留。下一轮到点再试
+        logger.warning("[定时任务] schedule#%s 执行队列已满，跳过本轮: %s", schedule_id, e)
 
 
 def _run_plan_job(plan_id: int) -> None:
@@ -454,6 +458,8 @@ def _run_plan_job(plan_id: int) -> None:
         run_plan(db, plan, plan.created_by, trigger_type="plan_schedule")
     except ValueError as e:
         logger.warning("[方案定时] plan#%s 成员预检失败，跳过本轮: %s", plan_id, e)
+    except QueueFull as e:
+        logger.warning("[方案定时] plan#%s 执行队列已满，跳过本轮: %s", plan_id, e)
     except Exception:
         logger.exception("[方案定时] plan#%s 触发失败", plan_id)
     finally:

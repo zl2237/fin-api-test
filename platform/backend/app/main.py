@@ -28,7 +28,12 @@ from . import models
 from .core import APP_VERSION
 from .core.errors import register_error_handlers
 from .core.settings import settings
-from .crud.executions import fail_stale_running_executions
+from .crud import executions as exec_domain
+from .crud.executions import (
+    STOPPED_IN_QUEUE,
+    STOPPED_WHILE_RUNNING,
+    fail_stale_running_executions,
+)
 from .database import SessionLocal, check_schema, init_db
 from .json_safe import BigintSafeJSONResponse
 from .routers import (
@@ -52,6 +57,7 @@ from .routers import (
     versions,
 )
 from .core.logging import RequestContextMiddleware, setup_logging
+from .runtime.launch import get_supervisor
 from .services.scheduler import scheduler_service
 
 logger = logging.getLogger(__name__)
@@ -132,7 +138,7 @@ def on_startup():
     _check_schema()
     _ensure_default_admin()
     _cleanup_old_executions()
-    # 启动对账：单 worker 部署下，库里残留的 running 记录只可能属于上一个进程
+    # 启动对账：单 worker 部署下，库里残留的「排队中 / 执行中」记录只可能属于上一个进程
     # （执行线程已随进程消失）。多 worker 时不做——别的进程可能真有执行在跑
     if settings.single_worker:
         _reconcile_running_executions()
@@ -165,12 +171,13 @@ def _check_schema():
 
 
 def _reconcile_running_executions():
-    """启动时把上次进程遗留的「执行中」记录收尾成失败（否则永远停在执行中）"""
+    """启动时把上一个进程遗留的「排队中 / 执行中」记录收尾成 interrupted（否则永远停在那里）；
+    编排指纹仍在的可以续跑"""
     db = SessionLocal()
     try:
         count = fail_stale_running_executions(db)
         if count:
-            logger.info("[启动对账] 上次运行遗留 %s 条执行中记录，已标记为失败（可续跑）", count)
+            logger.info("[启动对账] 上次运行遗留 %s 条未结束的执行记录，已标记为已中断（可续跑）", count)
     except Exception as e:
         logger.warning("[启动对账] 处理遗留执行记录失败（忽略）: %s", e)
         db.rollback()
@@ -178,9 +185,33 @@ def _reconcile_running_executions():
         db.close()
 
 
+def _drain_executions():
+    """优雅停机时收尾在途执行（执行主管关着时无事可做：旧做法的线程池关掉就不管了）。
+    systemd 的 TimeoutStopSec 要大于宽限期（见 fin-api-test.service），否则进程会在等待中被硬杀。"""
+    if not settings.execution_supervisor:
+        return
+
+    def interrupt(execution_ids, phase):
+        db = SessionLocal()
+        try:
+            exec_domain.interrupt_executions(
+                db, execution_ids, STOPPED_IN_QUEUE if phase == "queued" else STOPPED_WHILE_RUNNING)
+        except Exception as e:
+            logger.warning("[优雅停机] 标记未结束的执行失败（忽略）: %s", e)
+        finally:
+            db.close()
+
+    outcome = get_supervisor().shutdown(grace_seconds=settings.shutdown_grace_seconds, interrupt=interrupt)
+    logger.info("[优雅停机] 执行收尾：排队中被中断 %s 条，等满 %s 秒仍未结束 %s 条",
+                outcome["queued"], settings.shutdown_grace_seconds, outcome["running"])
+
+
 @app.on_event("shutdown")
 def on_shutdown():
+    # 先停调度器（不再产生新的触发），再让执行主管收尾：停止接单 → 排队中的标成已中断
+    # → 等在途的跑完（最多 SHUTDOWN_GRACE_SECONDS 秒）→ 到点仍在跑的标成已中断
     scheduler_service.shutdown()
+    _drain_executions()
 
 
 def _cleanup_old_executions(days: int = 30):

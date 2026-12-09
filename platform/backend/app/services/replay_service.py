@@ -166,7 +166,7 @@ def resume_execution_async(db: Session, user: models.User, exec_id: int) -> mode
     """断点续跑：从首个未成功节点起，用当前配置 + 当前数据集重新真实执行。
 
     调试闭环（重放验证 → 手动同步数据集 → 续跑）：
-    - 前置校验：仅 failed 报告可续；编排结构指纹一致
+    - 前置校验：仅 failed / interrupted 报告可续；编排结构指纹一致
       （指纹只锁节点/边/接口绑定，参数配置与数据集允许变——续跑用当前值，
       正是「改完参数不用整个重跑」的核心场景）
     - 上下文：前缀成功步骤提取值 + 当前数据集行值拼成虚拟上下文注入 ${} 池
@@ -176,8 +176,9 @@ def resume_execution_async(db: Session, user: models.User, exec_id: int) -> mode
     record = crud.get_execution(db, exec_id)
     if not record:
         raise HTTPException(404, f"执行记录不存在: {exec_id}")
-    if record.status != "failed":
-        raise HTTPException(400, f"仅失败报告可续跑（当前状态: {record.status}），成功/执行中请直接执行")
+    # 失败，或进程重启 / 停机时被中断（interrupted）：两种都是「没跑完」，都可以从这里续
+    if record.status not in ("failed", "interrupted"):
+        raise HTTPException(400, f"仅失败或已中断的报告可续跑（当前状态: {record.status}），成功/执行中请直接执行")
     if not record.case_id:
         raise HTTPException(400, "记录缺少用例信息，无法续跑")
     case = crud.get_testcase(db, record.case_id)

@@ -54,8 +54,24 @@ class TestStates:
         assert _body(response) == {
             "status": "ok", "version": APP_VERSION, "db": "ok", "scheduler": "running",
             "pool": {"size": None, "checked_out": None},  # 内存 SQLite 没有连接池计数
+            "executor": {"mode": "supervisor", "queued": 0, "running": 0, "max_workers": 8, "max_queue": 200},
             "schema": {"ok": True, "missing_tables": 0, "missing_columns": 0},
         }
+
+    def test_executor_counts_come_from_the_supervisor(self, sqlite_backend, monkeypatch):
+        """排队 / 在跑条数是实时的：一眼看出是不是排满了（只给数字，健康检查免登录）"""
+        from app.runtime import launch
+        supervisor = launch.get_supervisor()
+        monkeypatch.setattr(supervisor, "_queued", 3)
+
+        assert _body(health())["executor"] == {
+            "mode": "supervisor", "queued": 3, "running": 0, "max_workers": 8, "max_queue": 200}
+
+    def test_legacy_mode_is_reported(self, sqlite_backend, monkeypatch):
+        """执行主管关着（退路）：没有队列可报"""
+        from dataclasses import replace
+        monkeypatch.setattr(health_module, "settings", replace(health_module.settings, execution_supervisor=False))
+        assert _body(health())["executor"] == {"mode": "legacy"}
 
     def test_schema_drift_is_degraded_but_still_200(self, sqlite_backend, monkeypatch):
         """迁移没跑到最新：部署不算失败（服务是可用的），但状态与计数要看得见"""

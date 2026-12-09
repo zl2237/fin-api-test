@@ -1,0 +1,86 @@
+"""执行的提交入口（重构路线图批次 3）。
+
+执行主管开着（EXECUTION_SUPERVISOR，默认开）：记录先以「排队中」落库，交给进程内唯一的
+有界线程池与等待队列（supervisor.py）；排到线程、真正开跑的那一刻才变成「执行中」。
+队列放不下时抛 QueueFull（429）。
+
+关着：退回旧做法——每批一个线程池，记录一建就是「执行中」。只在主管本身出问题时当退路。
+"""
+import logging
+from datetime import datetime
+
+from ..core.settings import settings
+from ..engine import runner
+from ..engine.runner import DEFAULT_CONCURRENCY, ExecutionSpec
+from ..models import ExecutionRecord
+from .supervisor import ExecutionSupervisor, QueueFull
+
+logger = logging.getLogger(__name__)
+
+_supervisor: ExecutionSupervisor | None = None
+
+
+def _mark_unstartable(spec: ExecutionSpec, error: BaseException) -> None:
+    """线程起不来的那条执行：记录还是「排队中」，却不会有线程去收尾它，当场标成失败。"""
+    from ..crud.executions import touch_case_last_exec
+
+    db = runner.SessionLocal()
+    try:
+        record = db.get(ExecutionRecord, spec.execution_id)
+        if record and record.status in ("queued", "running"):
+            record.status = "failed"
+            record.ended_at = datetime.now()
+            record.summary = {**(record.summary or {}), "error": f"执行未能启动：{error}"}
+            db.commit()
+            touch_case_last_exec(db, record)
+    except Exception:
+        logger.exception("执行 #%s 未能启动，收尾也失败了", spec.execution_id)
+    finally:
+        db.close()
+
+
+def get_supervisor() -> ExecutionSupervisor:
+    """进程内唯一的一个，第一次用到时按配置建"""
+    global _supervisor
+    if _supervisor is None:
+        _supervisor = ExecutionSupervisor(
+            max_workers=settings.max_concurrent_executions,
+            max_queue=settings.max_execution_queue,
+            run=lambda *args: runner.run_execution_background(*args),   # 调用时才取，测试可替换
+            failed=_mark_unstartable,
+        )
+    return _supervisor
+
+
+def reset_supervisor() -> None:
+    """丢掉当前这一个，下次用到时重建。给测试用：主管停机之后不再接单。"""
+    global _supervisor
+    _supervisor = None
+
+
+def submit_batch_execution(specs: list[ExecutionSpec], concurrency: int = DEFAULT_CONCURRENCY) -> None:
+    """提交一批并行执行（非阻塞）。specs 为空则什么都不做。
+
+    执行主管开着：入队；队列放不下抛 QueueFull（此时一条都没入队，记录仍是「排队中」，
+    由调用方收尾）。每批的 concurrency 是这一批自己的并发上限。
+    关着：旧做法，提交中途失败抛 runner.LaunchSubmitError。"""
+    if not specs:
+        return
+    if settings.execution_supervisor:
+        get_supervisor().submit(specs, concurrency)
+        return
+    runner.submit_batch_execution(specs, concurrency=concurrency)
+
+
+def ensure_capacity(count: int, concurrency: int) -> None:
+    """执行队列放得下 count 条（这一批的并发上限 concurrency）才继续；放不下抛 QueueFull（→ 429），
+    回滚由调用方做。
+
+    在记录已经建好、还没提交的时候调用：被拒的请求一条记录都不留——否则会留下一串
+    永远不会执行的「排队中」，还把用例的保存拦住。按这一批真正的并发上限问：
+    并发是 1 的批次只占得到 1 个线程，其余都要进队列。"""
+    if not settings.execution_supervisor:
+        return
+    supervisor = get_supervisor()
+    if not supervisor.has_room_for(count, concurrency):
+        raise QueueFull(supervisor.rejection_reason())

@@ -152,6 +152,22 @@ class DagExecutor:
                             file_fields=file_fields, timeout=timeout, headers=headers,
                             cipher_out=cipher_out)
 
+    def _finalize(self, record: models.ExecutionRecord) -> None:
+        """收尾落库。终态只在记录仍未结束时写入：终止接口、优雅停机可能已经先写了
+        terminated / interrupted（各带原因），不能被这里的汇总覆盖（审计 REL-10）。
+        例外是执行途中自己看到了终止标记——那时库里和内存里都是 terminated，把统计补上。"""
+        current = (self.db.query(models.ExecutionRecord.status)
+                   .filter(models.ExecutionRecord.id == record.id).scalar())
+        # 读不到状态（记录已被删除）：没有谁会被覆盖，照旧提交
+        if current is None or current in ("running", "queued"):
+            self.db.commit()
+            return
+        if record.status == "terminated" and current == "terminated":
+            self.db.commit()     # 执行途中自己看到了终止标记：库里和内存里一致，把统计补上
+            return
+        self.db.rollback()      # 丢开内存里的汇总，保住别人写入的终态
+        self.db.refresh(record)
+
     # ---------- 执行入口 ----------
     def _terminated(self, execution_id: int) -> bool:
         """查询手动终止标记（每步后 sink 已 commit，本查询开新事务能看到
@@ -275,7 +291,7 @@ class DagExecutor:
                 record.summary["contract_gaps"] = self._contract_gaps
         finally:
             record.ended_at = datetime.now()
-            self.db.commit()
+            self._finalize(record)
             # 用例列表「最近执行」回写（统计列，失败静默不影响收尾）
             touch_case_last_exec(self.db, record)
             if self.db_client:

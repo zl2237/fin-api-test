@@ -52,6 +52,7 @@ DELAYED_IMPORT_BASELINE = {
     "app/engine/runner.py": 2,
     "app/engine/validation.py": 1,
     "app/engine/variables.py": 1,
+    "app/runtime/launch.py": 1,
     "app/main.py": 1,
     "app/routers/apis.py": 4,
     "app/routers/datasets.py": 2,

@@ -8,7 +8,8 @@ from ..auth import get_current_user
 from ..crud import executions as exec_domain
 from ..database import get_db
 from ..services.execution_launcher import (
-    build_launch_plan,
+    LaunchMember,
+    build_launch_plans,
     commit_launch,
     fail_unlaunched_records,
     resolve_launch_items,
@@ -30,14 +31,15 @@ def _validate_concurrency(concurrency: int) -> None:
 
 @router.post("/testcases/{case_id}/execute", response_model=schemas.ExecutionRecordOut)
 def execute(case_id: int, data: schemas.ExecutionCreate, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
-    """触发用例执行（异步）：立即创建 running 状态的执行记录并返回，后台线程池执行。
+    """触发用例执行（异步）：立即创建执行记录并返回（排队中），后台线程执行。
+    执行队列放不下时回 429，一条记录都不留。
     前端通过 GET /executions/{id} 轮询执行状态。
     环境严格绑定：一律用用例绑定的环境（case.env_id），请求里的 env_id 兼容忽略。
     数据集（绑定多选语义）：dataset_id 显式指定 → 该套；缺省 → 用例唯一 bound 数据集；
     绑定多套且未指定 → 400（请用执行确认面板/批量执行/方案）。"""
     if data.case_id != case_id:
         raise HTTPException(400, "case_id 不一致")
-    # 并发数要在建记录之前校验：build_launch_plan 一执行，记录就已落库为 running，
+    # 并发数要在建记录之前校验：build_launch_plans 一执行，记录就已落库，
     # 放在它后面校验的话，回 400 的同时会留下一条没有线程执行的记录（批量执行那一路就是这样修的）
     _validate_concurrency(data.concurrency)
     case = crud.get_testcase(db, case_id)
@@ -56,18 +58,25 @@ def execute(case_id: int, data: schemas.ExecutionCreate, db: Session = Depends(g
                                      "（或用批量执行/方案多套并行）")
         dataset_ids = [bounds[0].id]
     try:
-        plan = build_launch_plan(db, case, user.id,
-                                 dataset_ids=dataset_ids)
+        plan = build_launch_plans(db, user.id, [LaunchMember(case, dataset_ids)],
+                                  concurrency=data.concurrency)[0]
     except ValueError as e:
         raise HTTPException(400, str(e))
-    commit_launch([plan], concurrency=data.concurrency)
+    try:
+        commit_launch([plan], concurrency=data.concurrency)
+    except Exception as e:
+        # 提交失败：记录已落库却不会有线程执行，当场收尾（队列已满时请求本身也被拒，见 QueueFull）
+        fail_unlaunched_records(db, [plan], e)
+        raise
+    # 线程起不来的记录已被后台当场收尾：响应里给库里的真实状态，而不是提交前的「排队中」
+    db.expire_all()
     return plan.records[0]
 
 
 @router.post("/testcases/batch-execute", response_model=list[schemas.ExecutionRecordOut])
 def batch_execute(data: schemas.BatchExecutionCreate, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
-    """批量执行多个用例：为每个用例创建 running 状态的执行记录并立即返回，
-    后台线程池执行，并发数可配（concurrency=1 逐个串行，一个结束再下一个；
+    """批量执行多个用例：为每个用例创建执行记录（排队中）并立即返回，
+    后台线程执行，并发数可配（concurrency=1 逐个串行，一个结束再下一个；
     缺省 4 并行，同环境共享登录 token 防互踢）。前端可轮询各 record 状态。
     环境严格绑定：每个用例各自用绑定环境（case.env_id），批次可混环境。
     数据集（绑定多选语义）：每个用例按其全部 bound 数据集各展开一条记录，
@@ -100,21 +109,24 @@ def batch_execute(data: schemas.BatchExecutionCreate, db: Session = Depends(get_
             raise HTTPException(400, f"用例 {case.name}: {e}")
         launches.append((case, run_count))
 
-    plans = []
-    for case, run_count in launches:
-        try:
-            plans.append(build_launch_plan(db, case, user.id,
-                                           run_count=run_count))
-        except ValueError as e:
-            raise HTTPException(400, f"用例 {case.name}: {e}")
+    # 整批记录建在同一个事务里，队列按整批的条数问：后面的用例不可执行、或整批放不下（429）时
+    # 一条记录都不留。逐个用例建记录并各自提交的话，前面用例的记录会留下来
+    try:
+        plans = build_launch_plans(db, user.id,
+                                   [LaunchMember(case, None, run_count) for case, run_count in launches],
+                                   concurrency=data.concurrency)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
-    # 全部用例平铺进一个批次专用线程池（并发数 = concurrency，1 即串行）
+    # 全部用例平铺成一批交给执行主管（这一批的并发上限 = concurrency，1 即串行）
     try:
         commit_launch(plans, concurrency=data.concurrency)
     except Exception as e:
-        # 提交线程池失败（如线程数耗尽）：记录已经落库为 running 却没有线程会执行，当场收尾
+        # 提交失败（如线程数耗尽）：记录已经落库却没有线程会执行，当场收尾
         fail_unlaunched_records(db, plans, e)
         raise
+    # 线程起不来的记录已被后台当场收尾：响应里给库里的真实状态，而不是提交前的「排队中」
+    db.expire_all()
     return [record for plan in plans for record in plan.records]
 
 
@@ -194,7 +206,7 @@ def get_execution(exec_id: int, db: Session = Depends(get_db), user: models.User
 
 @router.post("/executions/{exec_id}/terminate", response_model=schemas.ExecutionRecordOut)
 def terminate_execution(exec_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
-    """手动终止执行。
+    """手动终止执行（排队中或执行中的记录）。
 
     两类场景统一入口：
     - 僵尸记录：进程重启致后台线程丢失，记录永远停在 running——直接落 terminated
@@ -205,8 +217,8 @@ def terminate_execution(exec_id: int, db: Session = Depends(get_db), user: model
     obj = crud.get_execution(db, exec_id)
     if not obj:
         raise HTTPException(404, "执行记录不存在")
-    if obj.status != "running":
-        raise HTTPException(400, "仅运行中的执行可终止")
+    if obj.status not in ("running", "queued"):
+        raise HTTPException(400, "仅排队中或执行中的记录可终止")
     obj.status = "terminated"
     obj.ended_at = datetime.now()
     obj.summary = {**(obj.summary or {}),
@@ -214,11 +226,11 @@ def terminate_execution(exec_id: int, db: Session = Depends(get_db), user: model
     cascaded = 0
     cascade_records: list[models.ExecutionRecord] = []
     if obj.plan_id:
-        # 同方案其余 running 记录连带终止（含 combo 并行兄弟与 chain 未轮到的成员）
+        # 同方案其余未结束的记录连带终止（含 combo 并行兄弟与 chain 未轮到的成员）
         for child in (db.query(models.ExecutionRecord)
                       .filter(models.ExecutionRecord.plan_id == obj.plan_id,
                               models.ExecutionRecord.id != exec_id,
-                              models.ExecutionRecord.status == "running").all()):
+                              models.ExecutionRecord.status.in_(("running", "queued"))).all()):
             child.status = "terminated"
             child.ended_at = datetime.now()
             child.summary = {**(child.summary or {}), "error": "方案成员执行被手动终止，连带终止"}

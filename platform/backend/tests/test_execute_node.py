@@ -13,7 +13,7 @@ from app.engine.events import StepResult
 
 
 class FakeDb:
-    """最小 Session 替身：支持 query().filter().first() 链式调用"""
+    """最小 Session 替身：支持 query().filter().first() / .scalar() 链式调用（scalar 恒 None）"""
 
     def __init__(self, first_results: list[Any] | None = None):
         # first_results 按查询顺序依次弹出；空则返回 None
@@ -30,6 +30,9 @@ class FakeDb:
 
             def first(self):
                 return db._firsts.pop(0) if db._firsts else None
+
+            def scalar(self):
+                return None
 
         return _Q()
 

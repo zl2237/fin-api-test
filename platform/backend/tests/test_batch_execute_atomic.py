@@ -115,7 +115,7 @@ class TestBatchExecuteValidateFirst:
             schemas.BatchExecutionCreate(case_ids=[a.id, b.id], counts=[2, 1], concurrency=2), db, user)
 
         assert [r.case_id for r in returned] == [a.id, a.id, b.id]
-        assert {r.status for r in _records(db)} == {"running"}
+        assert {r.status for r in _records(db)} == {"queued"}   # 先排队，真正开跑才变执行中
         assert len(launched) == 1 and launched[0][1] == 2  # 一次提交，并发数透传
         assert sum(len(plan.records) for plan in launched[0][0]) == 3
 
@@ -179,17 +179,32 @@ class _PoolOutOfThreads:
         self.shutdown_calls += 1
 
 
+@pytest.fixture()
+def legacy_pool(monkeypatch):
+    """执行主管关着（EXECUTION_SUPERVISOR=false）：退回「每批一个线程池」的旧做法。
+    下面几条测的就是这条退路——记录一建就是 running，提交中途可能失败"""
+    from dataclasses import replace
+
+    from app.core.settings import settings
+    from app.crud import executions as exec_domain
+    from app.runtime import launch
+
+    legacy = replace(settings, execution_supervisor=False)
+    monkeypatch.setattr(exec_domain, "settings", legacy)  # 记录初始状态
+    monkeypatch.setattr(launch, "settings", legacy)       # 提交走旧线程池
+
+
 class TestSubmitFailsMidway:
     """提交进行到一半失败：已提交的记录有线程在跑，只收尾没提交的那些。
 
     此前只要提交抛错，整批记录（包括已经在执行的）都被标成失败。"""
 
     @pytest.mark.parametrize("submitted,expected", [
-        (1, ["running", "failed", "failed"]),
+        (1, ["running", "failed", "failed"]),      # 已提交的有线程在跑：不动
         (2, ["running", "running", "failed"]),
         (0, ["failed", "failed", "failed"]),  # 一条都没提交出去：整批收尾
     ])
-    def test_only_records_never_submitted_are_failed(self, db, user, env, monkeypatch, submitted, expected):
+    def test_only_records_never_submitted_are_failed(self, db, user, env, legacy_pool, monkeypatch, submitted, expected):
         cases = [_case(db, env, name) for name in ("用例A", "用例B", "用例C")]
         pool = _PoolOutOfThreads(submitted)
         monkeypatch.setattr(runner, "ThreadPoolExecutor", lambda **kwargs: pool)
@@ -206,7 +221,7 @@ class TestSubmitFailsMidway:
             assert record.ended_at is not None
         assert pool.shutdown_calls == 1  # 中途失败也要关闭线程池，否则它永远不会被回收
 
-    def test_submit_error_keeps_the_cause_for_callers(self, db, user, env, monkeypatch):
+    def test_submit_error_keeps_the_cause_for_callers(self, db, user, env, legacy_pool, monkeypatch):
         """调用方按 RuntimeError 处理提交失败：包装后类型不变、原因不丢"""
         case = _case(db, env, "用例A")
         monkeypatch.setattr(runner, "ThreadPoolExecutor", lambda **kwargs: _PoolOutOfThreads(0))

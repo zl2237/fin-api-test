@@ -76,18 +76,22 @@ class TestRunPlan:
 
     @pytest.fixture
     def stubbed(self, monkeypatch):
-        """全发射链路打桩：build 记录 kwargs 返回假 plan，commit 记录 (plans, concurrency)"""
+        """全发射链路打桩：build 按成员返回假 plan 并记下每个成员的参数，commit 记录 (plans, concurrency)"""
         built, committed = [], []
 
-        def fake_build(db, case, user_id, **kw):
-            rec = SimpleNamespace(id=100 + len(built), case_id=case.id)
-            built.append({"case_id": case.id, "user_id": user_id, **kw})
-            return SimpleNamespace(records=[rec], specs=[SimpleNamespace()])
+        def fake_build(db, user_id, members, *, concurrency, trigger_type, plan_id):
+            plans = []
+            for member in members:
+                rec = SimpleNamespace(id=100 + len(built), case_id=member.case.id)
+                built.append({"case_id": member.case.id, "user_id": user_id, "dataset_ids": member.dataset_ids,
+                              "run_count": member.run_count, "trigger_type": trigger_type, "plan_id": plan_id})
+                plans.append(SimpleNamespace(records=[rec], specs=[SimpleNamespace()]))
+            return plans
 
         def fake_commit(plans, concurrency):
             committed.append((list(plans), concurrency))
 
-        monkeypatch.setattr(plan_executor, "build_launch_plan", fake_build)
+        monkeypatch.setattr(plan_executor, "build_launch_plans", fake_build)
         monkeypatch.setattr(plan_executor, "commit_launch", fake_commit)
         monkeypatch.setattr(plan_executor, "_spawn_plan_notify_watcher", lambda *a: None)
         return SimpleNamespace(built=built, committed=committed)
