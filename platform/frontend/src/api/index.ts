@@ -335,7 +335,7 @@ export interface ExecutionSummary {
   total?: number
   passed?: number
   failed?: number
-  leftover?: number     // DAG：上游失败未执行的节点数
+  leftover?: string[]   // DAG：没执行到的节点 id（上游失败、被终止，或被重启 / 停机打断），按执行顺序；断点续跑从它的第一个起
   error?: string        // 执行级错误（登录失败/环境异常/兜底异常）
   contract_gaps?: Record<string, ContractGaps>  // node_id → 契约缺口（红线只标注不删）
 }

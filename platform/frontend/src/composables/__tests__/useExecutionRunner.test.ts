@@ -179,7 +179,23 @@ describe('useExecutionRunner', () => {
     expect(ElMessage.warning).not.toHaveBeenCalledWith(expect.stringContaining('项未通过'))
   })
 
-  it('refreshWhileRunning：fetcher 返回 true 继续 / false 停止 / 抛错静默停止 / stop() 主动终止', async () => {
+  it('refreshWhileRunning：fetcher 抛错不算停——服务重启那几秒接口不通，恢复后接着刷；连续失败到上限才停', async () => {
+    const { result } = withSetup(() => useExecutionRunner())
+    const flaky = vi.fn()
+      .mockRejectedValueOnce(new Error('502 Bad Gateway'))
+      .mockRejectedValueOnce(new Error('connect ECONNREFUSED'))
+      .mockResolvedValueOnce(true)                 // 服务回来了：失败计数归零
+      .mockRejectedValueOnce(new Error('502'))
+      .mockRejectedValueOnce(new Error('502'))
+      .mockRejectedValueOnce(new Error('502'))     // 连续第 3 次：到上限，停
+    result.refreshWhileRunning(flaky, { interval: 10, maxFailures: 3 })
+
+    await vi.advanceTimersByTimeAsync(10 * 12)
+
+    expect(flaky).toHaveBeenCalledTimes(6)
+  })
+
+  it('refreshWhileRunning：fetcher 返回 true 继续 / false 停止 / 抛错到上限即停 / stop() 主动终止', async () => {
     const { result } = withSetup(() => useExecutionRunner())
     const fetcher = vi.fn().mockResolvedValue(true)
     const stop = result.refreshWhileRunning(fetcher, { interval: 10 })
@@ -198,9 +214,9 @@ describe('useExecutionRunner', () => {
     expect(ending).toHaveBeenCalledTimes(1)
 
     const failing = vi.fn().mockRejectedValue(new Error('x'))
-    result.refreshWhileRunning(failing, { interval: 10 })
+    result.refreshWhileRunning(failing, { interval: 10, maxFailures: 1 })
     await vi.advanceTimersByTimeAsync(30)
-    expect(failing).toHaveBeenCalledTimes(1)
+    expect(failing).toHaveBeenCalledTimes(1)      // 上限设成 1：一次失败就停
   })
 
   describe('runPlanWithFeedback（方案一键执行批量轮询）', () => {

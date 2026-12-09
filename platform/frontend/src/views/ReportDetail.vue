@@ -512,19 +512,24 @@ const unsuccessful = computed(() => {
   const s = record.value?.status
   return s === 'failed' || s === 'interrupted'
 })
-/** 有可续的起点才给「断点续跑」：排队时被中断的记录一步都没跑（没有步骤、也没有未执行节点），只能重新执行 */
-// 未执行节点在后端是节点 id 列表；类型里标成了 number，两种都认
-function hasLeftover(value: unknown): boolean {
-  return Array.isArray(value) ? value.length > 0 : Number(value ?? 0) > 0
-}
-const resumable = computed(() => (record.value?.steps?.length ?? 0) > 0 || hasLeftover(record.value?.summary?.leftover))
+/**
+ * 有可续的起点才给「断点续跑」，口径与后端一致：
+ * - 摘要里有「未执行节点」清单（执行线程收尾时写；被重启 / 停机打断的由停机流程补算）→ 清单非空才可续
+ * - 摘要里没有这份清单（老报告、登录就失败的那种）→ 看有没有没通过的步骤（续跑从它起）
+ * 排队时被中断的记录一步都没跑：两样都没有，只能重新执行
+ */
+const resumable = computed(() => {
+  const leftover = record.value?.summary?.leftover
+  if (Array.isArray(leftover)) return leftover.length > 0
+  return (record.value?.steps ?? []).some((s) => s.status !== 'success')
+})
 const resuming = ref(false)
 async function onResume() {
   const id = Number(route.params.id)
   if (!id || !record.value) return
   try {
     await ElMessageBox.confirm(
-      '从首个失败节点按当前配置与数据集续跑，成功节点不重跑，结果覆盖本记录。',
+      '从首个未通过的节点按当前配置与数据集续跑，已通过的节点不重跑，结果覆盖本记录。',
       '断点续跑',
       { type: 'warning', confirmButtonText: '续跑', cancelButtonText: '取消' },
     )
@@ -570,11 +575,14 @@ async function onTerminate() {
   const id = Number(route.params.id)
   if (!id || !record.value) return
   try {
-    // 排队中的记录还没开始跑：没有在途请求，终止即整条不再执行——后果确认按状态如实描述
+    // 后果确认按实际情况列全：排队中的记录还没开始跑，没有在途请求；
+    // 方案成员会连带终止同方案其余成员——批量执行时多数成员都在排队，从任何一个成员的报告页点终止都是整批停
+    const inPlan = !!record.value.plan_id
+    const scope = inPlan ? '同方案其余排队中 / 执行中的成员一并终止。' : ''
     await ElMessageBox.confirm(
       record.value.status === 'queued'
-        ? '本次执行仍在排队、尚未开始，终止后将不再执行。'
-        : '确认终止本次执行？正在运行的请求不会被强杀，剩余节点/成员将不再执行。',
+        ? `本次执行仍在排队、尚未开始，终止后将不再执行。${scope}`
+        : `确认终止本次执行？正在运行的请求不会被强杀，剩余节点将不再执行。${scope}`,
       '终止执行',
       { type: 'warning', confirmButtonText: '终止', cancelButtonText: '取消' },
     )
@@ -938,14 +946,17 @@ function schedulePollIfRunning() {
   stopPolling()
   if (!isExecutionActive(record.value?.status)) return
   stopRefresh = runner.refreshWhileRunning(async () => {
-    await load(true)
-    return false // load(true) 完成后会再调 schedulePollIfRunning，由它决定续排与否
+    // 成功：load 内部会再调 schedulePollIfRunning（它会先停掉本循环），由它决定续排与否，这里返回 false。
+    // 失败：保留已有数据，本循环下一拍再试——服务重启的那几秒接口不通，一次失败就停的话，
+    // 页面会一直停在「执行中」，再也刷不到重启之后的「已中断」（连续失败的上限由循环兜底）
+    return !(await load(true))
   }, { interval: 3000 })
 }
 
-async function load(silent = false) {
+/** 加载报告。返回是否成功——静默轮询靠它决定下一拍还要不要试 */
+async function load(silent = false): Promise<boolean> {
   const id = Number(route.params.id)
-  if (!id) return
+  if (!id) return false
   if (!silent) {
     loading.value = true
     loadError.value = ''
@@ -958,9 +969,11 @@ async function load(silent = false) {
       currentStepId.value = (firstFailed ?? steps.value[0]).id
     }
     schedulePollIfRunning()
+    return true
   } catch (e: any) {
     // 静默轮询失败不清已有数据、不打错误块（瞬时网络抖动）；首次加载失败才展示错误块 + 重试
     if (!silent) loadError.value = e?.message || '加载失败'
+    return false
   } finally {
     if (!silent) loading.value = false
   }

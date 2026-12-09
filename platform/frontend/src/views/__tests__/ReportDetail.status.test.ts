@@ -211,10 +211,94 @@ describe('ReportDetail 报告页执行状态', () => {
     expect(button(div, '重新执行')).toBeDefined()
   })
 
-  it('只有未执行节点、没有失败步骤的报告：有起点（leftover），可续', async () => {
+  it('一步都没落库就被打断、但摘要里有未执行节点（停机时补算的）：可续，续跑从第一个节点起', async () => {
     const { div } = await mountReport(
       rec('interrupted', { steps: [], summary: { error: '服务停止时执行未结束', leftover: ['n1'] } }),
     )
+    expect(button(div, '断点续跑')).toBeDefined()
+  })
+
+  /** 一个成功的步骤（形状从简）：被打断的执行里，已落库的步骤几乎都是这种 */
+  const successStep = (nodeId: string) => ({ ...failedStep, node_id: nodeId, api_name: nodeId, status: 'success' })
+
+  it('多步用例跑到一半被打断（发版、重启，最常见的情形）：已落库的步骤都是成功的，摘要里有补算的未执行节点 → 可续', async () => {
+    const { div } = await mountReport(rec('interrupted', {
+      steps: [successStep('n1'), successStep('n2')],
+      summary: { error: '服务停止时执行未结束，被中断', total: 3, passed: 2, failed: 1, leftover: ['n3'] },
+    }))
+    expect(button(div, '断点续跑')).toBeDefined()
+    expect(button(div, '重新执行')).toBeDefined()
+    expect(errorBanner(div)?.textContent).toContain('执行中断原因：服务停止时执行未结束，被中断')
+  })
+
+  it('节点都跑完了才被打断：没有未执行的节点，不给「断点续跑」', async () => {
+    const { div } = await mountReport(rec('interrupted', {
+      steps: [successStep('n1'), successStep('n2')],
+      summary: { error: '服务停止时执行未结束，被中断', total: 2, passed: 2, failed: 0, leftover: [] },
+    }))
+    expect(button(div, '断点续跑')).toBeUndefined()
+    expect(button(div, '重新执行')).toBeDefined()
+  })
+
+  it('登录就失败的报告（没有步骤、摘要里也没有未执行节点清单）：点了续跑后端只会回 400，不给入口', async () => {
+    const { div } = await mountReport(
+      rec('failed', { steps: [], summary: { total: 0, passed: 0, failed: 1, error: '登录超时' } }),
+    )
+    expect(button(div, '断点续跑')).toBeUndefined()
+    expect(errorBanner(div)?.textContent).toContain('执行失败原因：登录超时')
+    expect(button(div, '重新执行')).toBeDefined()
+  })
+
+  it('方案成员点「终止」：确认文案列全连带范围（批量执行时多数成员都在排队，从任何一个成员的报告页终止都是整批停）', async () => {
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue(undefined as never)
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({}) as any)
+    const done = rec('terminated', { plan_id: 5, summary: { error: '用户 u 手动终止' } })
+    mockedTerminate.mockResolvedValue(done)
+    mockedReport.mockResolvedValue(done)
+    const { div } = await mountReport(rec('queued', { plan_id: 5 }))
+
+    button(div, '终止')!.click()
+    await waitFor(() => confirm.mock.calls.length === 1)
+
+    expect(confirm.mock.calls[0][0]).toBe('本次执行仍在排队、尚未开始，终止后将不再执行。同方案其余排队中 / 执行中的成员一并终止。')
+  })
+
+  it('不属于方案的记录点「终止」：确认文案只说这一次执行', async () => {
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue(new Error('cancel') as never)
+    const { div } = await mountReport(rec('running'))
+
+    button(div, '终止')!.click()
+    await waitFor(() => confirm.mock.calls.length === 1)
+
+    expect(confirm.mock.calls[0][0]).toBe('确认终止本次执行？正在运行的请求不会被强杀，剩余节点将不再执行。')
+  })
+
+  it('静默刷新失败不打断轮询：服务重启那几秒接口不通，恢复后能刷到「已中断」', async () => {
+    // 页面把「还要不要刷」交给循环：这里拿到页面注册的 fetcher 手动驱动（循环本身的重试见 useExecutionRunner 的测试）
+    const fetchers: Array<() => Promise<boolean>> = []
+    runner.refreshWhileRunning.mockImplementation((fetcher: () => Promise<boolean>) => {
+      fetchers.push(fetcher)
+      return runner.stop
+    })
+    const { div, vm } = await mountReport(rec('running'))
+    expect(fetchers).toHaveLength(1)
+
+    // 这一拍接口不通（重启中，502）：保留已有数据，让循环下一拍再试
+    mockedReport.mockRejectedValueOnce(new Error('502 Bad Gateway'))
+    expect(await fetchers[0]()).toBe(true)
+    expect((vm.$.setupState.record as any).status).toBe('running')
+    expect(fetchers).toHaveLength(1)                      // 失败不另起循环
+    expect(vm.$.setupState.loadError).toBe('')            // 静默刷新失败不弹错误块
+
+    // 服务恢复：刷到重启之后的「已中断」——成功时交给 load 重新决定（它会先停掉本循环）
+    mockedReport.mockResolvedValueOnce(rec('interrupted', {
+      steps: [successStep('n1')],
+      summary: { error: '服务停止时执行未结束，被中断', total: 2, passed: 1, failed: 1, leftover: ['n2'] },
+    }))
+    expect(await fetchers[0]()).toBe(false)
+    expect(runner.stop).toHaveBeenCalled()
+    expect((vm.$.setupState.record as any).status).toBe('interrupted')
+    expect(banner(div)).toBeNull()
     expect(button(div, '断点续跑')).toBeDefined()
   })
 

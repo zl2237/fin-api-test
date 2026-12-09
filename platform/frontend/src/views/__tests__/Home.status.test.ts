@@ -26,13 +26,17 @@ const mockedSummary = vi.mocked(homeApi.summary)
 const memStore = new Map<string, string>()
 
 const EXECS = [
-  { id: 1, case_id: 1, case_name: '中断用例', status: 'interrupted', summary: { total: 5, passed: 3 } },
+  // 跑到一半被打断（发版、重启）：停机流程在中断时补算了「跑到哪了」，摘要里带通过数与未执行的节点
+  { id: 1, case_id: 1, case_name: '中断用例', status: 'interrupted',
+    summary: { error: '服务停止时执行未结束，被中断', total: 5, passed: 3, failed: 2, leftover: ['n4', 'n5'] } },
   { id: 2, case_id: 2, case_name: '排队用例', status: 'queued', summary: {} },
   { id: 3, case_id: 3, case_name: '执行用例', status: 'running', summary: { total: 8 } },
   { id: 4, case_id: 4, case_name: '失败用例', status: 'failed', summary: { total: 4, passed: 2 } },
   { id: 5, case_id: 5, case_name: '通过用例', status: 'success', summary: { total: 4, passed: 4 } },
   // 第 4 层起进「更早」紧凑行：行内的状态点/摘要与卡片同一套状态 class
-  { id: 6, case_id: 6, case_name: '行内中断', status: 'interrupted', summary: { total: 2, passed: 1 } },
+  // 排队时被中断：一步都没跑，摘要里只有原因、没有汇总数
+  { id: 6, case_id: 6, case_name: '行内中断', status: 'interrupted',
+    summary: { error: '服务停止时仍在排队，未开始执行' } },
 ]
 
 /** 轮询等待条件成立：首屏加载经多拍宏任务，固定拍会提前断言（慢机预留充足余量） */
@@ -115,7 +119,7 @@ describe('Home 最近执行卡片状态', () => {
     expect(summaryText(queued)).toBe('排队中')
   })
 
-  it('已中断（interrupted）：挂 is-interrupted（灰底红条的样式钩子）、不带旋转图标、摘要按失败着色', async () => {
+  it('已中断（interrupted）：挂 is-interrupted（灰底红条的样式钩子）、不带旋转图标；跑到一半被打断的显示 通过数/总数', async () => {
     const { div } = await mountHome()
     const broken = card(div, 'is-interrupted')
     expect(broken).not.toBeNull()
@@ -123,13 +127,16 @@ describe('Home 最近执行卡片状态', () => {
     expect(broken?.querySelector('.exec-dot.is-interrupted')).not.toBeNull()
     expect(broken?.querySelector('.exec-summary.is-interrupted')?.textContent?.trim()).toBe('3/5')
 
-    // 「更早」紧凑行走同一套状态 class
-    const row = div.querySelector<HTMLElement>('.exec-row .exec-dot.is-interrupted')
-    expect(row).not.toBeNull()
-    expect(row?.closest('.exec-row')?.querySelector('.exec-summary.is-interrupted')?.textContent?.trim()).toBe('1/2')
-
     // 欢迎条「上次执行」的结论文案
     expect(div.querySelector('.last-status.is-interrupted')?.textContent?.trim()).toBe('已中断')
+  })
+
+  it('排队时被中断（摘要里只有原因、没有汇总数）：卡面只报「已中断」，不显示误导的红色「0/0」', async () => {
+    const { div } = await mountHome()
+    // 「更早」紧凑行走同一套状态 class；卡面没有状态文字，那个 0/0 看起来像「一步都没通过」，其实是一步都没跑
+    const row = div.querySelector<HTMLElement>('.exec-row .exec-dot.is-interrupted')
+    expect(row).not.toBeNull()
+    expect(row?.closest('.exec-row')?.querySelector('.exec-summary.is-interrupted')?.textContent?.trim()).toBe('已中断')
   })
 
   it('既有状态不回归：执行中旋转 + 总步数；失败/通过显示 通过数/总数', async () => {

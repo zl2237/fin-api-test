@@ -427,7 +427,9 @@ function execListParams(): ExecListParams | null {
 }
 
 function startAutoRefresh() {
-  if (stopRefresh) return
+  // 上一个循环可能已经自己停了（连续失败到上限）：先收掉它的句柄，否则这里直接 return，列表里
+  // 明明还有进行中的记录、用户点了「查询」也不会再自动刷新
+  stopAutoRefresh()
   stopRefresh = runner.refreshWhileRunning(async () => {
     const params = execListParams()
     if (!params) return true // 无项目上下文：跳过本轮，继续观察

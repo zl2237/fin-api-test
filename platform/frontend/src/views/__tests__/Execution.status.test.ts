@@ -103,12 +103,27 @@ afterEach(() => {
 })
 
 describe('Execution 执行记录状态', () => {
+  it('自动刷新循环自己停了之后（连续失败到上限），手动「查询」会重新启动它', async () => {
+    mockedList.mockResolvedValue({ items: [rec(1, 'queued')], total: 1 })
+    const { vm } = await mountList()
+    await waitFor(() => mockedList.mock.calls.length > 0)
+    expect(runner.refreshWhileRunning).toHaveBeenCalledTimes(1)
+    // 那个循环之后自己停了（替身没有内部状态：页面手里留着它的句柄，就是替身返回的那个 stop）
+    await vm.$.setupState.load()
+
+    expect(runner.stop).toHaveBeenCalledTimes(1)                 // 旧句柄先收掉
+    expect(runner.refreshWhileRunning).toHaveBeenCalledTimes(2)  // 新循环起来了
+  })
+
   it('状态筛选：含「已中断」「排队中」，顺序 通过 → 失败 → 已中断 → 已终止 → 排队中 → 执行中', async () => {
     mockedList.mockResolvedValue({ items: [], total: 0 })
     const { div } = await mountList()
-    await waitFor(() => !!div.querySelector('.el-select__wrapper'))
-    // 下拉收起时选项还没渲染：点开再读
-    div.querySelector<HTMLElement>('.el-select__wrapper')!.click()
+    await waitFor(() => !!div.querySelector('.el-select'))
+    // 筛选项有好几个下拉：按占位文字找到「状态」那个再点开（点第一个是项目下拉）
+    const statusSelect = [...div.querySelectorAll<HTMLElement>('.el-select')]
+      .find((s) => s.querySelector('.el-select__placeholder')?.textContent?.trim() === '状态')
+    expect(statusSelect).toBeDefined()
+    statusSelect!.querySelector<HTMLElement>('.el-select__wrapper')!.click()
     await waitFor(() => document.body.querySelectorAll('.el-select-dropdown__item').length >= 6)
     const labels = [...document.body.querySelectorAll('.el-select-dropdown__item')].map((li) => li.textContent?.trim())
     expect(labels).toEqual(['通过', '失败', '已中断', '已终止', '排队中', '执行中'])

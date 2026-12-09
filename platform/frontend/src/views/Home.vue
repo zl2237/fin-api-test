@@ -267,11 +267,13 @@ const arrivedId = ref<number | null>(null)
 let arrivedTimer: ReturnType<typeof setTimeout> | null = null
 
 /** 卡片摘要：进行中结果未出——排队中连总步数都还没有（卡面无状态文字，直接报状态）；
- *  执行中只报总步数；已结束报 通过数/总数 */
+ *  执行中只报总步数；已结束报 通过数/总数。已结束却没有汇总数的（排队时被中断、登录就失败）同样只报状态：
+ *  那个红色的「0/0」看起来像「一步都没通过」，其实是一步都没跑 */
 function execSummaryText(r: HomeRecentExec): string {
   if (r.status === 'queued') return statusText(r.status)
   if (isExecutionActive(r.status)) return `${r.summary?.total ?? '?'} 步`
-  return `${r.summary?.passed ?? 0}/${r.summary?.total ?? 0}`
+  if (r.summary?.total == null) return statusText(r.status)
+  return `${r.summary.passed ?? 0}/${r.summary.total}`
 }
 
 function onDeckCard(r: HomeRecentExec) {
@@ -551,7 +553,7 @@ function openGuide() {
    颜色是唯一的状态信号。灰底取「被外力停下」之意（同已终止），红条红字保留「未通过」 */
 .deck-card.is-interrupted {
   border-color: color-mix(in srgb, var(--app-danger) 45%, var(--app-border));
-  background: color-mix(in srgb, var(--app-text-faint) 8%, var(--app-card-solid));
+  background: color-mix(in srgb, var(--app-text-faint) 10%, var(--app-card-solid));
 }
 .deck-card.is-interrupted::before { background: var(--app-danger); }
 .deck-card.is-terminated {
