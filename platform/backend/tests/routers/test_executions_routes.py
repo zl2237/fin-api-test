@@ -263,9 +263,9 @@ class TestExecuteSingleCase:
 
         assert response.status_code == 400
         assert response.json() == {"detail": "并发数须在 1~16 之间"}
-        assert launches == []  # 参数不合法：没有任何东西交给线程池
-        # 已知问题（未修）：这里的校验发生在建记录之后，库里会留下一条没人执行的 running 记录；
-        # 修好之后可以把断言收紧为「零记录」。
+        # 参数不合法：没有任何东西交给线程池，也不留记录——记录建好之后才校验的话，
+        # 会留下一条没有线程执行的 running 记录（拦住用例保存 6 小时；批量执行曾出过同一类问题）
+        assert launches == [] and _stored_records(app_client) == []
 
     @pytest.mark.parametrize("concurrency", [1, 16])
     def test_concurrency_is_passed_on_to_the_pool(self, app_client, world, launches, concurrency):
@@ -1091,7 +1091,8 @@ class TestTerminateExecution:
             db.flush()
             records = []
             for case, status in ((a, "running"), (b, "running"), (a, "success")):
-                record = models.ExecutionRecord(case_id=case.id, env_id=env.id, status=status, plan_id=plan.id)
+                record = models.ExecutionRecord(case_id=case.id, env_id=env.id, status=status, plan_id=plan.id,
+                                                summary={"passed": 3} if status == "running" else None)
                 db.add(record)
                 db.flush()
                 records.append(record.id)
@@ -1102,7 +1103,9 @@ class TestTerminateExecution:
         response = app_client.client.post(TERMINATE.format(target))
 
         assert response.status_code == 200
-        assert response.json()["summary"]["cascaded"] == 1
+        # 原有的汇总字段保留（终止本身还会往里写），连带终止的条数追加进去
+        summary = response.json()["summary"]
+        assert (summary["passed"], summary["cascaded"]) == (3, 1)
         with app_client.factory() as db:
             assert db.get(models.ExecutionRecord, target).status == "terminated"
             cascaded = db.get(models.ExecutionRecord, sibling)
