@@ -30,10 +30,12 @@ npm install && npm run dev   # http://localhost:5173
 python scripts/check_lock.py                    # 改过依赖？锁文件要覆盖 requirements.txt 且带哈希
 
 # platform/backend 下
-python -m pytest tests -q                 # 全量 fake-db 单测（内存 SQLite，开外键约束）
 python -m ruff check --select F .
 python -m mypy app
 python ../../scripts/export_openapi.py --check   # 接口有变动：去掉 --check 重新导出并提交 openapi.json
+python -m pytest tests -q --cov=app --cov-report=   # 全量 fake-db 单测 + 覆盖率数据（下面两条卡门槛，与 CI 同值）
+python -m coverage report --skip-covered --fail-under=93                         # 整体覆盖率，只升不降
+python -m coverage report --include="*/routers/*" --skip-covered --fail-under=99  # 路由层覆盖率，只升不降
 
 # platform/frontend 下
 npx vue-tsc --noEmit
@@ -55,6 +57,11 @@ npm run test
   请求组装（`engine/prepare_request.py`）、参数四来源解析（`engine/param_resolver.py`）、
   拓扑排序（`engine/topo.py`）各只有一份实现
 - 引擎不反向 import 路由层；`StepResult` 事件经 `ExecutionSink` 落库，引擎可脱离 DB 测试
+- 现有违规按文件登记基线、只许减少（`tests/test_architecture.py`）：`print`、函数内延迟 import、
+  路由直接写库、`engine` 依赖 `services` / `crud`、`crud` 依赖 `services`。新增会让测试失败，变少了按提示调低基线
+- `app/` 直接 import 的第三方包必须写进 `platform/backend/requirements.txt`（`tests/test_lock_file.py` 守着）
+- 路由层测试放 `tests/routers/`，用 `app_client` 夹具走真实应用。会在后台跑的调用（提交执行、重放、续跑、
+  定时任务）必须用替身截断：`conftest.py` 不许测试留下还在跑的线程（Linux 上那是整个测试进程段错误）
 - 涉及数据库结构变更：新增 Alembic 迁移，并保证全新库可直接初始化
 
 ## 提交规范

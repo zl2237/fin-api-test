@@ -26,7 +26,7 @@
 
 ```
 lint（backend-lint: ruff + 依赖锁文件体检；
-      backend-check: 按锁文件带哈希装依赖 → mypy blocking → pytest 全量 blocking（带覆盖率）→ openapi.json 漂移检查；
+      backend-check: 按锁文件带哈希装依赖 → mypy blocking → pytest 全量 blocking → 覆盖率门槛（整体 ≥ 93%、路由层 ≥ 99%，只升不降）→ openapi.json 漂移检查；
       frontend-lint: vue-tsc + vitest，含组件挂载级测试；
       backend-audit / frontend-audit: 依赖漏洞审计，只报告不阻塞）
   → build（vue-tsc + vite build，产物 dist 归档）

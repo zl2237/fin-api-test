@@ -97,8 +97,11 @@ backend-check:
     - pip install -r requirements-dev.txt -i $PIP_INDEX
     # 类型检查（2026-10-10 起 0 错误基线，回归即阻塞部署）
     - mypy app
-    # 后端全量单测（fake-db，不依赖真实 MySQL）；覆盖率口径见 .coveragerc
-    - python -m pytest tests -q --cov=app --cov-report=term
+    # 后端全量单测（fake-db，不依赖真实 MySQL）。覆盖率有门槛、只升不降：整体一个数、路由层单独一个数。
+    # pytest 只留数据文件，报告和门槛由后面的 coverage 命令出；要调高门槛先在本地跑出实际值
+    - python -m pytest tests -q --cov=app --cov-report=
+    - python -m coverage report --skip-covered --fail-under=93
+    - python -m coverage report --include="*/routers/*" --skip-covered --fail-under=99
     # 接口文档入库：接口有变动而没重新导出 openapi.json 时失败
     - python ../../scripts/export_openapi.py --check
   rules:

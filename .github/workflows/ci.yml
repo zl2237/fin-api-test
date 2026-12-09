@@ -44,10 +44,13 @@ jobs:
       - run: pip install -r requirements-dev.txt
       # fake-db 单测不依赖真实 MySQL；环境变量仅为通过模块导入校验
       # 覆盖率口径见 platform/backend/.coveragerc（仅统计 app 包）
-      - run: python -m pytest tests -q --cov=app --cov-report=term
+      - run: python -m pytest tests -q --cov=app --cov-report=
         env:
           DB_PASSWORD: ci-dummy
           JWT_SECRET_KEY: ci-dummy
+      # coverage thresholds (overall + router layer), ratchet upward only; same values as .gitlab-ci.yml
+      - run: python -m coverage report --skip-covered --fail-under=93
+      - run: python -m coverage report --include="*/routers/*" --skip-covered --fail-under=99
       # 接口文档入库：接口有变动而没重新导出 openapi.json 时失败
       - run: python ../../scripts/export_openapi.py --check
 
