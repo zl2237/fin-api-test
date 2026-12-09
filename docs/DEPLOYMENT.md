@@ -27,11 +27,12 @@
 ```
 lint（backend-lint: ruff + 依赖锁文件体检；
       backend-check: 按锁文件带哈希装依赖 → mypy blocking → pytest 全量 blocking → 覆盖率门槛（整体 ≥ 93%、路由层 ≥ 99%，只升不降）→ openapi.json 漂移检查；
-      frontend-lint: vue-tsc + vitest，含组件挂载级测试；
-      backend-audit / frontend-audit: 依赖漏洞审计，只报告不阻塞）
+      frontend-lint: vue-tsc + vitest，含组件挂载级测试）
   → build（vue-tsc + vite build，产物 dist 归档）
   → deploy（见下）
   → notify（企微群通知成功/失败，失败附日志摘要）
+  → audit（backend-audit / frontend-audit: 依赖漏洞审计，只报告不阻塞；排在部署之后，
+           不占发布前的排队，单个作业最多 20 分钟）
 ```
 
 > runner（部署机上 docker 容器 gitlab-runner）**单并发**（max_builds=1）：两平台推送同时到达时排队串行，deploy「没触发」多半是在排队。
@@ -40,7 +41,7 @@ lint（backend-lint: ruff + 依赖锁文件体检；
 1. CI 侧先准备 .env 与前端产物并上传（失败无服务器副作用）。.env 里带 `DOCS_ENABLED=true`——交互式文档默认关闭，内网靠它显式打开
 2. 服务器单脚本执行：`git reset --hard origin/main` → 解压前端 → 按锁文件 `pip install --require-hashes -r requirements.lock` → `alembic upgrade head`
 3. `trap EXIT` 保证**无论成败必重启服务**——半部署静默跑旧代码比带着警告重启更危险
-4. 重启后请求 `GET /api/health`（最多等 30 秒）：数据库连不上时服务进程是起来的，只有这里能当场发现；不通则流水线标红
+4. 重启后请求 `GET /api/health`（最多 10 次、间隔 3 秒；直连本机、不经过 `http_proxy`）：数据库连不上时服务进程是起来的，只有这里能当场发现；不通则流水线标红
 5. pip/alembic 失败降级为警告但流水线标红；服务起不来会立刻暴露
 
 依赖只认锁文件：部署、CI、Render 镜像装的都是 `platform/backend/requirements.lock`。改了 `requirements.txt` 要重新生成它（方法见 `scripts/check_lock.py` 文件头），忘了会在 backend-lint 失败。

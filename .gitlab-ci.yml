@@ -30,6 +30,7 @@ stages:
   - build
   - deploy
   - notify
+  - audit
 
 variables:
   # 服务器连接（真实 host/端口 2026-11-18 起不再入库：在 GitLab Settings → CI/CD → Variables
@@ -123,8 +124,11 @@ frontend-lint:
 
 # 依赖漏洞审计：只报告，不阻塞部署（allow_failure）。要看的不是「此刻有没有」，
 # 而是「和上次比有没有新增」。修复方式通常是重新生成锁文件 / npm audit fix，见 scripts/check_lock.py。
+# 放在最后一个阶段并限时：排在 deploy 之后，不占发布前的排队（runner 单并发）；
+# 审计要直连官方源，网络不通时也挂不住 runner。以后要让它拦发布：改回 stage: lint 并去掉 allow_failure
 backend-audit:
-  stage: lint
+  stage: audit
+  timeout: 20 minutes
   image: python:3.12-slim
   allow_failure: true
   script:
@@ -136,7 +140,8 @@ backend-audit:
     - if: $CI_COMMIT_BRANCH == "main"
 
 frontend-audit:
-  stage: lint
+  stage: audit
+  timeout: 20 minutes
   image: node:20-alpine
   allow_failure: true
   script:
@@ -225,7 +230,7 @@ deploy:
           # 不用等用户发现。最多等 30 秒（启动对账、建连接池需要几秒）。
           healthy=0
           for i in 1 2 3 4 5 6 7 8 9 10; do
-            if "$DEPLOY_DIR/platform/backend/venv/bin/python" -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('$HEALTH_URL', timeout=5).status == 200 else 1)" 2>/dev/null; then
+            if "$DEPLOY_DIR/platform/backend/venv/bin/python" -c "import urllib.request,sys; sys.exit(0 if urllib.request.build_opener(urllib.request.ProxyHandler({})).open('$HEALTH_URL', timeout=5).status == 200 else 1)" 2>/dev/null; then
               healthy=1
               break
             fi
