@@ -57,7 +57,7 @@ npm run test
 
 精简版（给 AI 辅助开发用的同一套规矩）在仓库根的 `AGENTS.md`。
 
-- 分层：`routers`（薄）→ `crud`（域模块）→ `services`（业务编排）→ `engine`（DAG 执行引擎）
+- 分层：`routers`（薄）→ `crud`（域模块）→ `services`（业务编排）→ `engine`（DAG 执行引擎）；执行线程与队列只在 `runtime/`（执行主管）——业务代码经 `services/execution_launcher.py` 提交执行，不自己建线程池
 - 单点实现：HTTP 请求发送（`services/request_sender.py`）、执行编排（`services/execution_launcher.py`）、
   请求组装（`engine/prepare_request.py`）、参数四来源解析（`engine/param_resolver.py`）、
   拓扑排序（`engine/topo.py`）各只有一份实现
@@ -66,7 +66,7 @@ npm run test
   路由直接写库、`engine` 依赖 `services` / `crud`、`crud` 依赖 `services`。新增会让测试失败，变少了按提示调低基线
 - `app/` 直接 import 的第三方包必须写进 `platform/backend/requirements.txt`（`tests/test_lock_file.py` 守着）
 - 路由层测试放 `tests/routers/`，用 `app_client` 夹具走真实应用。会在后台跑的调用（提交执行、重放、续跑、
-  定时任务）必须用替身截断：`conftest.py` 不许测试留下还在跑的线程（Linux 上那是整个测试进程段错误）
+  定时任务）必须用替身截断：`conftest.py` 不许测试留下还在跑的线程（Linux 上那是整个测试进程段错误）。测试自己起线程、自己收尾的，声明 `own_threads` 夹具
 - 涉及数据库结构变更：新增 Alembic 迁移，并保证全新库可直接初始化
 
 ## 提交规范
