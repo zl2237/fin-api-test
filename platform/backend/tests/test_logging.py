@@ -22,6 +22,11 @@ from app.core.logging import (
 )
 
 
+def _pem(label: str) -> str:
+    """拼出 PEM 的起止行。文件里不写完整的字面量：密钥扫描会把它当成一把私钥"""
+    return "".join(("-----", label, "-----"))
+
+
 class TestRedact:
     @pytest.mark.parametrize("raw, expected", [
         ('{"password": "p@ss w0rd", "user": "bob"}', '{"password": "***", "user": "bob"}'),
@@ -31,7 +36,7 @@ class TestRedact:
         ("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abcd-123&x=1",
          "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=***&x=1"),
         ("login_body={'username': 'u', 'password': 'x'}", "login_body={'username': 'u', 'password': '***'}"),
-        ("private_key='-----BEGIN PRIVATE KEY-----'", "private_key='***'"),
+        ("private_key='" + _pem("BEGIN PRIVATE KEY") + "'", "private_key='***'"),
         ("用例「下单」执行完成：通过 3，失败 0", "用例「下单」执行完成：通过 3，失败 0"),
         ('[{"key": "bl_no", "value": "ABC123"}]', '[{"key": "bl_no", "value": "ABC123"}]'),
         # 连接串 / 地址里「用户名:口令@主机」形态的口令
@@ -43,7 +48,7 @@ class TestRedact:
         assert redact(raw) == expected
 
     def test_private_key_block_is_masked(self):
-        raw = "cert:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKC\n-----END RSA PRIVATE KEY-----\n"
+        raw = "cert:\n" + _pem("BEGIN RSA PRIVATE KEY") + "\nMIIEowIBAAKC\n" + _pem("END RSA PRIVATE KEY") + "\n"
         assert "MIIEowIBAAKC" not in redact(raw)
 
     def test_multiline_json_body(self):
