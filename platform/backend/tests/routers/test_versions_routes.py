@@ -484,6 +484,9 @@ class TestRollback:
         with app_client.factory() as db:
             assert [(a.code, a.project_id) for a in db.query(models.ApiDefinition)] == [("order_create", other)]
             assert db.query(models.TestCase).count() == 0  # 删了一半的重建已整体撤销，回到回滚前
+            # 已知问题（RISK_BACKLOG DATA-14，留给批次 4）：回滚前自动快照在重建之前就已提交，失败后留在版本列表里
+            assert [v.name for v in db.query(models.ProjectVersion).order_by(models.ProjectVersion.id)] == [
+                "v1", "回滚前自动快照 v1"]
         assert reloaded == []
         assert _op_logs(app_client, "rollback", "project") == []
 
