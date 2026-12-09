@@ -5,6 +5,8 @@
 import logging
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -57,6 +59,53 @@ def make_sqlite_engine_fixture():
             session.close()
     """
     return _memory_sqlite_engine
+
+
+# ---- 测试不得留下还在跑的线程 ----
+# 后台线程（执行线程池、定时任务）若在测试结束后还在查库，夹具收尾时 engine.dispose() 会关掉它脚下的
+# SQLite 连接：Windows 上多半侥幸无事，Linux 上是整个测试进程段错误（CI 上跑的就是 Linux）。
+# 在夹具收尾之前检查：先等新起的线程自己结束（最多几秒），还没结束的直接判失败，不去关引擎。
+_THREADS_AT_START = pytest.StashKey[set[int]]()
+_THREAD_GRACE_SECONDS = 5.0
+_THREAD_LEAK_HINT = ("测试留下了后台线程。会在后台跑的调用（提交执行、重放、续跑、定时任务、通知）"
+                     "都要用替身截断，见 tests/routers/test_executions_routes.py 的 launches 夹具")
+
+
+def _new_threads(before: set[int]) -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.is_alive() and t.ident not in before]
+
+
+def _wait_for_threads(before: set[int], grace: float) -> list[threading.Thread]:
+    """等测试期间新起的线程结束，最多 grace 秒；返回等完还在跑的"""
+    deadline = time.monotonic() + grace
+    while True:
+        alive = _new_threads(before)
+        if not alive or time.monotonic() >= deadline:
+            return alive
+        time.sleep(0.02)
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_setup(item):
+    item.stash[_THREADS_AT_START] = {t.ident for t in threading.enumerate()}
+    yield
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    """在夹具收尾之前检查。还有线程在跑就当场判失败、不让夹具去关引擎（这里抛出，
+    夹具收尾不会执行）；几秒内自己结束的也算失败——换个慢一点的机器它就来不及结束。"""
+    before = item.stash.get(_THREADS_AT_START, None)
+    if before is None:
+        yield
+        return
+    alive = _new_threads(before)
+    lingering = _wait_for_threads(before, _THREAD_GRACE_SECONDS) if alive else []
+    if lingering:
+        pytest.fail(f"{_THREAD_LEAK_HINT}；仍在运行：{[t.name for t in lingering]}", pytrace=False)
+    yield
+    if alive:
+        pytest.fail(f"{_THREAD_LEAK_HINT}；收尾前已等它结束：{[t.name for t in alive]}", pytrace=False)
 
 
 @pytest.fixture()

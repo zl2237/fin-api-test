@@ -6,6 +6,7 @@
 
 在开启外键约束的 SQLite 上走真实路由函数；只把「提交线程池」换成记录器。
 """
+import threading
 import time
 
 import pytest
@@ -217,6 +218,7 @@ class TestSubmitFailsMidway:
     def test_real_pool_executes_every_submitted_spec(self, monkeypatch):
         """正常路径不受影响：每条 spec 恰好被执行一次（并发数小于条数时排队执行）"""
         done = []
+        threads_before = {t.ident for t in threading.enumerate()}
         monkeypatch.setattr(runner, "run_execution_background",
                             lambda execution_id, *_args: done.append(execution_id))
         specs = [runner.ExecutionSpec(execution_id=i, case_id=1, env_id=1) for i in range(6)]
@@ -227,3 +229,10 @@ class TestSubmitFailsMidway:
         while len(done) < 6 and time.time() < deadline:
             time.sleep(0.01)
         assert sorted(done) == list(range(6))
+        # 线程池关掉之后，工作线程还要再过一瞬间才真正退出。这是全套里唯一故意用真实线程池的测试，
+        # 等它们退出再结束（conftest 不许测试留下还在跑的线程）
+        deadline = time.time() + 10
+        while any(t.is_alive() and t.ident not in threads_before for t in threading.enumerate()) \
+                and time.time() < deadline:
+            time.sleep(0.01)
+        assert not [t for t in threading.enumerate() if t.is_alive() and t.ident not in threads_before]

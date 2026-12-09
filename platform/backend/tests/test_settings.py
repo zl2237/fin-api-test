@@ -6,6 +6,7 @@
 import os
 import re
 from dataclasses import FrozenInstanceError
+from pathlib import Path
 
 import pytest
 
@@ -106,7 +107,7 @@ class TestEnvExampleStaysInSync:
     @staticmethod
     def _documented() -> set[str]:
         text = (settings_module.__file__.replace("\\", "/").rsplit("/app/core/", 1)[0]) + "/.env.example"
-        names = re.findall(r"^(?:#\s*)?([A-Z][A-Z0-9_]+)=", open(text, encoding="utf-8").read(), re.MULTILINE)
+        names = re.findall(r"^(?:#\s*)?([A-Z][A-Z0-9_]+)=", Path(text).read_text(encoding="utf-8"), re.MULTILINE)
         return set(names)
 
     def test_every_setting_is_documented(self):
