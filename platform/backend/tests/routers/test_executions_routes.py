@@ -1110,6 +1110,7 @@ class TestTerminateExecution:
             assert db.get(models.ExecutionRecord, target).status == "terminated"
             cascaded = db.get(models.ExecutionRecord, sibling)
             assert (cascaded.status, cascaded.summary["error"]) == ("terminated", "方案成员执行被手动终止，连带终止")
+            assert cascaded.summary["passed"] == 3  # 被连带终止的记录：原有的汇总同样保留
             assert db.get(models.ExecutionRecord, finished).status == "success"  # 已结束的成员不动
             assert db.get(models.TestCase, b_id).last_exec_status == "terminated"
 
