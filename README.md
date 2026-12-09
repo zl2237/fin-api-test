@@ -16,6 +16,12 @@
 [![Tests](https://img.shields.io/badge/pytest-2313_passed-brightgreen.svg)](#testing)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
+## 平台演示（真实执行录屏）
+
+![DAG 用例编排与执行报告](docs/gifs/demo-dag-run.gif)
+
+一条 33 节点的真实业务链路「应收关联应付核销」：画布编排 → 双击节点看配置 → 一键执行 → 报告页步骤逐个变绿（每步请求/响应/断言全量留档、支持重放）。
+
 ## Features
 
 - **DAG 可视化编排** — 拖拽节点 + 连线描述执行顺序，自动布局 / 新节点防重叠 / minimap
