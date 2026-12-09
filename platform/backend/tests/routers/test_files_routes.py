@@ -249,6 +249,7 @@ class TestUpload:
         assert missing in response.json()["detail"]
 
     def test_upload_for_a_project_that_does_not_exist_is_refused(self, app_client, project_id):
+        # 已知问题（RISK_BACKLOG DATA-16）：物理文件在记录之前就已落盘，这次拒绝会在磁盘上留下一个没人引用的文件；本用例不看磁盘
         response = _upload(app_client.client, project_id + 1000, content=PNG)
 
         assert response.status_code == 409
@@ -594,6 +595,7 @@ class TestBatchDelete:
         assert len(_file_rows(app_client)) == 5
 
     def test_physical_removed_counts_only_files_whose_references_reached_zero(self, app_client, project_id, storage):
+        # 已知问题（RISK_BACKLOG DATA-08）：引用计数还大于 0 的记录也一并删掉了，物理文件从此没人管；这里只断言返回值，不代表应该如此
         client = app_client.client
         shared = _upload(client, project_id, content=PNG, name="shared.png").json()["id"]
         _upload(client, project_id, content=PNG, name="again.png")  # ref_count → 2
@@ -617,6 +619,7 @@ class TestBatchDelete:
         assert len(_file_rows(app_client)) == 5
 
     def test_a_failing_physical_cleanup_does_not_stop_the_batch(self, app_client, batch, capsys):
+        # 已知问题（RISK_BACKLOG DATA-16）：physical_removed 数的是「该删的」而不是「删掉的」——删除失败被容忍时也计入，数值会偏大
         physical = _on_disk(PDF)
         physical.unlink()
         physical.mkdir()
@@ -732,7 +735,7 @@ class TestCategories:
         ]
 
     def test_deleting_a_category_removes_the_file_records_in_it(self, app_client, project_id):
-        """分类与文件是级联删除关系（model 上 cascade=delete-orphan）：删分类连带删它名下的文件记录"""
+        """分类与文件是级联删除关系（model 上 cascade=delete-orphan）：删分类连带删它名下的文件记录。已知问题（RISK_BACKLOG DATA-16）：只删记录、不删物理文件，也没有「分类下还有文件」的占用检查"""
         client = app_client.client
         parent = _create_category(client, project_id, "根")["id"]
         child = _create_category(client, project_id, "叶", parent_id=parent)["id"]

@@ -1144,6 +1144,7 @@ def _move(world, payload):
 
 class TestBatchMoveAndReorder:
     def test_move_without_a_project_view_sets_the_group_column(self, app_client, world):
+        # 已知问题（RISK_BACKLOG DATA-18）：不带项目视角的批量移动不校验目标分组属于本项目——这里是把项目 B 的分组写到了项目 A 的用例上。用例如实记录现状，修好后应改成拒绝
         first, second = world.seed.group(world.pa["id"], "一组"), world.seed.group(world.pb["id"], "二组")
         c1 = world.seed.case(world.pa["id"], "c1", group_id=first["id"])
         c2, c3 = world.seed.case(world.pa["id"], "c2"), world.seed.case(world.pa["id"], "c3")

@@ -563,6 +563,7 @@ class TestTestDb:
         assert body["message"].startswith("连接失败：") and "Can't connect" in body["message"]
 
     def test_reports_a_query_failure(self, app_client, project, business_db):
+        # 已知问题（RISK_BACKLOG REL-21）：查询出错（不是连不上）也报成「连接失败」，并且这条路径上连接没有关闭
         env = _create(app_client, project["id"], db_config=dict(DB_CONFIG))
         business_db.execute_error = Exception("(1054, \"Unknown column 'x' in 'field list'\")")
 
