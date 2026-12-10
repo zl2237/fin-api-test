@@ -24,11 +24,11 @@ class Gate:
         self._release = threading.Event()
         self._started = threading.Semaphore(0)
 
-    def __call__(self, execution_id, case_id, env_id, dataset_row):
-        self.started.append(execution_id)
+    def __call__(self, spec):
+        self.started.append(spec.execution_id)
         self._started.release()
         self._release.wait(10)
-        self.finished.append(execution_id)
+        self.finished.append(spec.execution_id)
 
     def wait_started(self, count, timeout=5):
         """等到 count 个执行开跑（否则失败，不 hang）"""
@@ -90,7 +90,7 @@ class TestQueueing:
     def test_one_by_one_is_strictly_in_order(self):
         """线程上限 1：前一条结束，下一条才开始，顺序就是提交顺序"""
         calls = []
-        supervisor = ExecutionSupervisor(max_workers=1, max_queue=9, run=lambda *a: calls.append(a[0]))
+        supervisor = ExecutionSupervisor(max_workers=1, max_queue=9, run=lambda spec: calls.append(spec.execution_id))
         supervisor.submit([_spec(i) for i in range(1, 6)], concurrency=1)
         gate = Gate()
         assert gate.wait_until(lambda: len(calls) == 5)     # 等全部跑完（停机会取消还在排队的，不能用它等）
@@ -313,8 +313,8 @@ class TestRobustness:
         calls = []
         gate, supervisor = rig
 
-        def run(execution_id, *_):
-            calls.append(execution_id)
+        def run(spec):
+            calls.append(spec.execution_id)
             raise RuntimeError("boom")
 
         supervisor._run = run
@@ -393,6 +393,35 @@ class TestRobustness:
         assert attempts == ["exec-1", "exec-2"]                     # 第一条起失败，第二条照常起
         assert gate.started == [2]
         assert supervisor.stats() == {"queued": 0, "running": 1, "max_workers": 2, "max_queue": 3}
+
+    def test_a_settled_callback_that_raises_still_wakes_the_waiters(self, rig, monkeypatch):
+        """一条执行结束后的 settled 回调（摘掉它的取消信号）自己抛了异常：摘牌已经做完，不算这条执行的错。
+        等「在途数变化」的人（停机时等着收尾的）照样要被叫醒——回调一抛就不叫醒的话，
+        停机要白等满宽限期"""
+        gate, supervisor = rig
+        logged = []
+        monkeypatch.setattr(supervisor_module.logger, "exception", lambda message, *args: logged.append(message))
+
+        def broken_callback(execution_id):
+            raise RuntimeError("回调出错")
+
+        supervisor._settled = broken_callback
+        supervisor.submit([_spec(1)], concurrency=1)
+        gate.wait_started(1)
+        outcomes = []
+        waiter = threading.Thread(target=lambda: outcomes.append(
+            supervisor.shutdown(grace_seconds=30, interrupt=lambda ids, phase: pytest.fail("不该有东西被中断"))))
+        waiter.start()
+        time.sleep(0.1)                                    # 停机已经在这条执行上等着了
+
+        started = time.monotonic()
+        gate.release()
+        waiter.join(15)
+
+        assert not waiter.is_alive()                       # 没有干等满 30 秒的宽限期
+        assert outcomes == [{"queued": 0, "running": 0}]
+        assert time.monotonic() - started < 15
+        assert logged == ["执行 #%s 结束后的回调出错了"]
 
 
 class TestDiscard:

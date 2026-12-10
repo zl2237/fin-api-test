@@ -13,8 +13,10 @@
 - 停机：stop() 之后不再接单；shutdown() 把还没开跑的立刻交出去标成 interrupted，
   在途的最多等 grace_seconds 秒，到点仍未结束的也交出去标成 interrupted
 
-本模块只管「谁在什么时候跑」，不认识数据库：真正执行一条 spec 的是 run，
-把一批执行标成 interrupted 的是调用方传进来的回调。
+本模块只管「谁在什么时候跑」，不认识数据库：真正执行一条 spec 的是 run（收到整个 spec，
+续跑的起点、取消信号这些随 spec 走），线程起不了一条执行时通知 failed，一条执行在主管这里
+彻底结束时通知 settled——给还在手里的执行发信号走 signal_in_flight，把一批执行标成 interrupted
+的是调用方传进来的回调。
 
 每个执行一个守护线程：进程退出不会被还没跑完的执行拖住（ThreadPoolExecutor 的工作线程
 不是守护线程，解释器退出时会等它们跑完）。
@@ -56,13 +58,15 @@ class _Batch:
 
 class ExecutionSupervisor:
     def __init__(self, *, max_workers: int, max_queue: int,
-                 run: Callable[..., None], failed: Callable[[Any, BaseException], None] | None = None):
+                 run: Callable[..., None], failed: Callable[[Any, BaseException], None] | None = None,
+                 settled: Callable[[int], None] | None = None):
         if max_workers < 1 or max_queue < 0:
             raise ValueError("max_workers 须 ≥ 1，max_queue 须 ≥ 0")
         self._max_workers = max_workers
         self._max_queue = max_queue
         self._run = run
         self._failed = failed
+        self._settled = settled
         self._lock = threading.Lock()
         self._idle = threading.Condition(self._lock)   # 在途数变化时通知等它的人
         self._batches: deque[_Batch] = deque()         # 按提交顺序
@@ -79,8 +83,24 @@ class ExecutionSupervisor:
     def in_flight_ids(self) -> set[int]:
         """正在跑和还在排队的执行 id"""
         with self._lock:
-            queued = {spec.execution_id for batch in self._batches for spec in batch.specs}
-            return queued | set(self._running_ids)
+            return self._in_flight_locked()
+
+    def _in_flight_locked(self) -> set[int]:
+        """（调用方持锁）正在跑和还在排队的执行 id"""
+        queued = {spec.execution_id for batch in self._batches for spec in batch.specs}
+        return queued | set(self._running_ids)
+
+    def signal_in_flight(self, execution_ids: Iterable[int], register: Callable[[list[int]], None]) -> list[int]:
+        """给还在主管手里的执行发信号（终止接口用）：只对还在排队、在跑的 id 调 register，返回这些 id。
+
+        「在不在手里」的判断和登记在同一个临界区里完成，和「执行结束、摘牌」（_done）互斥：
+        分开做的话，线程刚收尾、还没摘牌的那一瞬间登记的信号，事后没人摘。"""
+        with self._lock:
+            in_flight = self._in_flight_locked()
+            live = [execution_id for execution_id in execution_ids if execution_id in in_flight]
+            if live:
+                register(live)
+        return live
 
     def has_room_for(self, count: int, concurrency: int) -> bool:
         """这一批（count 条、并发上限 concurrency）现在提交，队列放得下吗。
@@ -199,7 +219,7 @@ class ExecutionSupervisor:
 
     def _run_one(self, batch: _Batch, spec: Any) -> None:
         try:
-            self._run(spec.execution_id, spec.case_id, spec.env_id, spec.dataset_row)
+            self._run(spec)
         except Exception:
             # run 自己有兜底（把记录标成失败）；走到这里说明兜底也失败了，至少留一行日志
             logger.exception("执行 #%s 的后台线程异常退出", spec.execution_id)
@@ -212,6 +232,13 @@ class ExecutionSupervisor:
             batch.running -= 1
             self._running_ids.discard(execution_id)
             self._drop_finished_locked()
+            # 摘牌之后才告诉调用方「这条执行在主管这里彻底结束了」（它借此摘掉这条执行的取消信号）：
+            # 和 signal_in_flight 在同一个临界区里——先摘信号、后摘牌的话，中间那一瞬间登记的信号就没人摘了
+            if self._settled is not None:
+                try:
+                    self._settled(execution_id)
+                except Exception:
+                    logger.exception("执行 #%s 结束后的回调出错了", execution_id)
             self._idle.notify_all()
 
     def _drop_finished_locked(self) -> None:

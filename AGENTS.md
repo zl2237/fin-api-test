@@ -44,13 +44,16 @@ CI 在 Linux + Python 3.12 上跑；本机是 Windows + 3.14 时全绿不代表 
   `engine` 不反向依赖 `services` / `crud`。已有的违规按文件登记了基线，只许减少。
 - **执行线程**：提交执行只走 `services/execution_launcher.py`（整批建记录 → 问队列 → 交给 `runtime/` 的执行主管）；别处不自己建线程池——线程总数有上限，绕过去就不受管。
 - **路由不写库**：路由只解析入参、调服务、返回响应；`db.add` / `db.commit` 留在 service / crud。
+- **取消与等待**：引擎里的等待（重试间隔、节点间等待）一律写 `waits.pause()`，不写 `time.sleep`——这样「终止」能打断等待。执行只经执行主管提交，不自己起线程（断点续跑也是）；
+记录的状态要落库时用带条件的 UPDATE（只改状态没变的行），终止、中断、收尾都是这么写的。
 - **配置**：环境变量只在 `app/core/settings.py` 里读，新增配置同步 `.env.example`。
 - **日志**：用 `logging`，每个模块一个 logger，禁止 `print`。出站请求 / 响应体、业务库 SQL 默认不进日志
   （里面有被测系统的口令和业务数据），别在别的模块里重复记这些内容。日志里的凭证统一脱敏。
 - **错误**：对外错误是 `{code, detail}`，`detail` 永远是一句给用户看的话；不把异常原文、SQL、堆栈回给前端。
 - **测试**：路由层测试放 `tests/routers/`，用 conftest 的 `app_client`（真实应用 + 内存 SQLite）。会在后台跑的
   调用（提交执行、重放、续跑、定时任务）必须用替身截断——测试不许留下还在跑的线程。测试自己起线程、自己收尾的，声明 `own_threads` 夹具，否则线程守卫会把它判成泄漏。
-- **数据库**：结构变更走 Alembic，向前兼容。
+- **数据库**：结构变更走 Alembic，向前兼容。新迁移要能在 `tests/test_migrations.py` 里
+  把上一个版本的库升到最新之后与模型一致。
 - **依赖**：`app/` 直接 import 的第三方包必须写进 `requirements.txt`；不 import 仓库外的任何本地模块。
 - **接口文档**：`platform/backend/openapi.json` 是导出产物，跟着代码一起提交。
 

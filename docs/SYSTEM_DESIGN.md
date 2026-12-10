@@ -275,7 +275,7 @@ flowchart TB
 | [body_builder.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/body_builder.py) | 请求体骨架组装:按 ApiField 生成空骨架、模板回退、嵌套路径、file 字段剥离 |
 | [request_sender.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/request_sender.py) | 实际 HTTP 调用:GET/POST/multipart/form-urlencoded、异常分类、响应处理 |
 | [dataset_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/dataset_service.py) | 数据集服务:展开、行值合并预览 |
-| [replay_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/replay_service.py) | 报告页重放(replay_step_once:快照定位接口重发 + 同口径提取/断言)与断点续跑(resume_execution_async:指纹校验后后台续跑) |
+| [replay_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/replay_service.py) | 报告页重放(replay_step_once:快照定位接口重发 + 同口径提取/断言)与断点续跑(resume_execution_async:指纹校验后交给执行主管续跑) |
 | [report_export.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/report_export.py) | 报告导出:CSV/HTML 格式 |
 | [export_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/export_service.py) | 通用导出服务 |
 | [spec_parser.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/spec_parser.py) | OpenAPI/Swagger 解析:跳过 header 参数、query/path/cookie 需默认值、body 全量导入 |
@@ -530,7 +530,7 @@ flowchart TB
 参考 [replay_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/replay_service.py)(executions 路由只做参数解析与鉴权,两类动作共用「报告虚拟上下文 + 当前配置」口径):
 
 - **单步重放**(replay_step_once):报告页编辑节点请求参数后按原环境重发——用当前数据集行配置组装请求,前缀成功步骤的产出经 report_context 拼成节点命名空间 seed;同口径提取/断言,结果打 replay_passed_at 点(纯调试口径不写回报告)
-- **断点续跑**(resume_execution_async):结构指纹校验([orchestration.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/orchestration.py) 只锁节点/边/接口绑定,刻意不含参数——改参数后续跑正是核心场景)→ 定位首个失败/未执行节点为起点 → 前缀成功步骤产出注入 resume_seed → 后台线程续跑
+- **断点续跑**(resume_execution_async):结构指纹校验([orchestration.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/orchestration.py) 只锁节点/边/接口绑定,刻意不含参数——改参数后续跑正是核心场景)→ 定位首个失败/未执行节点为起点 → 前缀成功步骤产出注入 resume_seed → 交给执行主管排队续跑（计入并发上限，可以被终止）
 - report_context 还原两类产出:后置提取值 + 入参解析结果(请求体快照按执行期同口径回放,防下游 `{{节点.入参}}` 断链)
 
 ### 6.12 契约同步与数据集初始化(2026-10-10)

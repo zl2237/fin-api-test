@@ -645,7 +645,11 @@ class TestExecutePlan:
         assert concurrency == 2 and len(specs) == 4  # 并发数取方案配置
         assert [asdict(s) for s in specs] == [
             {"execution_id": r["id"], "case_id": r["case_id"], "env_id": seeded.env_id,
-             "dataset_row": ROW} for r in records]
+             "dataset_row": ROW, "resume": None} for r in records]
+        with app_client.factory() as db:
+            # 同一次方案运行一个运行标识：终止其中一个成员时只连带这一次
+            run_ids = {record.plan_run_id for record in db.query(models.ExecutionRecord)}
+            assert len(run_ids) == 1 and None not in run_ids
         assert _op_logs(app_client, "execute") == [("execute", plan_id, "夜间方案", "tester")]
 
     def test_member_dataset_selection_decides_what_runs(self, app_client, seeded, launches):

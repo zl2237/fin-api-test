@@ -14,6 +14,7 @@
 
 API 平台数据集为单套语义（每个数据集恒第 1 行），成员记录数 = 选中数据集数 × run_count。
 """
+import uuid
 from datetime import datetime
 
 from sqlalchemy.orm import Session
@@ -76,8 +77,10 @@ def run_plan(db: Session, plan: models.ExecutionPlan, user_id: int, *,
         members.append(LaunchMember(case, item.dataset_ids, item.run_count))
 
     # 阶段 2：建记录（成员级多选数据集 + 次数）——整批一个事务，放得下才一起提交
+    # 运行标识：这一次产生的全部记录相同。终止其中一个成员时只连带这一次运行
     plans = build_launch_plans(db, user_id, members, concurrency=plan.concurrency,
-                               trigger_type=trigger_type, plan_id=plan.id)
+                               trigger_type=trigger_type, plan_id=plan.id,
+                               plan_run_id=uuid.uuid4().hex)
     try:
         commit_launch(plans, concurrency=plan.concurrency)
     except Exception as e:

@@ -4,6 +4,7 @@
 本批改动了启动流程的每一环（日志初始化、配置校验、结构对账、初始管理员、调度器），
 也改了请求经过的每一层（请求 ID 中间件、全局错误处理器、鉴权依赖），这里从外面整体验一遍。
 """
+import asyncio
 import logging
 from dataclasses import replace
 
@@ -180,3 +181,42 @@ class TestRequestsThroughTheRealStack:
 
 def test_health_state_is_reset_between_tests():
     assert health_module.last_schema_check["ok"] is True
+
+
+def test_startup_and_shutdown_run_through_lifespan_not_the_deprecated_on_event(monkeypatch):
+    """启动 / 停机走 lifespan（FastAPI 推荐的写法）；on_event 已弃用，框架一升级就会出警告甚至失效"""
+    from app import main as app_main
+    from app.main import app
+
+    assert app.router.on_startup == [] and app.router.on_shutdown == []
+    calls = []
+    monkeypatch.setattr(app_main, "on_startup", lambda: calls.append("start"))
+    monkeypatch.setattr(app_main, "on_shutdown", lambda: calls.append("stop"))
+
+    async def serve():
+        async with app.router.lifespan_context(app):
+            calls.append("serving")
+
+    asyncio.run(serve())
+    assert calls == ["start", "serving", "stop"]      # 启动在前、停机在后，中间是服务期
+
+
+@pytest.mark.parametrize("ending", [RuntimeError("服务期间出异常"), asyncio.CancelledError()],
+                         ids=["exception", "cancelled"])
+def test_shutdown_still_runs_when_serving_ends_badly(monkeypatch, ending):
+    """服务期间出了异常，或者进程被强制退出（事件循环在 yield 处取消这个任务）：停机流程照样走一遍，
+    和 on_event 的默认行为一致。不走的话在途的执行没人收尾，只能等下次启动对账"""
+    from app import main as app_main
+    from app.main import app
+
+    calls = []
+    monkeypatch.setattr(app_main, "on_startup", lambda: calls.append("start"))
+    monkeypatch.setattr(app_main, "on_shutdown", lambda: calls.append("stop"))
+
+    async def serve():
+        async with app.router.lifespan_context(app):
+            raise ending
+
+    with pytest.raises((RuntimeError, asyncio.CancelledError)):
+        asyncio.run(serve())
+    assert calls == ["start", "stop"]

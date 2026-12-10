@@ -2,11 +2,14 @@
 
 - 防重叠：APScheduler 的 max_instances=1 只约束触发函数本身（它把执行提交给线程池
   就返回）。此前间隔小于执行时长时，同一个用例被并发叠加执行（写接口重复提交）。
-  单用例定时与方案定时各有一份执行级检查；单用例的「检查 → 建记录」持用例级锁。
+  「这个用例有没有定时触发、还没结束的执行」按用例算，不分触发源（单用例定时、方案定时一起算）；
+  「检查 → 建记录」都持成员用例的发射锁：单用例定时持一把，方案定时同时持有全部成员的。
 - 启动对账：进程重启会杀掉执行线程，上一次运行遗留的 running 记录永远等不到收尾。
 """
 import logging
 import threading
+from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -173,7 +176,7 @@ class TestConcurrentTriggersOfOneCase:
         # 否则看不到等锁期间别的触发提交的记录。这里记下每次检查时本会话是否提交过
         commits = {}
         real_factory = sessionmaker(bind=engine)
-        real_check = sched_mod._has_running_schedule_execution
+        real_check = sched_mod._scheduled_run_in_flight
         checked_after_commit = []
 
         def session_factory():
@@ -193,7 +196,7 @@ class TestConcurrentTriggersOfOneCase:
             return real_check(db_, case_id)
 
         monkeypatch.setattr(sched_mod, "SessionLocal", session_factory)
-        monkeypatch.setattr(sched_mod, "_has_running_schedule_execution", check)
+        monkeypatch.setattr(sched_mod, "_scheduled_run_in_flight", check)
         first = threading.Thread(target=sched_mod._run_schedule_job, args=(case.schedule_id,), name="trigger-1")
         second = threading.Thread(target=sched_mod._run_schedule_job, args=(twin.id,), name="trigger-2")
 
@@ -247,6 +250,124 @@ class TestPlanScheduleOverlap:
         sched_mod._run_plan_job(plan)
 
         assert plan_runner == ["plan_schedule"]
+
+    def test_waits_for_a_member_launch_then_checks_with_fresh_eyes(self, engine, db, case, plan, monkeypatch, caplog):
+        """同一个用例既挂在单用例定时里、又是这个方案的成员，两边同时到点：方案定时等单用例定时
+        建完记录（它持着成员用例的发射锁）再检查——查到上一轮在跑，这一轮跳过。
+
+        拿到锁之后必须先结束读事务、重新读方案，再去检查。MySQL / TiDB 的一致性读是快照读：
+        沿用等锁之前读方案时取的快照，查不到等锁期间提交的记录，防叠加检查就是空转，同一批
+        写接口被两个定时叠加执行。SQLite 上看不出区别（读不加锁，随时看得到最新数据），
+        所以这里按「读方案 → 提交 → 重读 → 检查」的先后顺序断言"""
+        parked, taking_locks, release = threading.Event(), threading.Event(), threading.Event()
+        launched, steps = [], defaultdict(list)
+
+        def build(db_, user_id, members, *, trigger_type="manual", **kwargs):
+            if not parked.is_set():
+                parked.set()                               # 单用例定时：拿着锁，停在建记录之前
+                assert release.wait(5), "单用例定时一直没被放行"
+            _record(db_, members[0].case.id, trigger=trigger_type)
+            launched.append("case-schedule")
+            return [SimpleNamespace(records=[], specs=[])]
+
+        real_locks, real_check = sched_mod._case_launch_locks, sched_mod._scheduled_run_in_flight
+
+        @contextmanager
+        def locks(case_ids):
+            taking_locks.set()                             # 方案定时已经读过一遍方案，正要去拿锁
+            with real_locks(case_ids):
+                yield
+
+        def check(db_, case_id):
+            steps[threading.current_thread().name].append("check")
+            return real_check(db_, case_id)
+
+        factory = sessionmaker(bind=engine)
+
+        def session_factory():                             # 记下每个线程里「读方案、提交、检查」的先后
+            session, name = factory(), threading.current_thread().name
+            real_commit, real_query = session.commit, session.query
+
+            def commit():
+                steps[name].append("commit")
+                real_commit()
+
+            def query(*args, **kwargs):
+                if args[:1] == (models.ExecutionPlan,):
+                    steps[name].append("read plan")
+                return real_query(*args, **kwargs)
+
+            session.commit, session.query = commit, query
+            return session
+
+        monkeypatch.setattr(sched_mod, "SessionLocal", session_factory)
+        monkeypatch.setattr(sched_mod, "build_launch_plans", build)
+        monkeypatch.setattr(sched_mod, "commit_launch", lambda plans, concurrency=4: None)
+        monkeypatch.setattr(sched_mod, "run_plan", lambda *a, **kw: launched.append("plan-schedule"))
+        monkeypatch.setattr(sched_mod, "_case_launch_locks", locks)
+        monkeypatch.setattr(sched_mod, "_scheduled_run_in_flight", check)
+        case_job = threading.Thread(target=sched_mod._run_schedule_job, args=(case.schedule_id,), name="case-schedule")
+        plan_job = threading.Thread(target=sched_mod._run_plan_job, args=(plan,), name="plan-schedule")
+        with caplog.at_level(logging.INFO, logger="app.services.scheduler"):
+            case_job.start()
+            assert parked.wait(5)
+            plan_job.start()
+            assert taking_locks.wait(5)
+            plan_job.join(0.3)
+            assert launched == []                          # 方案定时被挡在成员用例的锁外
+            release.set()
+            case_job.join(5)
+            plan_job.join(5)
+
+        assert launched == ["case-schedule"]               # 单用例定时建了记录；方案这一轮跳过
+        assert steps["plan-schedule"] == ["read plan", "commit", "read plan", "check"]
+        assert "上一轮定时执行（#1）尚未结束，跳过本轮" in caplog.text
+
+    def test_rereads_the_plan_after_taking_the_locks(self, engine, db, case, plan, monkeypatch, caplog):
+        """等锁期间有人停了这个方案的定时：拿到锁之后重新读方案，这一轮不跑。
+        沿用等锁之前读到的那一行（旧快照）的话，用户刚点的「停用」这一轮不生效"""
+        with sessionmaker(bind=engine)() as other:
+            other.get(models.ExecutionPlan, plan).schedule_enabled = False       # 等锁期间发生的变化
+            other.commit()
+        # 等锁之前那一次读方案读到的：旧快照，开关还开着。只让第一次读返回它，之后读真实的行
+        stale = SimpleNamespace(id=plan, created_by=1, enabled=True, schedule_enabled=True,
+                                items=[SimpleNamespace(case_id=case.case_id)])
+        factory, events = sessionmaker(bind=engine), []
+        real_locks = sched_mod._case_launch_locks
+
+        @contextmanager
+        def locks(case_ids):
+            events.append("locks")
+            with real_locks(case_ids):
+                yield
+
+        def session_factory():
+            session, first = factory(), []
+            real_query = session.query
+
+            def query(*args, **kwargs):
+                if args[:1] == (models.ExecutionPlan,) and not first:
+                    first.append(1)
+                    events.append("read plan (stale)")
+                    return SimpleNamespace(filter=lambda *a, **kw: SimpleNamespace(first=lambda: stale))
+                if args[:1] == (models.ExecutionPlan,):
+                    events.append("read plan")
+                return real_query(*args, **kwargs)
+
+            session.query = query
+            return session
+
+        ran = []
+        monkeypatch.setattr(sched_mod, "SessionLocal", session_factory)
+        monkeypatch.setattr(sched_mod, "_case_launch_locks", locks)
+        monkeypatch.setattr(sched_mod, "run_plan", lambda *a, **kw: ran.append("plan_schedule"))
+
+        with caplog.at_level(logging.INFO, logger="app.services.scheduler"):
+            sched_mod._run_plan_job(plan)
+
+        assert ran == []                                   # 按重新读到的开关：这一轮不跑
+        assert events == ["read plan (stale)", "locks", "read plan"]   # 拿锁之后重新读了一遍
+        assert "方案/定时开关已关，跳过本轮" in caplog.text
 
 
 class TestStartupReconciliation:
@@ -329,7 +450,7 @@ class TestQueuedAndQueueFull:
             _run(engine, case.schedule_id)
 
         assert launcher == []
-        assert "上一轮定时执行尚未结束，跳过本轮" in caplog.text
+        assert "上一轮定时执行（#1）尚未结束，跳过本轮" in caplog.text   # 点名是哪一条
 
     def test_plan_schedule_treats_queued_the_same_way(self, engine, db, case, plan, monkeypatch, caplog):
         calls = []
@@ -341,7 +462,7 @@ class TestQueuedAndQueueFull:
             sched_mod._run_plan_job(plan)
 
         assert calls == []
-        assert "上一轮方案定时执行尚未结束，跳过本轮" in caplog.text
+        assert "上一轮定时执行（#1）尚未结束，跳过本轮" in caplog.text     # 日志里带上一轮的执行编号
 
     def test_a_full_queue_skips_the_round_without_raising(self, engine, db, case, launchable, monkeypatch, caplog):
         """队列已满：建记录之前就被拒，一条记录都没留；调度线程只记一条警告，下一轮到点再试。
@@ -393,3 +514,90 @@ class TestQueuedAndQueueFull:
             sched_mod.SessionLocal = sessionmaker(bind=engine)
             sched_mod._run_plan_job(plan)                # 不抛异常：APScheduler 的任务线程不会因此报错
         assert "执行队列已满，跳过本轮" in caplog.text
+
+
+class TestCrossTriggerOverlap:
+    """定时防叠加按用例算，不分触发源（REL-18）。
+
+    此前单用例定时、方案定时各管各的：同一个用例既挂在单用例定时里、又出现在某个方案里
+    （或出现在两个方案里）时，两边的定时各自查到「我这一路没有在跑」，同一条写接口被并发叠加执行"""
+
+    def test_a_case_schedule_skips_while_a_plan_schedule_is_running_the_same_case(
+            self, engine, db, case, plan, launcher, caplog):
+        _record(db, case.case_id, trigger="plan_schedule", plan_id=plan, status="running")
+
+        with caplog.at_level(logging.INFO, logger="app.services.scheduler"):
+            sched_mod.SessionLocal = sessionmaker(bind=engine)
+            sched_mod._run_schedule_job(case.schedule_id)
+
+        assert launcher == []
+        assert "上一轮定时执行" in caplog.text
+
+    def test_a_plan_schedule_skips_while_a_case_schedule_is_running_one_of_its_members(
+            self, engine, db, case, plan, monkeypatch, caplog):
+        calls = []
+        monkeypatch.setattr(sched_mod, "run_plan", lambda *a, **kw: calls.append(a))
+        _record(db, case.case_id, trigger="schedule", status="queued")
+
+        with caplog.at_level(logging.INFO, logger="app.services.scheduler"):
+            sched_mod.SessionLocal = sessionmaker(bind=engine)
+            sched_mod._run_plan_job(plan)
+
+        assert calls == []                                   # 整个方案这一轮都不跑
+        assert "上一轮定时执行（#1）尚未结束，跳过本轮" in caplog.text     # 日志里带上一轮的执行编号
+
+    def test_a_plan_schedule_skips_while_another_plan_is_running_the_same_case(
+            self, engine, db, case, plan, monkeypatch, caplog):
+        other = models.ExecutionPlan(project_id=db.get(models.ExecutionPlan, plan).project_id, name="另一个方案",
+                                     created_by=1, enabled=True)
+        db.add(other)
+        db.commit()
+        calls = []
+        monkeypatch.setattr(sched_mod, "run_plan", lambda *a, **kw: calls.append(a))
+        _record(db, case.case_id, trigger="plan_schedule", plan_id=other.id, status="running")
+
+        with caplog.at_level(logging.INFO, logger="app.services.scheduler"):
+            sched_mod.SessionLocal = sessionmaker(bind=engine)
+            sched_mod._run_plan_job(plan)
+
+        assert calls == []
+
+    def test_run_now_on_a_case_busy_with_another_schedule_of_its_own_is_a_409(self, engine, db, case):
+        from app.core.errors import TriggerSkipped
+
+        _record(db, case.case_id, trigger="plan_schedule", plan_id=424242, status="running")
+        sched_mod.SessionLocal = sessionmaker(bind=engine)
+
+        with pytest.raises(TriggerSkipped, match="上一轮定时执行尚未结束"):
+            sched_mod.run_schedule_now(case.schedule_id)
+
+
+class TestCaseLaunchLocks:
+    def test_locks_are_taken_in_id_order_and_released_on_the_way_out(self, monkeypatch):
+        """方案定时要同时持有几个成员用例的发射锁：按 id 升序拿，谁都不会等着别人手里的那把"""
+        taken = []
+        real = sched_mod._case_launch_lock
+
+        def tracked(case_id):
+            taken.append(case_id)
+            return real(case_id)
+
+        monkeypatch.setattr(sched_mod, "_case_launch_lock", tracked)
+        with sched_mod._case_launch_locks([7, 3, 7, 5]):
+            assert taken == [3, 5, 7]                        # 去重、升序
+
+        with pytest.raises(RuntimeError), sched_mod._case_launch_locks([9]):
+            raise RuntimeError("建记录时出了错")               # 出错也要把锁放掉
+
+        acquired = []
+        thread = threading.Thread(target=lambda: acquired.append(_try_lock(sched_mod._case_launch_lock(9))))
+        thread.start()
+        thread.join(5)
+        assert acquired == [True]
+
+
+def _try_lock(lock) -> bool:
+    got_it = lock.acquire(timeout=2)
+    if got_it:
+        lock.release()
+    return got_it

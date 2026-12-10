@@ -16,9 +16,11 @@ import re
 import logging
 import secrets
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -129,7 +131,6 @@ def _check_config():
         raise RuntimeError(msg)
 
 
-@app.on_event("startup")
 def on_startup():
     # 最先做：后面每一步的日志都要经过统一出口（级别、格式、请求 ID、脱敏）
     setup_logging(log_format=settings.log_format, level=settings.log_level,
@@ -228,12 +229,29 @@ def _drain_executions():
                 outcome["queued"], settings.shutdown_grace_seconds, outcome["running"])
 
 
-@app.on_event("shutdown")
 def on_shutdown():
     # 先停调度器（不再产生新的触发），再让执行主管收尾：停止接单 → 排队中的标成已中断
     # → 等在途的跑完（最多 SHUTDOWN_GRACE_SECONDS 秒）→ 到点仍在跑的标成已中断
     scheduler_service.shutdown()
     _drain_executions()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """启动 / 停机流程（取代已弃用的 on_event）。两段都是同步函数，放进线程池跑；
+    停机时在这里等在途执行跑完（最多宽限期那么久）。
+
+    停机放进 finally：服务期间出异常、或者进程被强制退出（事件循环收尾时取消这个任务），
+    也照样停调度器、收尾在途执行——和 on_event 的默认行为一致。不这样做的话，这些场景下
+    在途的执行没人收尾，只能等下次启动对账"""
+    await run_in_threadpool(on_startup)
+    try:
+        yield
+    finally:
+        await run_in_threadpool(on_shutdown)
+
+
+app.router.lifespan_context = lifespan
 
 
 def _cleanup_old_executions(days: int = 30):
