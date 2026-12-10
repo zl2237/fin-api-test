@@ -309,8 +309,9 @@ class TestUnknownAssertion:
 
 
 class TestDefaultMessages:
-    """没填「失败消息」时，每种断言都有一句「期望什么、实际什么」的默认文案。
-    此前只有 5 种有：报告的消息列一半是空的，要自己去对比期望值 / 实际值两列"""
+    """没填「失败消息」时，18 种断言都有一句「期望什么、实际什么」的默认文案。
+    此前有 6 种没有（不应等于、期望包含、应存在、应非空、HTTP 状态码、SQL 应有结果），报告的消息列
+    是空的；响应时间那条在通过时也写成了「超过」。这里逐个钉住（响应验签的在 test_response_sign_assert.py）"""
 
     def _message(self, rule, body=None, status_code=200, elapsed=50, db_rows=None):
         (result,) = make_engine(db_rows=db_rows).evaluate_all(body, status_code, elapsed, [rule])
@@ -337,27 +338,44 @@ class TestDefaultMessages:
     def test_json_path_kinds_say_what_was_expected_and_what_came_back(self, rule, body, message):
         assert self._message(rule, body) == message
 
-    def test_status_and_time(self):
+    def test_status_code(self):
         assert self._message({"type": "response_status_equals", "expected": 200}, status_code=404) == (
             "HTTP 状态码期望 200, 实际 404")
+
+    def test_response_time_over_the_limit(self):
         assert self._message({"type": "response_time_less_than", "expected": 200}, elapsed=300) == (
             "响应时间 300ms 超过 200ms")
+
+    def test_response_time_within_the_limit(self):
+        """通过时也写一句——旧文案在这种情况下同样写成「超过」"""
         assert self._message({"type": "response_time_less_than", "expected": 200}, elapsed=100) == (
             "响应时间 100ms 未超过 200ms")
 
-    def test_db_kinds(self):
-        assert self._message({"type": "db_query_equals", "sql": "select 1", "field": "n", "expected": 1},
-                             db_rows=[{"n": 2}]) == "DB字段 n 期望 1, 实际 2"
-        assert self._message({"type": "db_query_not_equals", "sql": "select 1", "field": "n", "expected": 1},
-                             db_rows=[{"n": 1}]) == "DB字段 n 不应等于 1, 实际 1"
+    def test_a_query_that_should_return_rows(self):
         assert self._message({"type": "db_query_not_empty", "sql": "select 1"}, db_rows=[]) == (
             "SQL 查询应有结果，实际 0 行")
         assert self._message({"type": "db_query_not_empty", "sql": "select 1"}, db_rows=[{"n": 1}]) == (
             "SQL 查询应有结果，实际 1 行")
-        assert self._message({"type": "db_query_count_equals", "sql": "select 1", "expected": 3},
-                             db_rows=[{"n": 1}]) == "查询行数期望 3, 实际 1"
-        assert self._message({"type": "db_query_count_greater_than", "sql": "select 1", "expected": 3},
-                             db_rows=[{"n": 1}]) == "查询行数期望 > 3, 实际 1"
+
+    def test_db_values(self):
+        assert self._message({"type": "db_query_equals", "sql": "select 1", "field": "n", "expected": 1},
+                             db_rows=[{"n": 2}]) == "DB字段 n 期望 1, 实际 2"
+        assert self._message({"type": "db_query_not_equals", "sql": "select 1", "field": "n", "expected": 1},
+                             db_rows=[{"n": 1}]) == "DB字段 n 不应等于 1, 实际 1"
+
+    @pytest.mark.parametrize("kind, sign", [("db_query_count_equals", ""), ("db_query_count_greater_than", "> "),
+                                             ("db_query_count_less_than", "< ")])
+    def test_row_counts(self, kind, sign):
+        assert self._message({"type": kind, "sql": "select 1", "expected": 3}, db_rows=[{"n": 1}]) == (
+            f"查询行数期望 {sign}3, 实际 1")
+
+    @pytest.mark.parametrize("kind, message", [
+        ("db_vs_jsonpath_equals", "DB值(2) 与 响应值(1) 不一致"),
+        ("db_vs_jsonpath_not_equals", "DB值(2) 与 响应值(1) 应不相等但一致"),
+    ])
+    def test_db_value_against_the_response(self, kind, message):
+        rule = {"type": kind, "sql": "select status from t", "field": "status", "path": "$.data.status"}
+        assert self._message(rule, {"data": {"status": 1}}, db_rows=[{"status": 2}]) == message
 
     def test_a_message_of_your_own_wins(self):
         """填了失败消息就用填的，默认文案只在没有时补上"""

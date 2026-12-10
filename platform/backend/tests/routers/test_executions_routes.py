@@ -1260,14 +1260,15 @@ class TestResumeExecution:
         assert second.status_code == 409 and "已经在续跑" in second.json()["detail"]
         assert len(resume_launches) == 1                      # 仍然只提交过一次
 
+    @pytest.mark.parametrize("column", ["extracted_vars", "request_body"])
     def test_a_report_whose_earlier_step_was_cut_when_stored_cannot_be_resumed(
-            self, app_client, resume_launches):
+            self, app_client, resume_launches, column):
         """续跑靠前面成功步骤的提取值和入参当上下文。哪一步的内容过大、报告里只存了前半截，
         后面引用它的节点就会取不到值：入口直接说清，不让它跑到一半才失败，也不动这条报告"""
         with app_client.factory() as db:
             refs = _seed_failed_report(db)
             first = db.query(models.StepRecord).filter_by(execution_id=refs.record_id, node_id="n1").one()
-            first.extracted_vars = {"order_id": "x" * 10, "__truncated__": {"original_bytes": 999999}}
+            setattr(first, column, {"order_id": "x" * 10, "__truncated__": {"original_bytes": 999999}})
             db.commit()
 
         response = app_client.client.post(RESUME.format(refs.record_id))
@@ -1278,6 +1279,20 @@ class TestResumeExecution:
         assert resume_launches == []
         with app_client.factory() as db:
             assert db.get(models.ExecutionRecord, refs.record_id).status == "failed"     # 没被占位
+
+    def test_a_failed_step_whose_own_response_was_cut_does_not_block_the_resume(self, app_client, resume_launches):
+        """失败步骤自己的响应过大被截，不影响续跑：起点会真实重发，用不着那份半截响应"""
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+            failed = db.query(models.StepRecord).filter_by(execution_id=refs.record_id, node_id="n2").one()
+            failed.response_status, failed.response_body = 200, {
+                "code": 200, "data": {"id": 7}, "__truncated__": {"original_bytes": 999999}}
+            db.commit()
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 200, response.text
+        assert _only_launch(resume_launches).resume["start_node"] == "n2"
 
     @pytest.mark.parametrize("gone, reason", [("case", "用例不存在"), ("env", "环境不存在")])
     def test_a_case_or_environment_deleted_meanwhile_fails_the_record(

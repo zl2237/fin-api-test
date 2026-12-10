@@ -306,7 +306,8 @@ class TestKeepingStepsStorable:
 
         db.expire_all()
         saved = db.query(models.StepRecord).one()
-        assert json_bytes(saved.response_body) <= self.MIB and is_truncated(saved.response_body)
+        assert 256 * 1024 < json_bytes(saved.response_body) <= self.MIB   # 响应体的上限是 1 MiB，不是别的字段的 256 KiB
+        assert is_truncated(saved.response_body)
         assert (saved.status, saved.response_body["code"], saved.response_body["data"]["total"]) == (
             "success", 200, 60000)
         kept = saved.response_body["data"]["list"]
@@ -321,11 +322,14 @@ class TestKeepingStepsStorable:
         DbSink(sessionmaker(bind=engine)).record_step(_result(
             record.id, request_body={"data": huge}, response_body={"data": huge},
             request_headers={"X-Big": huge}, extracted_vars={"everything": huge},
+            post_extract=[{"name": "all", "note": huge}],
             retry_history=[{"attempt": 1, "response": huge}], cipher_snapshot={"request": huge}))
 
         db.expire_all()
         saved = db.query(models.StepRecord).one()
+        assert json_bytes(saved.request_body) > 256 * 1024      # 请求体的上限也是 1 MiB，不是别的字段的 256 KiB
         caps = {"request_body": self.MIB, "response_body": self.MIB, "request_headers": self.MIB // 4,
+                "post_extract": self.MIB // 4,
                 "extracted_vars": self.MIB // 4, "retry_history": self.MIB // 4, "cipher_snapshot": self.MIB // 4}
         for column, cap in caps.items():
             assert json_bytes(getattr(saved, column)) <= cap and is_truncated(getattr(saved, column)), column
@@ -343,6 +347,21 @@ class TestKeepingStepsStorable:
         db.expire_all()
         saved = db.query(models.StepRecord).one()
         assert saved.response_body == response and not is_truncated(saved.response_body)
+
+    def test_the_line_is_drawn_at_1_mib(self, db, engine):
+        """正好 1 MiB 的原样保存，多一个字节就被截：手册和设计文档里写的上限就是这条线"""
+        def body_of(size):
+            return {"data": "x" * (size - json_bytes({"data": ""}))}
+
+        just_under, just_over = body_of(self.MIB), body_of(self.MIB + 1)
+        assert (json_bytes(just_under), json_bytes(just_over)) == (self.MIB, self.MIB + 1)
+        DbSink(sessionmaker(bind=engine)).record_step(_result(_record(db).id, response_body=just_under))
+        DbSink(sessionmaker(bind=engine)).record_step(_result(_record(db).id, response_body=just_over))
+
+        db.expire_all()
+        under, over = db.query(models.StepRecord).order_by(models.StepRecord.id)
+        assert under.response_body == just_under and not is_truncated(under.response_body)
+        assert is_truncated(over.response_body) and over.response_body["data"].endswith("字符）")
 
     def test_assertions_and_extraction_see_the_whole_response_before_anything_is_cut(self, db, engine, monkeypatch):
         """截断只发生在落库这一步：断言和提取面对的是完整响应。这里取的是 15 万条列表的

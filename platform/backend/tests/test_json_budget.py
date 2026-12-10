@@ -144,7 +144,13 @@ class TestOversizedValues:
 
 class TestTheMark:
     def test_is_truncated_only_looks_at_the_top_level(self):
+        """顶层有标记才算（对象看键，列表看最后一个元素）；嵌在里面某个列表上的标记说明外层是完整的"""
+        assert is_truncated({"a": 1, TRUNCATED_KEY: {"original_bytes": 9}}) is True
+        assert is_truncated([1, 2, {TRUNCATED_KEY: "后面还有 3 个"}]) is True
+        assert is_truncated(fit_json({"a": {"tags": [1, 2, 3], "big": "x" * 5000}}, 300)) is True
+
         assert is_truncated({"a": 1}) is False
-        assert is_truncated({"a": {TRUNCATED_KEY: "x"}}) is False     # 嵌在里面不算：整份值被截过才有顶层标记
+        assert is_truncated({"a": {TRUNCATED_KEY: "x"}}) is False
+        assert is_truncated([1, {TRUNCATED_KEY: "x"}, 2]) is False             # 不在最后一个位置上：是普通数据
         assert is_truncated([1, 2]) is False
         assert is_truncated(None) is False and is_truncated("x") is False and is_truncated(7) is False
