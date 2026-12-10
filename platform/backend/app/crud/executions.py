@@ -18,6 +18,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import models
+from ..core.json_budget import is_truncated
 from ..core.settings import settings
 
 # 还没结束的状态：排队中 + 执行中。保存拦截、定时防重叠、启动对账都按它算
@@ -325,6 +326,7 @@ def replay_snapshot_for(db: Session, execution_id: int, node_id: str):
 
     判定口径：响应码 2xx/3xx 且响应体 dict 不含 error 键（请求层失败时步骤响应体
     固定为 {"error": 原因}，见 DagExecutor._execute_node 各失败分支）。
+    落库时超过上限被截断的响应同样不可用：它只是前半截，拿它重跑提取和断言会得到错的结果。
     """
     step = (db.query(models.StepRecord)
             .filter(models.StepRecord.execution_id == execution_id,
@@ -341,7 +343,7 @@ def replay_snapshot_for(db: Session, execution_id: int, node_id: str):
         except Exception:
             body = None
     ok_status = isinstance(step.response_status, int) and 200 <= step.response_status < 400
-    if not (ok_status and isinstance(body, dict) and "error" not in body):
+    if not (ok_status and isinstance(body, dict) and "error" not in body and not is_truncated(body)):
         return None
     return SimpleNamespace(response_body=body, response_status=step.response_status,
                            response_time_ms=step.response_time_ms or 0,

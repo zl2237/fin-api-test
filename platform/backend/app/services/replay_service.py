@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from .. import crud, models
 from ..crud.executions import claim_for_resume, node_bindings_of
+from ..core.json_budget import is_truncated
 from ..engine.assertion_engine import AssertionEngine
 from ..engine.extractor import Extractor, soften_optional_extracts
 from ..engine.orchestration import compute_structure_fingerprint
@@ -163,6 +164,12 @@ def _current_dataset_row(db: Session, execution: models.ExecutionRecord) -> dict
     return dict(row.data) if row and isinstance(row.data, dict) else None
 
 
+def fully_stored(step) -> bool:
+    """这一步的提取值和请求体是不是完整落了库：超过落库上限的只存了前半截
+    （带顶层标记，见 core/json_budget.py），不能拿来当续跑的上下文"""
+    return not (is_truncated(step.extracted_vars) or is_truncated(step.request_body))
+
+
 def resume_execution_async(db: Session, user: models.User, exec_id: int) -> models.ExecutionRecord:
     """断点续跑：从首个未成功节点起，用当前配置 + 当前数据集重新真实执行。
 
@@ -208,6 +215,13 @@ def resume_execution_async(db: Session, user: models.User, exec_id: int) -> mode
         if not leftover:
             raise HTTPException(400, "报告中无可续跑的失败节点（异常中断且无未执行节点），请重新执行")
         start_node = leftover[0]
+
+    # 续跑靠前面成功步骤的提取值和入参当上下文。哪一步的内容过大、报告里只存了前半截，
+    # 后面引用它的节点就会取不到值：这里提前说清，不让它跑到一半才失败
+    cut = next((s for s in steps if s.status == "success" and not fully_stored(s)), None)
+    if cut is not None:
+        raise HTTPException(400, f"步骤「{cut.api_name or cut.node_id}」的请求或提取结果过大，报告里没有完整保存，"
+                                 "续跑时后面的节点引用不到它的值；请重新执行整条用例")
 
     dataset_row = _current_dataset_row(db, record)
     if dataset_row is None:

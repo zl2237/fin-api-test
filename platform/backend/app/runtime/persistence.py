@@ -11,12 +11,21 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from .. import models
+from ..core.json_budget import fit_json
 from ..crud.executions import prune_steps_from_first_unfinished
 from ..engine.events import StepResult
 
 logger = logging.getLogger(__name__)
 
 SessionFactory = Callable[[], Any]
+
+# 步骤的 JSON 字段落库时的上限（字节，按存库时的 JSON 算）。请求体、响应体各 1 MiB，其余各 256 KiB：
+# 一步加起来不到 4 MiB，低于数据库单行 / 单个报文的上限。超了只留前面一部分、在截断处留标记
+# （core/json_budget.py）。断言和提取在这之前已经对完整的响应做完，不受影响；
+# 被截过的步骤不能再当续跑 / 重放的上下文（engine/report_context.py、crud/executions.py 认顶层标记）。
+# 线上最大的一条响应不到 20 KB，够用
+STEP_FIELD_LIMITS = {"request_body": 1024 * 1024, "response_body": 1024 * 1024}
+STEP_FIELD_DEFAULT_LIMIT = 256 * 1024
 
 
 class DbSink:
@@ -31,21 +40,27 @@ class DbSink:
             self._write_step(db, result)
 
     def _write_step(self, db: Any, result: StepResult) -> None:
+        columns = dict(
+            request_headers=result.request_headers,
+            request_body=result.request_body,
+            response_body=result.response_body if isinstance(result.response_body, (dict, list)) else {"text": str(result.response_body)},
+            post_extract=result.post_extract,
+            extracted_vars=result.extracted_vars,
+            retry_history=result.retry_history,
+            cipher_snapshot=result.cipher_snapshot,
+        )
         step = models.StepRecord(
             execution_id=result.execution_id, node_id=result.node_id,
             api_name=result.api_name, api_path=result.api_path, api_method=result.api_method,
-            request_headers=result.request_headers, request_body=result.request_body,
+            # JSON 字段落库前各过一遍上限
+            **{name: fit_json(value, STEP_FIELD_LIMITS.get(name, STEP_FIELD_DEFAULT_LIMIT))
+               for name, value in columns.items()},
             response_status=result.response_status,
-            response_body=result.response_body if isinstance(result.response_body, (dict, list)) else {"text": str(result.response_body)},
             response_time_ms=result.response_time_ms,
             retry_count=result.retry_count,
-            retry_history=result.retry_history,
             resumed=result.resumed,
-            cipher_snapshot=result.cipher_snapshot,
             started_at=result.started_at, ended_at=result.ended_at,
             status=result.status,
-            post_extract=result.post_extract,
-            extracted_vars=result.extracted_vars,
         )
         db.add(step)
         # flush 取 step.id 供断言关联（不提前提交）；步骤 + 全部断言合并为一次提交
