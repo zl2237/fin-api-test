@@ -24,8 +24,7 @@ platform/frontend/openapi.json
 # .env 与 .env.local 任意层级生效；.env.example 示例文件正常入库
 .env
 .env.local
-# 下面两条是原 pytest 框架的本地文件（框架已拆到 fin-flow）。规则留着：
-# 这些文件若还留在本机工作区，含有真实口令，不能被误提交
+# 下面两份环境配置含真实口令，不属于本仓库。规则留着：旧工作区里若有残留，不能被误提交
 config/env_test.yaml
 config/env_pre.yaml
 # RSA 密钥材料（对接加密传输/验签交付物，仅存本地/平台环境配置，绝不入库）
@@ -75,7 +74,7 @@ Thumbs.db
 architecture-reviews/
 
 # ---- 真实凭据/外部对接文档不入库（2026-11-18 泄漏处置）----
-# 原 pytest 框架的 SUT 登录账号数据（真实值留本地）
+# 被测系统的登录账号数据（含真实口令，不属于本仓库；旧工作区里若有残留不能被误提交）
 data/*/auth/auth_data.yaml
 # 海关清关外部交付对接文档（含生产地址）
 docs/调用加密说明.txt

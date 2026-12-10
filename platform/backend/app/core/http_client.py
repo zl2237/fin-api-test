@@ -1,4 +1,4 @@
-# 来自仓库根目录的共享模块（重构路线图批次 2：拆仓后平台与遗留 pytest 框架各留一份，互不依赖）
+# 平台自己的出站 HTTP 客户端（批次 2 收进 app/core；不依赖仓库外的任何本地模块）
 import logging
 
 import requests

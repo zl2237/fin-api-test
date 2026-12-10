@@ -1,9 +1,9 @@
 # 系统设计文档
 
-> **2026-12 起本文部分过时**：文中「测试用例项目层」（`api/ db/ steps/ flows/ testcases/ data/`）是原来的命令行版 pytest 框架，已拆到另一个仓库 `fin-flow`；平台部分与现状也有出入（断言清单、端点数）。整体重写已列入计划，在那之前以代码为准。
+> **2026-12 起本文部分过时**：平台部分与现状有出入（断言清单、端点数、模块划分）。整体重写已列入计划，在那之前以代码为准。
 
-> **文档版本**:v1.2
-> **更新日期**:2026-10-29
+> **文档版本**:v1.3
+> **更新日期**:2026-12-10
 > **适用代码**:fin-api-test
 > **维护说明**:本文档与代码实现同步,架构变更需同步更新本文档。差异以代码为准。
 
@@ -13,14 +13,13 @@
 
 1. [概述](#1-概述)
 2. [整体架构](#2-整体架构)
-3. [测试用例项目层(根目录五层架构)](#3-测试用例项目层根目录五层架构)
-4. [测试平台 - 后端](#4-测试平台---后端)
-5. [测试平台 - 前端](#5-测试平台---前端)
-6. [核心机制](#6-核心机制)
-7. [数据模型](#7-数据模型)
-8. [配置与部署](#8-配置与部署)
-9. [安全设计](#9-安全设计)
-10. [设计决策与非功能性约束](#10-设计决策与非功能性约束)
+3. [测试平台 - 后端](#3-测试平台---后端)
+4. [测试平台 - 前端](#4-测试平台---前端)
+5. [核心机制](#5-核心机制)
+6. [数据模型](#6-数据模型)
+7. [配置与部署](#7-配置与部署)
+8. [安全设计](#8-安全设计)
+9. [设计决策与非功能性约束](#9-设计决策与非功能性约束)
 
 ---
 
@@ -30,16 +29,9 @@
 
 fin-api-test 是一个 **API 接口自动化测试平台**,面向接口回归测试、数据驱动测试、流程编排测试场景,提供从接口定义、用例编排、数据集管理、定时调度、执行追踪到报告导出的端到端能力。
 
-### 1.2 核心创新:双层同构架构
+### 1.2 设计思路
 
-本项目最显著的设计特征是 **双层同构架构**——同一仓库内同时承载两个层次:
-
-| 层次 | 位置 | 角色 |
-|---|---|---|
-| **测试用例项目层** | 仓库根目录 `api/db/steps/flows/testcases/data` | 按"五层同构规约"组织的可执行 pytest 用例集合,本身即是被测对象的最佳实践示例 |
-| **测试平台层** | `platform/backend` + `platform/frontend` | 一套完整的 Web 平台,提供可视化用例编排、执行调度、报告管理等能力 |
-
-两个层次共享同一套"五层同构"概念模型:接口定义(api)、数据层(db)、步骤(steps)、流程(flows)、用例(testcases)、数据(data)。平台的数据库模型与根目录的目录规约互为镜像,使得"用平台管理用例"与"手写 pytest 用例"在概念上完全一致。
+平台围绕一组彼此对应的概念来组织:接口定义(方法、路径、字段表)、数据访问(SQL 取值、数据库断言)、步骤(一个节点:绑定接口 + 入参 + 后置提取 + 断言)、流程(用例的 DAG 编排,连线就是执行顺序)、用例、数据(数据集按行承载各节点的入参)。数据库模型按这组概念组织,页面上看到的和库里存的是同一套东西。
 
 ### 1.3 适用读者
 
@@ -56,16 +48,6 @@ fin-api-test 是一个 **API 接口自动化测试平台**,面向接口回归测
 ```mermaid
 flowchart TB
     subgraph Repo["fin-api-test 仓库"]
-        subgraph TestCaseLayer["测试用例项目层(根目录)"]
-            API1[api/ 接口定义]
-            DB1[db/ 数据层]
-            STEPS1[steps/ 步骤]
-            FLOWS1[flows/ 流程]
-            TC1[testcases/ 用例]
-            DATA1[data/ 数据集]
-            CONF[config/ 环境配置]
-            CONFT[conftest.py fixture]
-        end
         subgraph PlatformLayer["测试平台层(platform/)"]
             subgraph Frontend["前端 Vue3+TS"]
                 VIEWS[views 20 页面]
@@ -85,7 +67,6 @@ flowchart TB
         end
     end
 
-    TestCaseLayer -.规约镜像.-> PlatformLayer
     Frontend <-->|REST API| ROUTERS
     ROUTERS --> SERVICES
     SERVICES --> CRUD
@@ -120,81 +101,11 @@ flowchart TB
 
 ---
 
-## 3. 测试用例项目层(根目录五层架构)
-
-### 3.1 五层同构规约
-
-根目录按以下五层规约组织,每一层职责单一、层间依赖单向向下:
-
-```
-fin-api-test/
-├── api/          # 接口定义层:接口基础类、接口封装
-├── db/           # 数据层:数据库操作封装
-├── steps/        # 步骤层:单接口操作 + 校验
-├── flows/        # 流程层:多步骤业务流程编排
-├── testcases/    # 用例层:pytest 测试函数,组合 flows
-├── data/         # 数据集层:测试数据
-├── config/       # 环境配置:env_*.yaml 环境定义
-├── conftest.py   # pytest fixture:env_config/api_factory/login_token
-└── pytest.ini    # pytest 配置
-```
-
-层间依赖规则:
-
-```mermaid
-flowchart TD
-    TC[testcases 用例] --> FLOWS[flows 流程]
-    FLOWS --> STEPS[steps 步骤]
-    STEPS --> API[api 接口]
-    STEPS --> DB[db 数据]
-    API --> CONF[config 环境]
-    DB --> CONF
-    TC --> DATA[data 数据集]
-```
-
-### 3.2 fixture 体系(conftest.py)
-
-根目录 [conftest.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/conftest.py) 提供以下 session 级 fixture:
-
-| Fixture | 作用域 | 职责 |
-|---|---|---|
-| `env_config` | session | 加载 `config/env_*.yaml`,提供环境配置(base_url、公共请求头、db_config) |
-| `api_factory` | session | 根据 env_config 构造接口对象工厂 |
-| `login_token` | session | 执行登录获取 token,注入到公共请求头 |
-| `auto_login` | session | 自动登录装饰器,失败跳过用例 |
-| `db_factory` | session | 根据 db_config 构造数据库客户端 |
-
-### 3.3 环境配置(config/env_*.yaml)
-
-参考 [config/env_demo.yaml](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/config/env_demo.yaml):
-
-```yaml
-env_name: demo
-base_url: https://api.example.com
-common_headers:
-  Content-Type: application/json
-mysql:
-  host: 127.0.0.1
-  port: 3306
-  user: root
-  password: "***"
-  database: test_db
-  charset: utf8mb4
-```
-
-### 3.4 运行机制
-
-- pytest 按 `pytest.ini` 配置从 `testcases/` 收集用例
-- 支持按 marker 过滤执行(冒烟、回归等)
-- 生成 HTML 报告
-
----
-
-## 4. 测试平台 - 后端
+## 3. 测试平台 - 后端
 
 后端位于 `platform/backend/app/`,采用经典四层分层架构。
 
-### 4.1 分层架构
+### 3.1 分层架构
 
 ```mermaid
 flowchart TB
@@ -211,7 +122,7 @@ flowchart TB
 - 数据访问层只做单表 CRUD,不含业务规则
 - 引擎层是无状态算法模块,被服务层调用
 
-### 4.2 路由层(routers/)
+### 3.2 路由层(routers/)
 
 16 个路由模块,统一在 [main.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/main.py) 注册:
 
@@ -234,7 +145,7 @@ flowchart TB
 | `files.py` | `/api/files` | 文件上传下载中心、批量删除(引用计数保护) |
 | `operation_logs.py` | `/api/operation-logs` | 操作日志审计 |
 
-### 4.3 引擎层(engine/)
+### 3.3 引擎层(engine/)
 
 19 个无状态算法模块,是平台的核心:
 
@@ -259,7 +170,7 @@ flowchart TB
 | [curl_parser.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/curl_parser.py) | cURL 命令解析:从 cURL 导入接口定义 |
 | [har_parser.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/har_parser.py) | HAR 文件解析:从浏览器录制导入接口定义 |
 
-### 4.4 服务层(services/)
+### 3.4 服务层(services/)
 
 16 个服务模块,封装业务编排逻辑:
 
@@ -267,7 +178,7 @@ flowchart TB
 |---|---|
 | [execution_launcher.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/execution_launcher.py) | 执行编排核心:数据集行展开、创建执行记录、组装 ExecutionSpec、批量提交线程池、通知聚合 |
 | [plan_executor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/plan_executor.py) | 执行方案执行:并行组合(成员「选中数据集 × run_count」条记录按方案级 concurrency 并行;串行链/轮次/相邻传参已随 2026-11-12 B3 删链废止) |
-| [contract_sync.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/contract_sync.py) | 契约同步:接口字段与数据集参数出入比对与同步(见 6.12) |
+| [contract_sync.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/contract_sync.py) | 契约同步:接口字段与数据集参数出入比对与同步(见 5.12) |
 | [case_combine_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/case_combine_service.py) | 组合用例服务 |
 | [scheduler.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/scheduler.py) | APScheduler 调度:TestSchedule 转 job、重叠保护、错过不补跑、孤儿清理 |
 | [token_cache.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/token_cache.py) | 共享 token 缓存:线程安全 login_shared/refresh_shared/invalidate |
@@ -282,17 +193,17 @@ flowchart TB
 | [file_helpers.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/file_helpers.py) | 文件辅助 |
 | [notifier.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/notifier.py) | 通知服务:执行完成后聚合通知 |
 
-### 4.5 数据访问层(crud/)
+### 3.5 数据访问层(crud/)
 
 8 个模块,只做单表 CRUD,不含业务规则:`auth.py`、`datasets.py`、`executions.py`、`files_center.py`、`plans.py`、`users.py`、`versions.py`、`legacy.py`。
 
 ---
 
-## 5. 测试平台 - 前端
+## 4. 测试平台 - 前端
 
 前端位于 `platform/frontend/src/`,Vue 3 Composition API + `<script setup>` + TypeScript 严格模式。
 
-### 5.1 目录结构
+### 4.1 目录结构
 
 ```
 platform/frontend/src/
@@ -307,7 +218,7 @@ platform/frontend/src/
 └── views/          # 20 个页面
 ```
 
-### 5.2 路由与页面
+### 4.2 路由与页面
 
 完整路由见 [router/index.ts](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/frontend/src/router/index.ts),主要页面:
 
@@ -332,14 +243,14 @@ platform/frontend/src/
 
 路由守卫:未登录跳转登录页、首次登录强制改密、管理员权限校验、动态页面标题。
 
-### 5.3 状态管理(Pinia)
+### 4.3 状态管理(Pinia)
 
 | Store | 职责 |
 |---|---|
 | [stores/index.ts](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/frontend/src/stores/index.ts) | 主应用 store:项目、环境、当前项目/环境、用户、字段字典、主题、登录/登出 |
 | [stores/tabs.ts](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/frontend/src/stores/tabs.ts) | 标签页管理:已打开页面、激活标签、关闭/左右关闭,配合 keep-alive |
 
-### 5.4 API 封装层
+### 4.4 API 封装层
 
 [api/index.ts](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/frontend/src/api/index.ts):
 - 基地址 `/api`,60s 超时
@@ -347,14 +258,14 @@ platform/frontend/src/
 - 请求拦截:注入 `Authorization: Bearer <token>`、启动顶部进度条
 - 响应拦截:401 清 token 跳登录、blob 错误解析、统一 `ApiError`、支持 silent 轮询
 
-### 5.5 DAG 可视化编辑器
+### 4.5 DAG 可视化编辑器
 
 [DagCanvas.vue](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/frontend/src/components/DagCanvas.vue) 基于 `@vue-flow/core` 的 VueFlow:
 - 节点/连线交互、连接点、方法色签、配置徽标
 - 连线模式、节点选择/删除/打开配置、复制/粘贴、键盘快捷键
 - 通过 `v-model:nodes/edges` 与父组件 [CaseDesigner.vue](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/frontend/src/views/CaseDesigner.vue) 双向绑定
 
-### 5.6 组合式函数(composables/)
+### 4.6 组合式函数(composables/)
 
 | 函数 | 职责 |
 |---|---|
@@ -369,15 +280,15 @@ platform/frontend/src/
 | `useRefGroups.ts` | 引用参数分组:本节点参数路径、上游节点序与产出,构建引用候选组(RefGraphCtx) |
 | `useSqlInsert.ts` | SQL 编辑框光标处插入 `{{节点.变量}}` 占位,SQL 单元格三处共用 |
 
-### 5.7 通用组件(components/)
+### 4.7 通用组件(components/)
 
 核心组件:`DagCanvas`(DAG 画布)、`NodeConfigDrawer`(节点配置抽屉)、`NodeParamsTable`/`ParamSourceForm`/`ParamSourceBadge`(四来源参数配置)、`SqlCell`/`SqlRefMenu`(SQL 单元格与引用插入菜单)、`VarRefSelect`(引用选择)、`FieldTable`/`KeyValueTable`/`AssertionTable`/`PostExtractTable`(配置表格)、`BatchRunDialog`/`DataDrivenRunDialog`(执行对话框)、`ReplayDialog`(节点重放)、`ImportJsonDialog`(JSON/表单串/cURL 粘贴导入,utils/importPayload 三格式识别)、`ScheduleDialog`(定时任务)、`ProjectVersionHistory`(版本历史)、`StepTrendChart`(趋势图)、`AvatarCropper`(头像裁剪)、`CommandPalette`(命令面板)。
 
 ---
 
-## 6. 核心机制
+## 5. 核心机制
 
-### 6.1 DAG 执行引擎
+### 5.1 DAG 执行引擎
 
 ```mermaid
 flowchart TB
@@ -406,7 +317,7 @@ flowchart TB
 - 失败节点后续节点标记为"未执行"
 - 每节点写一条 StepRecord,含请求/响应、耗时、前置/后置、提取变量、断言结果
 
-### 6.2 请求组装(四来源参数模型)
+### 5.2 请求组装(四来源参数模型)
 
 参考 [prepare_request.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/prepare_request.py)(2026-09-30 定案;旧「三层取值优先级 + 前置动作引擎」模型已废止)。
 
@@ -436,7 +347,7 @@ flowchart TB
 - 数组元素未配置字段按**示例值首元素结构**(元素契约源)补空串;显式 null 与通配产物不覆盖
 - **显式 null**(`constant value=null`)发 JSON null 且穿透类型强转(null 永不做默认值,与「缺失」是两种语义);UI 在常量值为空时提供 `''` / `NULL` 空值语义切换
 
-### 6.3 函数注册表与占位语法
+### 5.3 函数注册表与占位语法
 
 旧 `${}` 表达式引擎(expression.py)已删除,拆为三个单一职责模块:
 
@@ -446,7 +357,7 @@ flowchart TB
 
 保存侧由 [validation.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/validation.py) 静态校验:来源合法性、引用节点存在且拓扑在前、悬空变量、依赖环、`${}` 残留扫描——拒绝保存并定位到具体参数。
 
-### 6.4 变量上下文(节点命名空间注册表)
+### 5.4 变量上下文(节点命名空间注册表)
 
 参考 [context.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/context.py) 与 [variables.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/variables.py)(旧「统一变量池 dict.update 覆盖」已废止):
 
@@ -455,7 +366,7 @@ flowchart TB
 - 跨用例传值由**跨系统融合用例**承接:多系统接口编排进同一条用例,下游以 `{{节点.变量}}` 引用上游产出(2026-11-12 B3 删链废止串行链 `__prev__` 相邻传参;配置残留按「引用了不存在的节点」校验拦下)
 - 断点续跑 seed(report_context 产出)按原节点命名空间还原前缀步骤产出,下游引用链保持完整
 
-### 6.5 断言引擎
+### 5.5 断言引擎
 
 参考 [assertion_engine.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/assertion_engine.py),支持 17 种断言:
 
@@ -470,7 +381,7 @@ flowchart TB
 
 断言引擎按 `type` 路由,统一返回 pass/fail 结果,支持异步落库重试。
 
-### 6.6 变量提取
+### 5.6 变量提取
 
 参考 [extractor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/extractor.py):
 
@@ -478,7 +389,7 @@ flowchart TB
 - SQL 中支持 `{{节点.变量}}` 占位引用(param_resolver.render_placeholders 渲染)
 - **同一节点内后续规则可引用已提取变量**(提取值写入本节点命名空间)
 
-### 6.7 数据集执行
+### 5.7 数据集执行
 
 参考 [execution_launcher.py](file:///d:/CODE/PyCharm/PythonProject/fin-api-test/platform/backend/app/services/execution_launcher.py):
 
@@ -488,7 +399,7 @@ flowchart TB
 - 行数据为 `{"nodes": {节点ID: {params: {...}}}}` 的 per-node 入参配置(dataset_vars),由 DagExecutor 消费作节点入参配置源
 - 批量提交线程池并发执行
 
-### 6.8 并发执行与共享登录态
+### 5.8 并发执行与共享登录态
 
 **三级并发架构**:
 
@@ -505,7 +416,7 @@ flowchart TB
 - 防止并发执行时同账号互踢
 - 环境更新/删除时主动清理缓存
 
-### 6.9 定时任务调度
+### 5.9 定时任务调度
 
 参考 [scheduler.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/scheduler.py):
 
@@ -518,14 +429,14 @@ flowchart TB
 - 单进程假设(多 worker 需告警)
 - APScheduler 缺失时降级
 
-### 6.10 接口导入
+### 5.10 接口导入
 
 支持三种导入来源:
 - **OpenAPI/Swagger**:[spec_parser.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/spec_parser.py) — 跳过 header 参数(由环境配置管理)、query/path/cookie 需默认值才导入、body 字段全量导入
 - **cURL 命令**:[curl_parser.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/curl_parser.py)
 - **HAR 录制**:[har_parser.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/har_parser.py)
 
-### 6.11 重放与断点续跑
+### 5.11 重放与断点续跑
 
 参考 [replay_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/replay_service.py)(executions 路由只做参数解析与鉴权,两类动作共用「报告虚拟上下文 + 当前配置」口径):
 
@@ -533,7 +444,7 @@ flowchart TB
 - **断点续跑**(resume_execution_async):结构指纹校验([orchestration.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/orchestration.py) 只锁节点/边/接口绑定,刻意不含参数——改参数后续跑正是核心场景)→ 定位首个失败/未执行节点为起点 → 前缀成功步骤产出注入 resume_seed → 交给执行主管排队续跑（计入并发上限，可以被终止）
 - report_context 还原两类产出:后置提取值 + 入参解析结果(请求体快照按执行期同口径回放,防下游 `{{节点.入参}}` 断链)
 
-### 6.12 契约同步与数据集初始化(2026-10-10)
+### 5.12 契约同步与数据集初始化(2026-10-10)
 
 参考 [contract_sync.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/contract_sync.py) 与 [dataset_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/dataset_service.py)——接口字段契约(ApiField)是参数路径的唯一权威,数据集节点参数与它的出入分两类:missing(接口字段无参数覆盖,执行按空值占位发送)/ extra(参数路径不在契约内)。
 
@@ -543,7 +454,7 @@ flowchart TB
 - **执行时只检测不阻断**:DagExecutor 逐节点比对契约,出入聚合进 `record.summary.contract_gaps`,报告页顶部黄条与导出 HTML 契约卡同构展示
 - **默认数据集初始化**(保存用例钩子 `ensure_case_dataset`):未绑定 → 自动建「默认数据集」(全部节点按接口示例值初始化)并绑定;已绑定 → 仅补画布新增节点的初始参数,已有节点参数一律不动;初始化失败不阻断保存
 
-### 6.13 执行方案(2026-10-28 套件收口;2026-11-12 B3 删链)
+### 5.13 执行方案(2026-10-28 套件收口;2026-11-12 B3 删链)
 
 参考 [plan_executor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/plan_executor.py) 与 [plans.py 路由](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/routers/plans.py)。旧「套件」(`case_type='suite'` + SuiteMember + suite_vars 全局白名单)已收口为执行方案(ExecutionPlan + ExecutionPlanItem);串行链/轮次/相邻传参(`__prev__`)已随 B3 删链废止,跨用例依赖改跨系统融合用例:
 
@@ -552,19 +463,19 @@ flowchart TB
 - **内嵌定时**:`schedule_type`(interval/daily)+ 启停 + `enabled` 总开关,调度器双源 reload(用例定时 + 方案定时共用装载链路)
 - 执行记录全量预建(cap 9999),`record.plan_id` 溯源方案
 
-### 6.14 数据集访问记忆(v3,2026-10-29)
+### 5.14 数据集访问记忆(v3,2026-10-29)
 
 数据集页的「上次访问」记忆为纯前端 localStorage(`fin_dataset_last`),三层键:`用户|项目` 槽 → 槽内 `caseId`(上次访问用例)→ `cases[caseId]`(各用例各自的数据集 + 节点 tab)。切换用例互不覆盖(2026-10-29 修复:v2 扁平槽整槽一个 datasetId,切用例即被覆盖,切回回落列表首个);v1/v2 旧形状经 `foldSlot` 兼容折叠,写回自动升级 v3;跨项目/跨用户天然隔离。回归测试见 `DatasetManage.restore.test.ts`(7 例)。
 
-### 6.15 版本回滚归属(按用例名)
+### 5.15 版本回滚归属(按用例名)
 
 回滚重建用例必换自增 id,因此接口/用例/分组/方案成员的归属对齐一律按**名称** join(元素库/动作库类仍按原 id 重建,步骤内嵌引用需存活);`execution_plan_items.case_id` 级联清空后按名重建。连环回滚(用快照 A 回滚出的库再回滚快照 B)已验证幂等。
 
 ---
 
-## 7. 数据模型
+## 6. 数据模型
 
-### 7.1 实体关系图
+### 6.1 实体关系图
 
 ```mermaid
 erDiagram
@@ -595,7 +506,7 @@ erDiagram
     StepRecord }o--|| ApiDefinition : references
 ```
 
-### 7.2 核心模型清单
+### 6.2 核心模型清单
 
 参考 [models.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/models.py):
 
@@ -611,7 +522,7 @@ erDiagram
 | `ExecutionRecord` / `StepRecord` / `AssertionRecord` | L289-370 | 执行记录、步骤快照、断言结果 |
 | `ProjectVersion` | L370+ | 项目版本快照、回滚 |
 
-### 7.3 审计字段
+### 6.3 审计字段
 
 所有核心实体(User/Project/Environment/ApiDefinition/TestCase/ExecutionRecord)统一追踪:
 - `created_at` / `created_by` / `created_by_name`
@@ -621,9 +532,9 @@ erDiagram
 
 ---
 
-## 8. 配置与部署
+## 7. 配置与部署
 
-### 8.1 环境变量
+### 7.1 环境变量
 
 参考 [.env.example](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/.env.example):
 
@@ -640,14 +551,14 @@ erDiagram
 
 环境变量通过 `python-dotenv` 从 `.env` 加载,在导入数据库/认证模块前调用 `load_dotenv()`。
 
-### 8.2 数据库连接
+### 7.2 数据库连接
 
 参考 [database.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/database.py):
 - 驱动:`mysql+pymysql`,charset=utf8mb4
 - 连接池:`pool_pre_ping=True`、`pool_recycle=3600`、可配 `pool_size`、`max_overflow`
 - TLS:`DB_SSL=true` 时启用系统 CA 校验
 
-### 8.3 应用启动流程
+### 7.3 应用启动流程
 
 参考 [main.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/main.py):
 
@@ -668,14 +579,14 @@ flowchart TB
 
 前端静态托管:当 `platform/frontend/dist/index.html` 存在时,后端同源托管前端 SPA,并提供 SPA fallback。
 
-### 8.4 Docker 部署
+### 7.4 Docker 部署
 
 参考 [platform/Dockerfile](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/Dockerfile):
 - 多阶段构建:Node 构建前端 → Python 3.12 slim 运行后端
 - 嵌入前端 dist 到后端镜像
 - 暴露 8000 端口,uvicorn 单 worker 启动
 
-### 8.5 CI/CD 流水线
+### 7.5 CI/CD 流水线
 
 **GitHub Actions**([.github/workflows/ci.yml](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/.github/workflows/ci.yml)):
 - 后端 ruff lint + pytest 测试(fake-db 环境变量)
@@ -689,7 +600,7 @@ flowchart TB
 
 **pre-commit**([.pre-commit-config.yaml](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/.pre-commit-config.yaml)):通用文件检查 + ruff + vue-tsc,与 CI lint 口径一致。
 
-### 8.6 云部署
+### 7.6 云部署
 
 参考 [render.yaml](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/render.yaml):
 - 使用 `platform/Dockerfile`
@@ -699,9 +610,9 @@ flowchart TB
 
 ---
 
-## 9. 安全设计
+## 8. 安全设计
 
-### 9.1 认证鉴权
+### 8.1 认证鉴权
 
 参考 [auth.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/auth.py):
 - 密码哈希:`pbkdf2_hmac("sha256")` + 随机 salt
@@ -709,7 +620,7 @@ flowchart TB
 - FastAPI 依赖注入:从 Bearer token 解析用户,缺失/过期/无效统一抛 401
 - `JWT_SECRET_KEY` 必须通过环境变量设置,未设置则启动失败
 
-### 9.2 登录安全
+### 8.2 登录安全
 
 参考 [crud/auth.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/crud/auth.py):
 - 登录失败计数,5 次连续失败锁定 15 分钟
@@ -717,21 +628,21 @@ flowchart TB
 - 密码强度:长度 8-64 字符,必须同时包含字母和数字
 - 首次登录强制改密
 
-### 9.3 审计追踪
+### 8.3 审计追踪
 
 - 所有核心实体追踪 `created_by` / `updated_by`
 - [routers/operation_logs.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/routers/operation_logs.py) 提供操作日志查询
 - 执行记录追踪执行人
 
-### 9.4 路由鉴权
+### 8.4 路由鉴权
 
 所有业务路由(require auth)通过 FastAPI 依赖注入强制鉴权,匿名访问直接 401。
 
 ---
 
-## 10. 设计决策与非功能性约束
+## 9. 设计决策与非功能性约束
 
-### 10.1 硬性约束(不可违背)
+### 9.1 硬性约束(不可违背)
 
 | 约束 | 说明 |
 |---|---|
@@ -756,7 +667,7 @@ flowchart TB
 | OpenAPI 导入 | 跳过 header 参数(由环境配置管理) |
 | 参数导入规则 | query/path/cookie 需有默认值才导入,body 字段全量导入 |
 
-### 10.2 工程约定
+### 9.2 工程约定
 
 | 约定 | 说明 |
 |---|---|
@@ -765,11 +676,10 @@ flowchart TB
 | 并发可配 | 测试用例并发 1-16,默认 4,ThreadPoolExecutor |
 | 共享 token | 同环境共享登录 token via EnvTokenCache,防并发互踢 |
 
-### 10.3 关键设计取舍
+### 9.3 关键设计取舍
 
 | 决策 | 取舍 |
 |---|---|
-| 双层同构 | 用例项目层(根目录)与平台层共享概念模型,既是最佳实践示例又是被测对象 |
 | 自定义 token vs JWT 库 | 自定义 HMAC-SHA256,轻量但增加安全审查负担 |
 | pbkdf2 vs argon2/bcrypt | pbkdf2_hmac 可接受,但非最优 |
 | 前端轮询 vs WebSocket | 用 2s 轮询而非 WS,实现简单但实时性略低 |
