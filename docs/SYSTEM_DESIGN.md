@@ -147,12 +147,11 @@ flowchart TB
 
 ### 3.3 引擎层(engine/)
 
-19 个无状态算法模块,是平台的核心:
+20 个模块,是平台的核心。只做计算:不认识数据库会话(配置读快照,落库经注入的出口),和数据库打交道的编排在 `runtime/`:
 
 | 模块 | 职责 |
 |---|---|
-| [dag_executor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/dag_executor.py) | DAG 执行主流程:拓扑排序、逐节点执行(配置读执行快照,文件中心的记录除外)、统计、写记录、通知 |
-| [runner.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/runner.py) | 用例执行入口:排队结束置「执行中」、加载执行快照、交给 DagExecutor |
+| [dag_executor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/dag_executor.py) | DAG 执行主流程:拓扑排序、逐节点执行(配置读执行快照,文件中心的记录除外)、统计;返回 ExecutionOutcome,写记录和通知不在这里 |
 | [snapshot.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/snapshot.py) | 执行快照:开跑前把用例、节点配置、接口定义、环境、契约模板读成不再变化的纯数据;引擎只读它,不持有 ORM 对象 |
 | [topo.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/topo.py) | DAG 拓扑排序:入度法,按节点 ID 字典序稳定执行 |
 | [prepare_request.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/prepare_request.py) | 请求组装唯一入口:四来源参数模型执行核(骨架→参数解析→通配展开→类型强转→file 剥离→headers) |
@@ -164,12 +163,23 @@ flowchart TB
 | [assertion_engine.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/assertion_engine.py) | 断言引擎:JSONPath、HTTP 状态码、响应时间、DB 查询、DB-vs-JSONPath(17 种) |
 | [extractor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/extractor.py) | 变量提取:响应 JSONPath、数据库 SQL,提取值写入本节点命名空间供下游引用 |
 | [type_coercer.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/type_coercer.py) | 类型强转:按 ApiField 声明类型转换最终值,JSON 字符串还原 |
-| [events.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/events.py) | 执行事件:StepResult → ExecutionSink(DbSink)接缝,事件产出与落库解耦 |
+| [events.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/events.py) | 执行事件(StepResult / AssertionResult)与引擎的数据库出口协议 ExecutionIO:引擎不持有会话 |
+| [progress.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/progress.py) | 执行被打断时按已落库的步骤补算「跑到哪了」(通过数、未执行的节点) |
+| [waits.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/waits.py) | 引擎里的等待(重试间隔、节点间等待):取消信号能把它打断 |
 | [report_context.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/report_context.py) | 报告虚拟上下文:从报告步骤拼装节点命名空间 seed(重放/续跑共用口径) |
 | [orchestration.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/orchestration.py) | 编排结构指纹:断点续跑的结构级锁定(节点/边/接口绑定,刻意不含参数) |
 | [validation.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/validation.py) | 保存时静态校验:四来源完整性、悬空引用/依赖环拒绝保存并定位参数 |
 | [curl_parser.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/curl_parser.py) | cURL 命令解析:从 cURL 导入接口定义 |
 | [har_parser.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/har_parser.py) | HAR 文件解析:从浏览器录制导入接口定义 |
+
+执行运行时(`runtime/`,认识数据库):
+
+| 模块 | 职责 |
+|---|---|
+| [execution.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/execution.py) | 一条执行的编排:排队结束、读快照、续跑准备 → 引擎 → 收尾、通知;每个阶段一个短会话 |
+| [snapshot.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/snapshot.py) | 开跑前把配置读成执行快照 |
+| [persistence.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/persistence.py) | 引擎的数据库出口(ExecutionStore):落步骤、看终止标志、取上传文件记录,各开各的短会话 |
+| [supervisor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/supervisor.py) / [launch.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/launch.py) | 进程内唯一的有界线程池与等待队列;提交入口 |
 
 ### 3.4 服务层(services/)
 
@@ -297,7 +307,7 @@ flowchart TB
     LAUNCHER --> SPEC[组装 ExecutionSpec]
     SPEC --> POOL[执行主管<br/>有界线程池 + 等待队列]
     POOL --> RUNNER[runner.run_execution_background<br/>排队结束,置「执行中」]
-    RUNNER --> SNAP[runtime/snapshot.py<br/>加载执行快照]
+    RUNNER --> SNAP[runtime/snapshot.py<br/>加载执行快照（短会话）]
     SNAP --> DAG[dag_executor.execute]
     DAG --> TOPO[topo.topo_order<br/>拓扑排序]
     TOPO --> LOOP{遍历节点}
@@ -307,10 +317,11 @@ flowchart TB
     PREP --> SEND[request_sender<br/>HTTP 调用]
     SEND --> EXTRACT[extractor<br/>变量提取]
     EXTRACT --> ASSERT[assertion_engine<br/>断言]
-    ASSERT --> RECORD[写 StepRecord]
+    ASSERT --> RECORD[runtime/persistence.py<br/>落 StepRecord（短会话）]
     RECORD --> LOOP
     LOOP -->|完成| STATS[统计成功/失败/未执行]
-    STATS --> NOTIFY[notifier 聚合通知]
+    STATS --> WRITE[runtime/execution.py<br/>结果带条件地写回记录]
+    WRITE --> NOTIFY[notifier 通知]
     NOTIFY --> END([完成])
 ```
 
@@ -318,6 +329,7 @@ flowchart TB
 - 拓扑排序按节点 ID 字典序稳定执行
 - 失败节点后续节点标记为"未执行"
 - 每节点写一条 StepRecord,含请求/响应、耗时、前置/后置、提取变量、断言结果
+- 引擎不持有数据库会话:落步骤、看库里的终止标志、取上传文件的记录都经注入的出口(`runtime/persistence.py`),每个动作一个短会话;编排(排队结束、读快照、续跑准备、收尾、通知)在 `runtime/execution.py`,每个阶段一个短会话。此前一条执行从头到尾带着同一个会话
 - 开跑前 `runtime/snapshot.py` 把配置读成一份执行快照,执行全程只读它:执行途中改接口定义、环境配置,从下一条执行起生效,不影响正在跑的这一条。例外是文件中心的记录——带文件字段的请求在发请求时才去库里取
 
 ### 5.2 请求组装(四来源参数模型)

@@ -5,7 +5,9 @@
 ## 执行编排（execution launcher）
 
 - **execution_launcher**（`services/execution_launcher.py`）：执行编排的深模块——数据集行展开 → 建记录 → 批量提交 → 聚合通知的唯一入口。调用方只有 executions 路由与 scheduler 两类；新触发来源调它即接入全部语义。
-- **ExecutionSpec**（`engine/runner.py`）：单条执行的提交规格（record id、用例 id、数据集行数据 dataset_row（`{"nodes": {...}}` 各节点入参配置）、抑制通知标志），`submit_batch_execution` 的参数契约。
+- **ExecutionSpec**（`runtime/execution.py`）：单条执行的提交规格（record id、用例 id、数据集行数据 dataset_row（`{"nodes": {...}}` 各节点入参配置）、断点续跑的 resume），`submit_batch_execution` 的参数契约。
+- **ExecutionIO**（协议 `engine/events.py`，实现 `runtime/persistence.py` 的 `ExecutionStore`）：引擎与数据库之间的全部出口——落步骤、看库里的终止标志、取上传文件的记录；每个动作一个短会话。引擎不持有会话。
+- **ExecutionOutcome / ResumePlan**（`engine/dag_executor.py`）：一次执行的结果（状态、摘要、结束时刻），由 `runtime/execution.py` 带条件地写回记录；续跑前定好的计划（从第几个节点起、起点有没有可重放的响应快照）。
 - **LaunchPlan**：一个用例（× 执行次数轮）的发射计划；多个 plan 可平铺进一个批次专用线程池一次 `commit_launch`。
 - **AggregateGroup**（聚合组）：一次数据集多行展开的失败聚合通知组——全部终态后只发一条汇总，组内每条抑制逐条通知。
 - **批次专用池**：每次批量执行新建 `ThreadPoolExecutor(max_workers=concurrency)`，提交完即回收；与内部后台任务池（聚合通知等零散提交）互不复用。
