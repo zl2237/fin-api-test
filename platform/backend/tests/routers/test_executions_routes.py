@@ -872,6 +872,35 @@ class TestReplayStep:
         assert transport.sent[0]["body"] == {"bl_no": "BL002"}
         assert response.json()["request_body"] == {"bl_no": "BL002"}
 
+    def test_a_step_whose_stored_request_body_was_cut_cannot_be_replayed_as_it_is(self, app_client, transport):
+        """存下来的请求体超过落库上限、只有前半截：不能原样重放——半截请求体会连标记一起发给
+        被测系统，「重放通过」之后同步进数据集的也是半截"""
+        with app_client.factory() as db:
+            refs = _seed_report(db)
+            db.get(models.StepRecord, refs.step_id).request_body = {
+                "bl_no": "BL001", "__truncated__": {"original_bytes": 9 * 1024 * 1024}}
+            db.commit()
+
+        response = app_client.client.post(REPLAY.format(refs.step_id), json={})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "这一步的请求体过大，报告里没有完整保存，不能原样重放；请改写请求体后再重放"}
+        assert transport.sent == []                                   # 什么都没发出去
+        with app_client.factory() as db:
+            assert db.get(models.StepRecord, refs.step_id).replay_passed_at is None
+
+    def test_an_edited_body_is_replayed_even_if_the_stored_one_was_cut(self, app_client, transport):
+        """改写了请求体的不受影响：发的是改写后的那份"""
+        with app_client.factory() as db:
+            refs = _seed_report(db)
+            db.get(models.StepRecord, refs.step_id).request_body = {"bl_no": "BL001", "__truncated__": {"original_bytes": 9}}
+            db.commit()
+
+        response = app_client.client.post(REPLAY.format(refs.step_id), json={"body_override": {"bl_no": "BL002"}})
+
+        assert response.status_code == 200
+        assert transport.sent[0]["body"] == {"bl_no": "BL002"}
+
     def test_login_failure_is_reported_as_a_failed_replay(self, app_client, transport):
         with app_client.factory() as db:
             refs = _seed_report(db)

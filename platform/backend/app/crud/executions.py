@@ -326,7 +326,8 @@ def replay_snapshot_for(db: Session, execution_id: int, node_id: str):
 
     判定口径：响应码 2xx/3xx 且响应体 dict 不含 error 键（请求层失败时步骤响应体
     固定为 {"error": 原因}，见 DagExecutor._execute_node 各失败分支）。
-    落库时超过上限被截断的响应同样不可用：它只是前半截，拿它重跑提取和断言会得到错的结果。
+    落库时超过上限被截断的响应、请求体同样不可用：它们只是前半截——拿半截响应重跑提取和
+    断言会得到错的结果，半截请求体回放进变量池后会被下游节点当成完整值用。这种情况真实重发。
     """
     step = (db.query(models.StepRecord)
             .filter(models.StepRecord.execution_id == execution_id,
@@ -344,6 +345,8 @@ def replay_snapshot_for(db: Session, execution_id: int, node_id: str):
             body = None
     ok_status = isinstance(step.response_status, int) and 200 <= step.response_status < 400
     if not (ok_status and isinstance(body, dict) and "error" not in body and not is_truncated(body)):
+        return None
+    if is_truncated(step.request_body):
         return None
     return SimpleNamespace(response_body=body, response_status=step.response_status,
                            response_time_ms=step.response_time_ms or 0,

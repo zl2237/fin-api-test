@@ -63,6 +63,10 @@ def replay_step_once(db: Session, user: models.User, step_id: int,
     env = crud.get_environment(db, execution.env_id)
     if not env:
         raise HTTPException(404, f"环境不存在: {execution.env_id}")
+    # 存下来的请求体超过落库上限、只有前半截：不能原样重放（半截请求体会连标记一起发给被测系统，
+    # 「重放通过」之后同步进数据集的也是半截）。改写了请求体的不受影响
+    if body_override is None and is_truncated(step.request_body):
+        raise HTTPException(400, "这一步的请求体过大，报告里没有完整保存，不能原样重放；请改写请求体后再重放")
 
     # 当前节点配置（断言/提取规则优先取当前值——参数配置可变原则）
     config = (db.query(models.CaseNodeConfig)
