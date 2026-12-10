@@ -43,6 +43,8 @@ class AssertionEngine:
       （message 带引用链），不让单条断言异常打断整个节点
     - DB 断言 SQL 的变量引用为 {{节点.变量}} 占位（旧 ${xxx} 废止），
       占位取值失败 = 断言失败（原因可见）
+    - 每种断言都有默认文案：rule 里的 message 留空时写一句「期望什么、实际什么」，
+      报告的消息列和失败通知不用人再去对比期望值 / 实际值两列
     """
 
     def __init__(self, registry: VariableRegistry, db_client=None, self_node: str = "",
@@ -93,7 +95,8 @@ class AssertionEngine:
             expected, err = self._eval_expected(rule, "assertion:json_path_not_equals.expected")
             if err:
                 return self._pack(False, rule_type, None, None, (message or "") + f" [{err}]")
-            return self._pack(actual != expected, rule_type, actual, expected, message)
+            return self._pack(actual != expected, rule_type, actual, expected,
+                              message or f"{rule.get('path')} 不应等于 {expected}, 实际 {actual}")
 
         if rule_type == "json_path_contains":
             actual = self._jsonpath_get(response_body, rule.get("path") or "")
@@ -101,16 +104,20 @@ class AssertionEngine:
             if err:
                 return self._pack(False, rule_type, None, None, (message or "") + f" [{err}]")
             passed = expected in actual if actual is not None else False
-            return self._pack(passed, rule_type, actual, expected, message)
+            return self._pack(passed, rule_type, actual, expected,
+                              message or f"{rule.get('path')} 期望包含 {expected}, 实际 {actual}")
 
         if rule_type == "json_path_exists":
             actual = self._jsonpath_get(response_body, rule.get("path") or "")
-            return self._pack(actual is not None, rule_type, actual, "exists", message)
+            passed = actual is not None
+            return self._pack(passed, rule_type, actual, "exists",
+                              message or f"{rule.get('path')} 应存在，实际{'存在' if passed else '不存在'}")
 
         if rule_type == "json_path_not_empty":
             actual = self._jsonpath_get(response_body, rule.get("path") or "")
             passed = bool(actual) or actual == 0 or actual is False
-            return self._pack(passed, rule_type, actual, "not_empty", message)
+            return self._pack(passed, rule_type, actual, "not_empty",
+                              message or f"{rule.get('path')} 应非空, 实际 {actual!r}")
 
         if rule_type == "json_path_match_regex":
             actual = self._jsonpath_get(response_body, rule.get("path") or "")
@@ -142,7 +149,8 @@ class AssertionEngine:
                 passed = int(status_code) == int(expected or 0)
             except (TypeError, ValueError):
                 passed = str(status_code) == str(expected)
-            return self._pack(passed, rule_type, status_code, expected, message)
+            return self._pack(passed, rule_type, status_code, expected,
+                              message or f"HTTP 状态码期望 {expected}, 实际 {status_code}")
 
         if rule_type == "response_time_less_than":
             expected, err = self._eval_expected(rule, "assertion:response_time_less_than.expected")
@@ -152,7 +160,9 @@ class AssertionEngine:
                 threshold = float(expected)
             except (TypeError, ValueError):
                 return self._pack(False, rule_type, response_time_ms, expected, message or f"期望值不是数字: {expected}")
-            return self._pack(response_time_ms < threshold, rule_type, response_time_ms, expected, message or f"响应时间 {response_time_ms}ms 超过 {expected}ms")
+            passed = response_time_ms < threshold
+            return self._pack(passed, rule_type, response_time_ms, expected,
+                              message or f"响应时间 {response_time_ms}ms {'未超过' if passed else '超过'} {expected}ms")
 
         if rule_type in ("db_query_equals", "db_query_not_equals", "db_query_not_empty",
                          "db_query_count_equals", "db_query_count_greater_than", "db_query_count_less_than"):
@@ -239,7 +249,8 @@ class AssertionEngine:
             return self._pack(not self._loose_equals(actual, expected), rule_type, actual, expected, message or f"DB字段 {field or ''} 不应等于 {expected}, 实际 {actual}")
         if rule_type == "db_query_not_empty":
             passed = bool(rows)
-            return self._pack(passed, rule_type, rows, "not_empty", message)
+            return self._pack(passed, rule_type, rows, "not_empty",
+                              message or f"SQL 查询应有结果，实际 {len(rows) if rows else 0} 行")
         if rule_type == "db_query_count_equals":
             actual = len(rows) if rows else 0
             expected, err = self._eval_expected(rule, "assertion:db_query_count_equals.expected")

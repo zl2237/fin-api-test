@@ -1,4 +1,6 @@
 """assertion_engine 模块单测：18 种断言类型（response_sign_verify 见 test_response_sign_assert.py）。"""
+import pytest
+
 from app.engine.assertion_engine import AssertionEngine
 
 
@@ -304,3 +306,60 @@ class TestUnknownAssertion:
                                      [{"type": "unknown_type", "expected": 1}])
         assert results[0]["pass"] is False
         assert "未知" in results[0]["message"]
+
+
+class TestDefaultMessages:
+    """没填「失败消息」时，每种断言都有一句「期望什么、实际什么」的默认文案。
+    此前只有 5 种有：报告的消息列一半是空的，要自己去对比期望值 / 实际值两列"""
+
+    def _message(self, rule, body=None, status_code=200, elapsed=50, db_rows=None):
+        (result,) = make_engine(db_rows=db_rows).evaluate_all(body, status_code, elapsed, [rule])
+        return result["message"]
+
+    @pytest.mark.parametrize("rule, body, message", [
+        ({"type": "json_path_equals", "path": "$.data.status", "expected": 1}, {"data": {"status": 2}},
+         "$.data.status 期望 1, 实际 2"),
+        ({"type": "json_path_not_equals", "path": "$.data.status", "expected": 1}, {"data": {"status": 2}},
+         "$.data.status 不应等于 1, 实际 2"),
+        ({"type": "json_path_contains", "path": "$.data.name", "expected": "world"}, {"data": {"name": "hello"}},
+         "$.data.name 期望包含 world, 实际 hello"),
+        ({"type": "json_path_exists", "path": "$.data.missing"}, {"data": {}},
+         "$.data.missing 应存在，实际不存在"),
+        ({"type": "json_path_exists", "path": "$.data.id"}, {"data": {"id": 7}},
+         "$.data.id 应存在，实际存在"),
+        ({"type": "json_path_not_empty", "path": "$.data.name"}, {"data": {"name": ""}},
+         "$.data.name 应非空, 实际 ''"),
+        ({"type": "json_path_match_regex", "path": "$.data.code", "pattern": "\\d+"}, {"data": {"code": "abc"}},
+         "$.data.code 期望匹配正则 /\\d+/, 实际 abc"),
+        ({"type": "json_path_type_equals", "path": "$.data.count", "expected": "int"}, {"data": {"count": "5"}},
+         "$.data.count 期望类型 int, 实际类型 string"),
+    ])
+    def test_json_path_kinds_say_what_was_expected_and_what_came_back(self, rule, body, message):
+        assert self._message(rule, body) == message
+
+    def test_status_and_time(self):
+        assert self._message({"type": "response_status_equals", "expected": 200}, status_code=404) == (
+            "HTTP 状态码期望 200, 实际 404")
+        assert self._message({"type": "response_time_less_than", "expected": 200}, elapsed=300) == (
+            "响应时间 300ms 超过 200ms")
+        assert self._message({"type": "response_time_less_than", "expected": 200}, elapsed=100) == (
+            "响应时间 100ms 未超过 200ms")
+
+    def test_db_kinds(self):
+        assert self._message({"type": "db_query_equals", "sql": "select 1", "field": "n", "expected": 1},
+                             db_rows=[{"n": 2}]) == "DB字段 n 期望 1, 实际 2"
+        assert self._message({"type": "db_query_not_equals", "sql": "select 1", "field": "n", "expected": 1},
+                             db_rows=[{"n": 1}]) == "DB字段 n 不应等于 1, 实际 1"
+        assert self._message({"type": "db_query_not_empty", "sql": "select 1"}, db_rows=[]) == (
+            "SQL 查询应有结果，实际 0 行")
+        assert self._message({"type": "db_query_not_empty", "sql": "select 1"}, db_rows=[{"n": 1}]) == (
+            "SQL 查询应有结果，实际 1 行")
+        assert self._message({"type": "db_query_count_equals", "sql": "select 1", "expected": 3},
+                             db_rows=[{"n": 1}]) == "查询行数期望 3, 实际 1"
+        assert self._message({"type": "db_query_count_greater_than", "sql": "select 1", "expected": 3},
+                             db_rows=[{"n": 1}]) == "查询行数期望 > 3, 实际 1"
+
+    def test_a_message_of_your_own_wins(self):
+        """填了失败消息就用填的，默认文案只在没有时补上"""
+        rule = {"type": "json_path_exists", "path": "$.data.id", "message": "订单号必须返回"}
+        assert self._message(rule, {"data": {}}) == "订单号必须返回"
