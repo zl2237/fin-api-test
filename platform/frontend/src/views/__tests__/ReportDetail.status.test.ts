@@ -249,7 +249,7 @@ describe('ReportDetail 报告页执行状态', () => {
     expect(button(div, '重新执行')).toBeDefined()
   })
 
-  it('方案成员点「终止」：确认文案列全连带范围（批量执行时多数成员都在排队，从任何一个成员的报告页终止都是整批停）', async () => {
+  it('方案成员点「终止」：确认文案列全连带范围——同一次方案执行里的其余成员（同一个方案另跑的一遍不受影响）', async () => {
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue(undefined as never)
     vi.spyOn(ElMessage, 'success').mockImplementation(() => ({}) as any)
     const done = rec('terminated', { plan_id: 5, summary: { error: '用户 u 手动终止' } })
@@ -260,7 +260,7 @@ describe('ReportDetail 报告页执行状态', () => {
     button(div, '终止')!.click()
     await waitFor(() => confirm.mock.calls.length === 1)
 
-    expect(confirm.mock.calls[0][0]).toBe('本次执行仍在排队、尚未开始，终止后将不再执行。同方案其余排队中 / 执行中的成员一并终止。')
+    expect(confirm.mock.calls[0][0]).toBe('本次执行仍在排队、尚未开始，终止后将不再执行。同一次方案执行里其余排队中 / 执行中的成员一并终止。')
   })
 
   it('不属于方案的记录点「终止」：确认文案只说这一次执行', async () => {
@@ -270,7 +270,7 @@ describe('ReportDetail 报告页执行状态', () => {
     button(div, '终止')!.click()
     await waitFor(() => confirm.mock.calls.length === 1)
 
-    expect(confirm.mock.calls[0][0]).toBe('确认终止本次执行？正在运行的请求不会被强杀，剩余节点将不再执行。')
+    expect(confirm.mock.calls[0][0]).toBe('确认终止本次执行？正在运行的请求不会被强杀，但不再重试，剩余节点将不再执行。')
   })
 
   it('静默刷新失败不打断轮询：服务重启那几秒接口不通，恢复后能刷到「已中断」', async () => {
@@ -314,22 +314,22 @@ describe('ReportDetail 报告页执行状态', () => {
     expect(errorBanner(div)).toBeNull()
   })
 
-  it('已中断报告点「断点续跑」：确认后调续跑接口 → 记录回到执行中并重新续排轮询', async () => {
+  it('已中断报告点「断点续跑」：确认后调续跑接口 → 记录回到排队中并重新续排轮询', async () => {
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue(undefined as never)
     const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({}) as any)
-    // 续跑接口同步把记录置回 running（后端 replay_service.resume_execution_async）
-    mockedResume.mockResolvedValue(rec('running'))
+    // 续跑接口把记录置回排队中（后端 replay_service.resume_execution_async，经执行主管排队）
+    mockedResume.mockResolvedValue(rec('queued'))     // 续跑先排队，真正开跑才变执行中
     const { div, vm } = await mountReport(rec('interrupted'))
     expect(runner.refreshWhileRunning).not.toHaveBeenCalled()
 
     button(div, '断点续跑')!.click()
-    await waitFor(() => (vm.$.setupState.record as any).status === 'running')
+    await waitFor(() => (vm.$.setupState.record as any).status === 'queued')
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(mockedResume).toHaveBeenCalledWith(EXEC_ID)
-    expect(success).toHaveBeenCalledWith('已从断点续跑，执行中…')
-    // 续跑后回到进行中：轮询必须续排，否则页面停在「执行中」不再刷新
+    expect(success).toHaveBeenCalledWith('已提交续跑，排队等执行线程…')
+    // 续跑后回到进行中（排队中）：轮询必须续排，否则页面停在「排队中」不再刷新
     expect(runner.refreshWhileRunning).toHaveBeenCalledTimes(1)
-    expect(banner(div)?.textContent).toContain('用例执行中')
+    expect(banner(div)?.textContent).toContain('用例排队中')
     expect(button(div, '断点续跑')).toBeUndefined()
   })
 })

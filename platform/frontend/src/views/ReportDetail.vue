@@ -539,7 +539,8 @@ async function onResume() {
   resuming.value = true
   try {
     record.value = await execApi.resume(id)
-    ElMessage.success('已从断点续跑，执行中…')
+    // 续跑和普通执行走同一条路：先排队，真正开跑才变执行中
+    ElMessage.success(record.value.status === 'queued' ? '已提交续跑，排队等执行线程…' : '已从断点续跑，执行中…')
     schedulePollIfRunning()
   } catch (e: any) {
     ElMessage.error(e.message || '续跑失败')
@@ -575,14 +576,15 @@ async function onTerminate() {
   const id = Number(route.params.id)
   if (!id || !record.value) return
   try {
-    // 后果确认按实际情况列全：排队中的记录还没开始跑，没有在途请求；
-    // 方案成员会连带终止同方案其余成员——批量执行时多数成员都在排队，从任何一个成员的报告页点终止都是整批停
+    // 后果确认按实际情况列全：排队中的记录还没开始跑，没有在途请求；正在跑的请求不会被强杀，
+    // 但不再进入下一次重试。方案成员会连带终止**同一次**方案执行里的其余成员——批量执行时多数
+    // 成员都在排队，从任何一个成员的报告页点终止都是整批停（同一个方案另跑的一遍不受影响）
     const inPlan = !!record.value.plan_id
-    const scope = inPlan ? '同方案其余排队中 / 执行中的成员一并终止。' : ''
+    const scope = inPlan ? '同一次方案执行里其余排队中 / 执行中的成员一并终止。' : ''
     await ElMessageBox.confirm(
       record.value.status === 'queued'
         ? `本次执行仍在排队、尚未开始，终止后将不再执行。${scope}`
-        : `确认终止本次执行？正在运行的请求不会被强杀，剩余节点将不再执行。${scope}`,
+        : `确认终止本次执行？正在运行的请求不会被强杀，但不再重试，剩余节点将不再执行。${scope}`,
       '终止执行',
       { type: 'warning', confirmButtonText: '终止', cancelButtonText: '取消' },
     )
