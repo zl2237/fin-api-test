@@ -1,7 +1,7 @@
 # API 参考
 
 > 后端 FastAPI，全部路由挂 `/api` 前缀。交互式文档：`/docs`（Swagger）。
-> 契约自动化：`npm run gen:api` 导出 OpenAPI schema 并生成前端类型（`src/types/api.gen.ts`），本表为人读摘要，以代码为准。
+> 契约自动化：`python scripts/export_openapi.py` 导出 `platform/backend/openapi.json`（入库），`npm run gen:api` 再由它生成前端类型（`src/types/api.gen.ts`）；本表为人读摘要，以代码为准。
 
 ## 通用约定
 

@@ -109,7 +109,7 @@ npm install && npm run dev
 
 ## 前后端类型单一事实来源
 
-后端 Pydantic schema → `npm run gen:api` 生成 `src/types/api.gen.ts` 供前端消费，字段漂移在 vue-tsc 编译期暴露。
+后端 Pydantic schema 经 `python scripts/export_openapi.py` 导出为 `platform/backend/openapi.json`（入库，CI 查漂移），`npm run gen:api` 再由它生成 `src/types/api.gen.ts` 供前端消费，字段漂移在 vue-tsc 编译期暴露；两份生成物一起提交。
 审计字段由 `schemas.AuditMixin` 单一声明，7 个 Out schema 继承；生成物退化为 unknown 的嵌套结构仍手写，原因见 `api/index.ts` 类型段头注释。
 错误契约显式化：拦截器把一切失败规整为 `ApiError`（message 必为后端 detail），视图 catch 只读 `e.message`。
 

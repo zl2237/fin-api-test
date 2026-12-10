@@ -17,8 +17,6 @@ platform/frontend/.vite/
 # vitest 覆盖率 HTML 报告（npm run test:coverage 产物）
 platform/frontend/coverage/
 *.tsbuildinfo
-# OpenAPI 类型生成中间产物（api.gen.ts 由 gen:api 重新生成并提交）
-platform/frontend/openapi.json
 
 # ================= 敏感配置（含数据库密码，勿提交）=================
 # .env 与 .env.local 任意层级生效；.env.example 示例文件正常入库
