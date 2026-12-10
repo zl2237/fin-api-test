@@ -20,7 +20,7 @@ from typing import Any, Callable
 logger = logging.getLogger(__name__)
 
 
-# ---- 单号 / 唯一 ID 生成器（来自仓库根的共享模块；拆仓后平台自己留一份）----
+# ---- 单号 / 唯一 ID 生成器（平台自己的一份，不依赖仓库外的任何本地模块）----
 def get_random_str(length: int = 4) -> str:
     """
     获取指定长度大写字母+数字随机字符串

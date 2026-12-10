@@ -7,7 +7,7 @@
 - 环境变量只许 `app/core/settings.py` 读：散在各处读的话，配置项没有清单、改一个要在
   全仓库找，也测不了
 - `app` 内不许改 `sys.path`：平台不依赖仓库根目录的任何模块，不需要把谁加进搜索路径
-- `app` 与 `tests` 不得 import 遗留 pytest 框架的模块（拆仓之后两边各过各的，批次 2）
+- `app` 与 `tests` 不得 import 不属于本仓库的本地模块（名单里的模块名历史上曾放在仓库根，批次 2 起不属于这里）
 - 测试不得自己建 SQLite 引擎：一律走 conftest 的 `make_sqlite_engine`（外键约束默认打开）
 - 分层里现在已经是 0 的方向不许回潮：`models` / `schemas` 不依赖业务层；除 `main.py` 外
   谁都不 import `routers`；`crud` 不依赖 `engine`
@@ -26,10 +26,10 @@ BACKEND = Path(__file__).resolve().parents[1]
 APP = BACKEND / "app"
 TESTS = BACKEND / "tests"
 SETTINGS = "app/core/settings.py"
-# 遗留 pytest 框架（已拆到另一个仓库）当年的顶层模块名。平台与它互不依赖，谁也不许再 import 对方
-LEGACY_ROOT_MODULES = frozenset({"api", "config", "data", "db", "flows", "run", "steps", "testcases", "utils"})
+# 不属于本仓库的本地模块名（历史上曾放在仓库根）。平台不依赖仓库外的任何本地模块，谁也不许 import 它们
+OUTSIDE_REPO_MODULES = frozenset({"api", "config", "data", "db", "flows", "run", "steps", "testcases", "utils"})
 
-# ---- 棘轮基线（2026-12-08 立，批次 2 拆仓时下调）----
+# ---- 棘轮基线（2026-12-08 立，批次 2 时下调）----
 PRINT_BASELINE = {
     "app/crud/executions.py": 1,
     "app/engine/dag_executor.py": 10,
@@ -289,18 +289,18 @@ class TestHardRules:
         assert offenders == {}, (
             f"app 内不许改 sys.path：平台不依赖仓库根目录的任何模块，要用的模块收进 app 里: {offenders}")
 
-    def test_nothing_imports_the_legacy_framework(self):
-        """拆仓（批次 2）：平台后端和它的测试都不得 import 遗留 pytest 框架的顶层模块"""
+    def test_nothing_imports_modules_outside_the_repo(self):
+        """批次 2：平台后端和它的测试都不得 import 不属于本仓库的本地模块"""
         offenders = {}
         for path in _py_files(APP) + _py_files(TESTS):
             rel = path.relative_to(BACKEND).as_posix()
             roots = {name.split(".")[0]
                      for names in import_statements(path.read_text(encoding="utf-8"), rel) for name in names}
-            legacy = sorted(roots & LEGACY_ROOT_MODULES)
-            if legacy:
-                offenders[rel] = legacy
+            outside = sorted(roots & OUTSIDE_REPO_MODULES)
+            if outside:
+                offenders[rel] = outside
         assert offenders == {}, (
-            f"这些文件 import 了遗留 pytest 框架的模块；两边已拆成两个仓库，需要的代码在 app 里自己留一份: {offenders}")
+            f"这些文件 import 了不属于本仓库的本地模块；需要的代码在 app 里自己留一份: {offenders}")
 
     def test_tests_do_not_build_their_own_sqlite_engines(self):
         offenders = [p.name for p in _py_files(TESTS)

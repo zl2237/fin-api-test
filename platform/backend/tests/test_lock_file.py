@@ -98,7 +98,7 @@ def _imported_roots(source: str) -> set[str]:
 
 
 def _repo_root_names() -> set[str]:
-    """仓库根上的 Python 模块与包（拆仓前平台还依赖它们：utils、db……）。
+    """仓库根上可能出现的 Python 模块与包（平台不依赖它们；算进「自己的名字」里，免得被当成第三方依赖）。
     根目录的包不一定有 __init__.py（命名空间包也能 import），所以按「目录下直接有 .py」算"""
     packages = {p.name for p in REPO_ROOT.iterdir() if p.is_dir() and any(p.glob("*.py"))}
     return {"app"} | packages | {p.stem for p in REPO_ROOT.glob("*.py")}

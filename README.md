@@ -6,8 +6,6 @@
 
 > 把用例从"一段代码"变成"一张可复用、可 diff 的 DAG 图"。
 
-本仓库只有平台本身。原来的命令行版 pytest 框架已拆到独立仓库 `fin-flow`，两边互不依赖。
-
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.165.2-009688.svg)](https://fastapi.tiangolo.com/)
 [![CI](https://github.com/zl2237/fin-api-test/actions/workflows/ci.yml/badge.svg)](https://github.com/zl2237/fin-api-test/actions/workflows/ci.yml)
 [![Vue](https://img.shields.io/badge/Vue-3.5-42b883.svg)](https://vuejs.org/)
