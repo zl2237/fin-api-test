@@ -92,9 +92,7 @@
             ><CaretRight /></el-icon>
           </el-tooltip>
           <span v-else class="expand-spacer" />
-          <el-tooltip :content="row.name" placement="top" popper-class="app-tip" :disabled="row.name.length <= 12">
-            <span class="side-name">{{ row.name }}</span>
-          </el-tooltip>
+          <EllipsisTip class="side-name" :text="row.name" />
           <span class="side-cnt">{{ row.isUngrouped ? apisOf(null).length : countApisWithDescendants(row.groupId!) }}</span>
         </div>
         <div class="side-foot">
@@ -489,6 +487,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import EllipsisTip from '@/components/EllipsisTip.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { apiApi, apiGroupApi, userApi, type ApiDef, type ApiGroup, type SimpleUser, type HarPreviewItem } from '@/api'
 
