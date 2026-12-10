@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from app.core.json_budget import TRUNCATED_KEY, fit_json, is_truncated, json_bytes
+from app.core.json_budget import TRUNCATED_KEY, clip_text, fit_json, is_truncated, json_bytes
 
 
 def _list_body(count):
@@ -22,8 +22,10 @@ class TestWhatFitsIsLeftAlone:
         assert is_truncated(body) is False
 
     def test_the_limit_is_measured_in_bytes_of_the_stored_json(self):
-        body = {"msg": "中文"}                       # 3 个汉字 9 字节，不是 3
-        assert json_bytes(body) == len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+        """按存库时实际发出的报文算：SQLAlchemy 用 json.dumps 的默认写法序列化，
+        中文转成 6 字节的转义序列——一个汉字算 6 字节，不是 3 个"""
+        body = {"msg": "中文"}
+        assert json_bytes(body) == len(json.dumps(body).encode("utf-8")) > len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
         assert fit_json(body, json_bytes(body)) is body
         assert is_truncated(fit_json(body, json_bytes(body) - 1)) is True
 
@@ -75,25 +77,25 @@ class TestOversizedValues:
     def test_whats_dropped_is_named_and_what_fits_in_part_is_cut_not_dropped(self):
         body = {"first": "a" * 600, "second": "b" * 600, "third": "c" * 600}
 
-        fitted = fit_json(body, 800)
+        fitted = fit_json(body, 1000)
 
-        assert json_bytes(fitted) <= 800
-        assert fitted["first"].startswith("aaa") and fitted["first"].endswith("截断，共 600 字符）")
-        assert fitted["second"].startswith("bbb") and fitted["second"].endswith("截断，共 600 字符）")   # 还塞得下一小截：截短了留着
-        assert "third" not in fitted                                         # 塞不下的：不保存，名字留在说明里
+        assert json_bytes(fitted) <= 1000
+        assert fitted["first"] == "a" * 600                       # 放得下的一个字节不动
+        assert fitted["second"].startswith("bbb") and fitted["second"].endswith("字符）")   # 放了一部分：截短了留着
+        assert "third" not in fitted                              # 塞不下的：不保存，名字留在说明里
         assert fitted[TRUNCATED_KEY] == {"original_bytes": json_bytes(body), "note": "未保存的字段：third"}
 
     def test_the_note_names_what_comes_right_after_what_was_kept(self):
         """说明和实际保存的要一致：没保存的从哪一个起，说明里就是哪一个"""
         body = {f"k{i:03d}": "v" * 100 for i in range(60)}
 
-        fitted = fit_json(body, 2048)
+        fitted = fit_json(body, 2400)
 
         kept = [key for key in fitted if key != TRUNCATED_KEY]
         assert kept == [f"k{i:03d}" for i in range(len(kept))]             # 从头连续保存
         assert all(fitted[key] == "v" * 100 for key in kept)                # 保存下来的一个字节没变
-        assert kept[-1] == "k015"
-        assert fitted[TRUNCATED_KEY]["note"] == "未保存的字段：k016 等"    # 说明里的名字紧接在保存下来的后面
+        assert kept[-1] == "k018"
+        assert fitted[TRUNCATED_KEY]["note"] == "未保存的字段：k019 等"    # 说明里的名字紧接在保存下来的后面
 
     def test_a_field_that_makes_way_and_cannot_come_back_is_named_too(self):
         """为了让说明放得下，最后放进去的字段让了位；让出地方后连一小截都放不回去，
@@ -109,12 +111,24 @@ class TestOversizedValues:
         """说明放不下时让位的元素，腾出地方后还塞得下一小截就截短了放回去"""
         body = ["x" * 200, "y" * 200, "z" * 200]
 
-        fitted = fit_json(body, 300)
+        fitted = fit_json(body, 400)
 
-        assert json_bytes(fitted) <= 300
+        assert json_bytes(fitted) <= 400
         kept, mark = fitted
-        assert kept.startswith("xxxx") and kept.endswith("字符）") and len(kept) < 100   # 截短了留着
+        assert kept.startswith("xxxx") and kept.endswith("字符）") and len(kept) < 150   # 截短了留着
         assert mark == {TRUNCATED_KEY: {"original_bytes": json_bytes(body), "note": "后面还有 2 个"}}
+
+    def test_a_short_list_of_long_strings_cuts_every_element_instead_of_dropping_one(self):
+        """只有两个元素、都放得下一部分：各截各的，一个都不丢，也就不需要「后面还有 N 个」"""
+        body = ["x" * 300, "y" * 300]
+
+        fitted = fit_json(body, 500)
+
+        assert json_bytes(fitted) <= 500
+        first, second, mark = fitted
+        assert (first.startswith("xxx"), second.startswith("yyy")) == (True, True)
+        assert first.endswith("字符）") and second.endswith("字符）")
+        assert mark == {TRUNCATED_KEY: {"original_bytes": json_bytes(body)}}
 
     def test_nested_containers_mark_where_they_were_cut(self):
         body = {"data": {"tags": [f"t{i}" for i in range(500)], "meta": {"x": 1, "big": "z" * 3000}},
@@ -140,6 +154,37 @@ class TestOversizedValues:
         assert json_bytes(fitted) <= limit
         assert (fitted is value) == (json_bytes(value) <= limit)
         assert is_truncated(fitted) == (json_bytes(value) > limit)
+
+
+    def test_a_number_on_top_is_wrapped_like_a_string(self):
+        """顶层的标量放不下（比如一个很长的整数）：也包一层、带上标记，不抛错"""
+        fitted = fit_json(int("9" * 70), 64)
+
+        assert json_bytes(fitted) <= 64 and is_truncated(fitted)
+        assert fitted["text"].startswith("999")
+
+    def test_keys_that_are_not_strings_are_counted_as_written(self):
+        """json.dumps 把数字键也写成带引号的字符串：字节数要按写出去的样子算，不然会超限"""
+        body = {i: "v" * 27 for i in range(111)}
+
+        fitted = fit_json(body, 4096)
+
+        assert json_bytes(fitted) <= 4096 and is_truncated(fitted)
+
+
+class TestClipText:
+    """给定宽的文本列用的裁剪：断言记录的文案列是 500 字符，实际值 / 期望值列是 TEXT（按字节算）"""
+
+    def test_what_fits_is_left_alone(self):
+        assert clip_text("abc", 3) == "abc" and clip_text("订单", 2) == "订单"
+        assert clip_text("订单", 6, by_bytes=True) == "订单"                 # TEXT 按字节算：两个汉字是 6 字节
+
+    def test_cuts_by_characters_or_by_bytes_and_says_how_long_it_was(self):
+        cut = clip_text("字" * 800, 500)
+        assert len(cut) == 500 and cut.endswith("…（共 800 字符，已截断）")
+        cut = clip_text("字" * 800, 100, by_bytes=True)
+        assert len(cut.encode("utf-8")) <= 100 and cut.endswith("已截断）")
+        assert clip_text("a" * 900, 64, by_bytes=True).encode("utf-8")[64:] == b""
 
 
 class TestTheMark:

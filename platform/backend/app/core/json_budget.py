@@ -4,7 +4,7 @@
 单行 / 单个报文的上限——这一步落库失败，执行被标成失败，这一步的记录还丢了（审计 R34）。
 所以落库前先过这里：
 
-- 放得下（按存库时的 JSON 算字节数）原样返回，是同一个对象；
+- 放得下（按存库时实际发出的 JSON 报文算字节数）原样返回，是同一个对象；
 - 放不下就保留结构和前面的内容：截掉超长的字符串、长列表的尾部、靠后的字段，
   并在截断的地方留标记（键名 __truncated__），顶层写明原来有多大。
 
@@ -27,11 +27,13 @@ _LEAST_USEFUL = 24
 
 
 def _dumps(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str)
+    """和存库时一模一样的写法：SQLAlchemy 没配序列化器，用的就是 json.dumps 的默认写法——
+    逗号、冒号后面各带一个空格，中文等非 ASCII 字符转成 6 字节的转义序列（一个汉字 6 字节，不是 3 个）。
+    上限按这个算，才和真正发给数据库的报文一致"""
+    return json.dumps(value, default=str)
 
 
-# 存库时就是按 json.dumps 的默认写法序列化的：逗号、冒号后面各带一个空格。
-# 逐项累加字节数时要把它们算进去，这里从实测得来，不手写
+# 逗号、冒号各占多少字节：从实测得来，不手写
 _COMMA = len(_dumps([0, 0])) - 2 * len(_dumps(0)) - 2
 _COLON = len(_dumps({"k": 0})) - len(_dumps("k")) - len(_dumps(0)) - 2
 
@@ -43,6 +45,30 @@ def _nbytes(text: str) -> int:
 def json_bytes(value: Any) -> int:
     """这份值存成 JSON 要占多少字节（上限按它算）"""
     return _nbytes(_dumps(value))
+
+
+def _key_bytes(key: Any) -> int:
+    """对象的一个键序列化后占多少字节（json.dumps 会把数字等非字符串的键也转成字符串）"""
+    return _nbytes(_dumps({key: 0})) - 2 - _nbytes(_dumps(0)) - _COLON
+
+
+def clip_text(text: str, limit: int, *, by_bytes: bool = False) -> str:
+    """把一段文字截到 limit 以内，结尾写明原来多长；放得下原样返回。
+    给定宽的文本列用：默认按字符数截（VARCHAR 按字符算），by_bytes 按 UTF-8 字节截（TEXT 按字节算）"""
+    def size(part: str) -> int:
+        return _nbytes(part) if by_bytes else len(part)
+
+    if size(text) <= limit:
+        return text
+    note = f"…（共 {len(text)} 字符，已截断）"
+    low, high = 0, len(text)
+    while low < high:                       # 二分：连同结尾的说明一起放得下的最长前缀
+        mid = (low + high + 1) // 2
+        if size(text[:mid] + note) <= limit:
+            low = mid
+        else:
+            high = mid - 1
+    return text[:low] + note
 
 
 def is_truncated(value: Any) -> bool:
@@ -136,7 +162,7 @@ def _fit_dict(mapping: dict, budget: int) -> tuple[dict, int]:
     items = list(mapping.items())
     for index, (key, item) in enumerate(items):
         sep = _COMMA if kept else 0
-        key_cost = _nbytes(_dumps(key)) + _COLON
+        key_cost = _key_bytes(key) + _COLON
         reserve = _reserve(budget, used) if index < len(items) - 1 else 0
         room = budget - used - sep - key_cost - reserve
         fitted, size = _fit(item, room)
@@ -179,7 +205,7 @@ def _close(kept: Any, raws: Any, budget: int, dropped: Any, *, keyed: bool) -> t
         # 让出最后一个。刚放回去的那一截不再放第二次，保证每轮都在让位
         if keyed:
             last_key = next(reversed(kept))
-            last_raw, key_cost = raws[last_key], _nbytes(_dumps(last_key)) + _COLON
+            last_raw, key_cost = raws[last_key], _key_bytes(last_key) + _COLON
             kept = dict(list(kept.items())[:-1])
             raws = dict(list(raws.items())[:-1])
         else:
@@ -208,8 +234,8 @@ def _with_note(kept: Any, text: str, *, keyed: bool) -> Any:
 # ---------------- 顶层：加标记，写明原来多大 ----------------
 
 def _fit_top(value: Any, limit: int, original: int) -> Any:
-    if isinstance(value, str):
-        return _wrap_string(value, limit, original)
+    if not isinstance(value, (dict, list)):      # 字符串、数字等标量：包一层
+        return _wrap_string(value if isinstance(value, str) else str(value), limit, original)
     note = None
     if isinstance(value, dict):
         fitted, _ = _fit_dict(value, limit - _TOP_MARK_ROOM)
