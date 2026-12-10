@@ -404,5 +404,6 @@ class TestOtherHttpMethods:
                                       "id": {"source": "constant", "value": "7"}}}}}})
 
         assert outcome.status == "success", outcome.summary
-        assert client.sent[0][1:3] == ("/order/create", {"id": "7"})
+        assert client.sent[0][:3] == ("DELETE", "/order/create", {"id": "7"})    # 方法是 DELETE，入参在查询串上
+        assert client.sent[0][3] is None
         assert (sink.steps[0].response_status, sink.steps[0].response_body) == (204, {})

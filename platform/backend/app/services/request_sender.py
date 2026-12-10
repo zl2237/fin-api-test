@@ -334,31 +334,23 @@ def send_request(db, client, api, body: Any,
             # DELETE 的入参和 GET 一样走查询串（Swagger 里 DELETE 的参数就在查询串上）
             resp = client.request("DELETE", api.path, params=_query_params(wire_body), timeout=timeout)
         elif file_fields:
-            # 含文件字段：构建 multipart/form-data
+            # 含文件字段：构建 multipart/form-data。字段值非空就必须带上文件，取不到时
+            # build_multipart_files 直接抛错（原因可见）——没有「丢掉文件照发」的回落
             files_payload = build_multipart_files(db, file_fields)
-            if files_payload:
-                # multipart 请求去掉 Content-Type，让 requests 自动生成 boundary
-                saved_headers = client.headers
-                multipart_headers = {k: v for k, v in saved_headers.items()
-                                     if k.lower() != "content-type"}
-                client.headers = multipart_headers
-                # multipart form_data：dict 直接用，list（数组请求体）取首元素
-                if isinstance(wire_body, dict):
-                    form_data = wire_body
-                elif isinstance(wire_body, list) and wire_body and isinstance(wire_body[0], dict):
-                    form_data = wire_body[0]
-                else:
-                    form_data = None
-                try:
-                    resp = _send_form(client, method, api.path, form_data, timeout, files=files_payload)
-                finally:
-                    client.headers = saved_headers
-            elif _is_form_urlencoded(client.headers):
-                # 无有效文件可发 + 表单接口：按声明编码发送（与下方表单主分支同口径）
-                form_data = _query_params(wire_body)
-                resp = _send_form(client, method, api.path, form_data, timeout)
+            # multipart 请求去掉 Content-Type，让 requests 自动生成 boundary
+            saved_headers = client.headers
+            client.headers = {k: v for k, v in saved_headers.items() if k.lower() != "content-type"}
+            # multipart form_data：dict 直接用，list（数组请求体）取首元素
+            if isinstance(wire_body, dict):
+                form_data = wire_body
+            elif isinstance(wire_body, list) and wire_body and isinstance(wire_body[0], dict):
+                form_data = wire_body[0]
             else:
-                resp = _send_json(client, method, api.path, wire_body, timeout)
+                form_data = None
+            try:
+                resp = _send_form(client, method, api.path, form_data, timeout, files=files_payload)
+            finally:
+                client.headers = saved_headers
         elif _is_form_urlencoded(client.headers):
             # 表单接口（curl 导入声明 x-www-form-urlencoded）：必须用表单编码发送。
             # 此前统一走 json= 且 headers 已声明 form 时 requests 不会改写 Content-Type，
@@ -372,14 +364,14 @@ def send_request(db, client, api, body: Any,
     except HttpStatusError as e:
         return e.status_code, {"error": str(e)}, str(e)
     except CipherError as e:
-        # 请求侧（未发出）status=0；响应侧（HTTP 已 200 收到报文）status=200 且
+        # 请求侧（未发出）status=0；响应侧（HTTP 已成功收到报文）status 是真实的状态码，且
         # err 非空使步骤判负可见。注意：非空 err 会消耗 DAG 节点级重试额度（见
         # CipherError docstring——确定性配置错误重试必然复现，加密环境保持
         # node_retry_count=0）
-        status = 0 if e.stage == "request" else 200
+        status = 0 if e.stage == "request" else _status_of(client)
         return status, {"error": str(e)}, str(e)
     except BusinessError as e:
-        # HTTP 200 但业务码非 200（平台约定 {code:200}）：响应体仍是真实数据
+        # HTTP 成功（2xx）但业务码不在成功码里（平台约定 {code:200}）：响应体仍是真实数据
         # （如 ThinkPHP 系统成功响应 code:null），原样返回供调试展示与断言取值；
         # error 保留业务码差异说明，通过与否仍由断言判定。
         # 优先取已解析的 resp_json（resp_text 超 2000 字符会被截断致解析失败）
@@ -391,10 +383,10 @@ def send_request(db, client, api, body: Any,
                 body = None
         if not isinstance(body, dict):
             body = {"text": (e.resp_text or "")[:2000]}
-        return 200, body, str(e)
+        return _status_of(client), body, str(e)
     except JsonParseError as e:
-        # HTTP 200 已收到，仅响应体非 JSON（HTML/纯文本等）：请求本身未失败，
-        # 状态码保留 200，原文放 text 字段，通过与否交给断言判定
+        # HTTP 已成功（2xx），仅响应体不是 JSON 对象（HTML/纯文本/空响应等）：请求本身未失败，
+        # 状态码记真实的，原文放 text 字段，通过与否交给断言判定
         return _status_of(client), {"text": e.resp_text[:2000]}, None
     except (AuthError, HttpTimeoutError) as e:
         return 0, {"error": str(e)}, str(e)

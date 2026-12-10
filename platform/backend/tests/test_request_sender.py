@@ -430,8 +430,9 @@ class TestOtherMethods:
 
         assert code == 0 and c.calls == [] and "DELETE 请求的参数" in err and "无法承载" in err
 
-    def test_a_file_upload_on_a_put_request_is_put(self, tmp_path, monkeypatch):
-        """带文件字段的请求也按接口自己的方法发（文件上传接口基本都是 POST，此前写死 POST）"""
+    @staticmethod
+    def _file_center(tmp_path, monkeypatch):
+        """文件中心的替身：按 id 能取到一条记录，物理文件落在临时目录"""
         import app.services.request_sender as rs
         physical = tmp_path / "upload.bin"
         physical.write_bytes(b"file-content")
@@ -449,10 +450,42 @@ class TestOtherMethods:
 
                 return _Q()
 
+        return _Db()
+
+    @pytest.mark.parametrize("method", ["PUT", "DELETE"])
+    def test_a_file_upload_is_sent_with_the_methods_own_name_and_the_file_is_never_dropped(
+            self, tmp_path, monkeypatch, method):
+        """带文件字段的请求也按接口自己的方法发（此前写死 POST）。DELETE 带文件字段时同样走
+        multipart：不能把入参挪到查询串上、把文件悄悄丢掉"""
         c = MethodClient()
 
-        code, _, err = send_request(_Db(), c, _api("PUT"), {"k": "v"}, file_fields=[("file1", "3")], timeout=7)
+        code, _, err = send_request(self._file_center(tmp_path, monkeypatch), c, _api(method),
+                                    {"k": "v"}, file_fields=[("file1", "3")], timeout=7)
 
         assert (code, err) == (200, None)
-        assert c.calls == [("request", "PUT", "/order", None, None, {"k": "v"}, ["file1"], 7)]
+        assert c.calls == [("request", method, "/order", None, None, {"k": "v"}, ["file1"], 7)]
         assert c.headers["Content-Type"] == "application/json"        # 请求后恢复
+
+    def test_a_declared_file_that_cannot_be_found_fails_the_request_instead_of_silently_sending_without_it(
+            self, tmp_path, monkeypatch):
+        """声明了文件字段就必须带上文件：文件中心里取不到，这一步直接失败（原因可见），
+        没有丢掉文件照发请求的回落"""
+        import app.services.request_sender as rs
+        monkeypatch.setattr(rs, "resolve_physical_path", lambda p: tmp_path / "upload.bin")
+
+        class _EmptyCenter:
+            def query(self, *_a):
+                class _Q:
+                    def filter(self, *a):
+                        return self
+
+                    def first(self):
+                        return None
+
+                return _Q()
+
+        c = MethodClient()
+        code, _, err = send_request(_EmptyCenter(), c, _api("PUT"), {"k": "v"}, file_fields=[("file1", "3")], timeout=7)
+
+        assert code == 0 and "文件不存在" in err        # 请求没发出去，原因可见
+        assert c.calls == []

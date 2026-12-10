@@ -971,8 +971,10 @@ class TestDebug:
         env_id = _add_environment(app_client, project_id)
         sut.replies = [_WireResponse({"id": 9}, status_code=201)]
 
-        body = _debug(app_client.client, api_id, env_id).json()
+        response = _debug(app_client.client, api_id, env_id)
 
+        assert response.status_code == 200, response.text
+        body = response.json()
         assert (body["response_status"], body["response_body"], body["ok"], body["error"]) == (
             201, {"id": 9}, True, None)
 
@@ -985,8 +987,10 @@ class TestDebug:
         reply.text = ""
         sut.replies = [reply]
 
-        body = _debug(app_client.client, api_id, env_id).json()
+        response = _debug(app_client.client, api_id, env_id)
 
+        assert response.status_code == 200, response.text
+        body = response.json()
         assert (body["response_status"], body["response_body"], body["ok"]) == (204, {"text": ""}, True)
 
     def test_env_id_is_required(self, app_client):
