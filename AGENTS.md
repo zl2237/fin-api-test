@@ -44,7 +44,8 @@ CI 在 Linux + Python 3.12 上跑；本机是 Windows + 3.14 时全绿不代表 
   `engine` 不反向依赖 `services` / `crud`。已有的违规按文件登记了基线，只许减少。
 - **执行线程**：提交执行只走 `services/execution_launcher.py`（整批建记录 → 问队列 → 交给 `runtime/` 的执行主管）；别处不自己建线程池——线程总数有上限，绕过去就不受管。
 - **执行配置**：引擎只读执行快照（数据类型在 `engine/snapshot.py`，`runtime/snapshot.py` 在开跑前加载），不在执行期查库读接口定义、环境、节点配置、用例——改了配置从下一条执行起生效，不影响正在跑的（文件中心的记录除外：带文件字段的请求发请求时才去库里取）。执行要用到新的配置字段，先加进快照；`dag_executor.py` 里出现配置表的模型，架构守卫会报错。
-- **引擎与数据库**：`engine/` 只做计算，不 import sqlalchemy、模型、会话工厂和运行时（架构守卫守着）。它读写库只经注入的出口（`engine/events.py` 的 `ExecutionIO`；生产实现是 `runtime/persistence.py`，每个动作一个短会话）。一条执行的编排（排队结束、读快照、续跑准备、收尾、通知）在 `runtime/execution.py`，每个阶段一个短会话，别在一个会话里跨越整个执行；状态流转的写入在 `crud/executions.py`（`begin_execution`、`mark_execution_started`、`write_outcome`），都是带条件的 UPDATE。
+- **引擎与数据库**：`engine/` 只做计算，不 import sqlalchemy、模型、会话工厂和运行时（架构守卫守着）。它读写库只经注入的出口（`engine/events.py` 的 `ExecutionIO`；生产实现是 `runtime/persistence.py`，每个动作一个短会话）。一条执行的编排（排队结束、读快照、续跑准备、收尾、通知）在 `runtime/execution.py`，每个阶段一个短会话，别在一个会话里跨越整个执行；状态流转的写入在 `crud/executions.py`（`begin_execution`、`mark_execution_started`、`write_outcome`），都是带条件的 UPDATE。步骤的 JSON 字段落库前过上限（上限在 `runtime/persistence.py`，裁剪函数是 `core/json_budget.py`）；被截过的值只有前半截，不能拿来续跑重放、不能当续跑 / 重放的上下文——用 `is_truncated` 认顶层标记。
+- **发请求**：只有 `services/request_sender.py` 一份实现，按接口自己的方法发（GET / DELETE 的入参走查询串，其余走请求体）。`HttpClient` 成功即 HTTP 2xx；要真实状态码读它的 `last_status_code`，别写死 200。
 - **路由不写库**：路由只解析入参、调服务、返回响应；`db.add` / `db.commit` 留在 service / crud。
 - **取消与等待**：引擎里的等待（重试间隔、节点间等待）一律写 `waits.pause()`，不写 `time.sleep`——这样「终止」能打断等待。执行只经执行主管提交，不自己起线程（断点续跑也是）；
 记录的状态要落库时用带条件的 UPDATE（只改状态没变的行），终止、中断、收尾都是这么写的。
