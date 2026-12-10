@@ -16,13 +16,15 @@ from sqlalchemy.orm import sessionmaker
 from app import models
 from app.crud import executions as exec_domain
 from app.engine import dag_executor as dag_module
-from app.engine import runner, waits
+from app.engine import waits
+from app.runtime import execution as runner
 from app.engine.dag_executor import DagExecutor
-from app.engine.runner import ExecutionSpec
+from app.runtime.execution import ExecutionSpec
 from app.engine.snapshot import snapshot_of
 from app.engine.waits import Cancellation
 from app.routers import executions as executions_router
 from app.runtime import launch
+from app.runtime.persistence import ExecutionStore
 from app.runtime import supervisor as supervisor_module
 from app.runtime.cancel import CancelRegistry
 
@@ -130,13 +132,6 @@ def db(engine):
     session.close()
 
 
-class _Sink:
-    """不落库的事件出口：这里只关心执行走到哪、为什么停"""
-
-    def record_step(self, result) -> None:
-        pass
-
-
 @pytest.fixture()
 def wired(db, monkeypatch):
     """三节点用例（n1 → n2 → n3）+ 一条在跑的记录；登录、HTTP、业务库都换成替身"""
@@ -160,8 +155,10 @@ def wired(db, monkeypatch):
 
 
 def _executor(wired, cancellation=None):
-    return DagExecutor(snapshot_of(case=wired.case, env=wired.env), wired.db, execution_record=wired.record,
-                       sink=_Sink(), cancellation=cancellation)
+    """出口就是生产的 ExecutionStore：步骤落库；库里的终止标志每次新开一个会话读，
+    别的会话提交的终止看得到"""
+    store = ExecutionStore(sessionmaker(bind=wired.db.get_bind()), wired.record.id)
+    return DagExecutor(snapshot_of(case=wired.case, env=wired.env), store, cancellation=cancellation)
 
 
 class TestCancelledExecution:
@@ -179,9 +176,10 @@ class TestCancelledExecution:
 
         db_checks = []
         monkeypatch.setattr(executor, "_execute_node", run_node)
-        monkeypatch.setattr(executor, "_terminated", lambda execution_id: db_checks.append(execution_id) or False)
+        monkeypatch.setattr(executor.io, "terminated_in_db",
+                            lambda: db_checks.append(wired.record.id) or False)
 
-        returned = executor.execute()
+        returned = executor.execute(wired.record.id)
 
         assert ran == ["n1"]
         assert db_checks == [wired.record.id]               # 只查过开跑前那一次（那时还没有信号）
@@ -201,7 +199,7 @@ class TestCancelledExecution:
         monkeypatch.setattr(executor, "_execute_node", run_node)
         registry.cancel(wired.record.id, "方案成员执行被手动终止，连带终止")   # 线程开跑之前就已经被取消
 
-        returned = executor.execute()
+        returned = executor.execute(wired.record.id)
 
         assert ran == []
         assert returned.status == "terminated"
@@ -222,7 +220,7 @@ class TestCancelledExecution:
         timer.start()
 
         started = time.monotonic()
-        returned = executor.execute()
+        returned = executor.execute(wired.record.id)
         timer.join(5)
 
         assert time.monotonic() - started < 3
@@ -276,7 +274,7 @@ class TestCancelledExecution:
 
         monkeypatch.setattr(executor, "_execute_node", run_node)
 
-        returned = executor.execute()
+        returned = executor.execute(wired.record.id)
 
         assert ran == ["n1"]
         assert returned.status == "terminated"
@@ -297,7 +295,7 @@ class TestCancelledExecution:
 
         monkeypatch.setattr(executor, "_execute_node", run_node)
 
-        returned = executor.execute()
+        returned = executor.execute(wired.record.id)
 
         assert ran == ["n1"]
         assert returned.status == "terminated" and returned.summary["error"] == "手动终止"
@@ -313,17 +311,17 @@ class TestSignalDelivery:
         release = threading.Event()
 
         class WaitingExecutor:
-            def __init__(self, snapshot, session, **kwargs):
+            def __init__(self, snapshot, store, **kwargs):
                 self.cancellation = kwargs["cancellation"]
 
-            def execute(self):
+            def execute(self, execution_id):
                 deadline = time.monotonic() + 10
                 while self.cancellation.reason() is None and not release.is_set() \
                         and time.monotonic() < deadline:
                     time.sleep(0.005)
                 seen.append(self.cancellation.reason())
 
-        monkeypatch.setattr("app.engine.runner.DagExecutor", WaitingExecutor)
+        monkeypatch.setattr("app.runtime.execution.DagExecutor", WaitingExecutor)
         with app_client.factory() as db:
             project = models.Project(name="订单系统")
             db.add(project)
@@ -534,7 +532,7 @@ class TestCancelledInsideAFailingNode:
 
         monkeypatch.setattr(executor, "_execute_node", fails_while_being_cancelled)
 
-        returned = executor.execute()
+        returned = executor.execute(wired.record.id)
 
         assert returned.status == "terminated"
         assert returned.summary == {"total": 3, "passed": 0, "failed": 3, "leftover": ["n2", "n3"],

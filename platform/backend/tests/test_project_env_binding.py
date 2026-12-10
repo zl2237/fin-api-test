@@ -126,7 +126,7 @@ class TestEngineResolution:
         s = _seed(db)
         built = self._builders(monkeypatch)
         snapshot = load_execution_snapshot(db, s.cross.id, s.env_a.id)
-        ex = DagExecutor(snapshot, db, sink=_CollectingSink())
+        ex = DagExecutor(snapshot, _CollectingSink())
 
         rt = ex._resolve_node_runtime(snapshot.node_config("n2"), snapshot.api(s.api_b.id))
 
@@ -141,7 +141,7 @@ class TestEngineResolution:
 
         after = load_execution_snapshot(db, s.cross.id, s.env_a.id)
         built = self._builders(monkeypatch)
-        rt = DagExecutor(after, db, sink=_CollectingSink())._resolve_node_runtime(
+        rt = DagExecutor(after, _CollectingSink())._resolve_node_runtime(
             after.node_config("n2"), after.api(s.api_b.id))
 
         assert before.bound_env_id(s.pb.id) == s.env_b1.id            # 写绑定之前加载的那份：项目默认环境
@@ -153,7 +153,7 @@ class TestEngineResolution:
         """原生项目节点没显式 env → 用例运行时（不看项目绑定）"""
         s = _seed(db)
         snapshot = load_execution_snapshot(db, s.cross.id, s.env_a.id)
-        ex = DagExecutor(snapshot, db, sink=_CollectingSink())
+        ex = DagExecutor(snapshot, _CollectingSink())
         ex.http_client = object()
         ex.db_client = object()
 

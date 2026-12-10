@@ -11,9 +11,10 @@ import threading
 from datetime import datetime
 
 from ..core.settings import settings
-from ..engine import runner
-from ..engine.runner import DEFAULT_CONCURRENCY, ExecutionSpec
 from ..models import ExecutionRecord
+from .execution import DEFAULT_CONCURRENCY, ExecutionSpec
+# 调用时才取 execution 里的函数：测试可以替换（runtime/execution.py 管一条执行从开跑到收尾）
+from . import execution
 from .cancel import CancelRegistry
 from .supervisor import ExecutionSupervisor, QueueFull
 
@@ -29,8 +30,8 @@ def _run_spec(spec: ExecutionSpec) -> None:
     """执行主管起线程后跑的那一条：把取消信号的读取端交给执行线程。
     收尾后从登记表摘掉这件事不在这里做——见 settle。"""
     cancellation = _cancels.bind(spec.execution_id)
-    runner.run_execution_background(spec.execution_id, spec.case_id, spec.env_id, spec.dataset_row,
-                                   spec.resume, cancellation)
+    execution.run_execution_background(spec.execution_id, spec.case_id, spec.env_id, spec.dataset_row,
+                                       spec.resume, cancellation)
 
 
 def settle(execution_id: int) -> None:
@@ -60,7 +61,7 @@ def _mark_unstartable(spec: ExecutionSpec, error: BaseException) -> None:
     """线程起不来的那条执行：记录还是「排队中」，却不会有线程去收尾它，当场标成失败。"""
     from ..crud.executions import touch_case_last_exec
 
-    db = runner.SessionLocal()
+    db = execution.SessionLocal()     # 按名取：测试把它指到内存库
     try:
         record = db.get(ExecutionRecord, spec.execution_id)
         if record and record.status in ("queued", "running"):
@@ -87,7 +88,7 @@ def get_supervisor() -> ExecutionSupervisor:
                 _supervisor = ExecutionSupervisor(
                     max_workers=settings.max_concurrent_executions,
                     max_queue=settings.max_execution_queue,
-                    # 调用时才取 runner 里的函数：测试可以替换
+                    # 调用时才取 execution 里的函数：测试可以替换
                     run=_run_spec,
                     failed=_mark_unstartable,
                     settled=settle,
@@ -115,13 +116,13 @@ def submit_batch_execution(specs: list[ExecutionSpec], concurrency: int = DEFAUL
 
     执行主管开着：入队；队列放不下抛 QueueFull（此时一条都没入队，记录仍是「排队中」，
     由调用方收尾）。每批的 concurrency 是这一批自己的并发上限。
-    关着：旧做法，提交中途失败抛 runner.LaunchSubmitError。"""
+    关着：旧做法，提交中途失败抛 LaunchSubmitError。"""
     if not specs:
         return
     if settings.execution_supervisor:
         get_supervisor().submit(specs, concurrency)
         return
-    runner.submit_batch_execution(specs, concurrency=concurrency)
+    execution.submit_batch_execution(specs, concurrency=concurrency)
 
 
 def ensure_capacity(count: int, concurrency: int) -> None:

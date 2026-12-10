@@ -208,6 +208,29 @@ class TestSendRequestDispatch:
         assert (field, fname, ctype) == ("file", "报关单.pdf", "application/pdf")
         assert isinstance(content, bytes) and content == b"%PDF-1.4 full-content"
 
+    def test_multipart_file_record_can_come_from_a_lookup_callable(self, tmp_path, monkeypatch):
+        """执行引擎不持有会话：文件记录由「按 id 取」的回调给（runtime/persistence.py 的
+        ExecutionStore.upload_record），按 id 各取各的；回调说没有 → 步骤失败并点名"""
+        import app.services.request_sender as rs
+        physical = tmp_path / "u.pdf"
+        physical.write_bytes(b"%PDF-1.4 full-content")
+        monkeypatch.setattr(rs, "resolve_physical_path", lambda p: physical)
+        asked = []
+        rows = {13: SimpleNamespace(storage_path="files/da/x", name="报关单.pdf", content_type="application/pdf")}
+
+        def lookup(file_id):
+            asked.append(file_id)
+            return rows.get(file_id)
+
+        payload = rs.build_multipart_files(lookup, [("doc", "13")])
+
+        assert asked == [13]
+        assert payload == [("doc", ("报关单.pdf", b"%PDF-1.4 full-content", "application/pdf"))]
+        c = StubClient()
+        code, _, err = send_request(lookup, c, _api("POST"), {}, file_fields=[("doc", "14")])
+        assert code == 0 and "doc" in err and "不存在" in err
+        assert c.calls == []
+
 
 class TestFormUrlencoded:
     """表单接口（headers 声明 x-www-form-urlencoded）按表单编码发送。

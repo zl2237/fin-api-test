@@ -61,7 +61,7 @@ npm run test
 - 单点实现：HTTP 请求发送（`services/request_sender.py`）、执行编排（`services/execution_launcher.py`）、
   请求组装（`engine/prepare_request.py`）、参数四来源解析（`engine/param_resolver.py`）、
   拓扑排序（`engine/topo.py`）各只有一份实现
-- 引擎不反向 import 路由层；`StepResult` 事件经 `ExecutionSink` 落库，引擎可脱离 DB 测试
+- 引擎不持有数据库会话，也不反向 import 路由层；`StepResult` 事件经注入的出口（`ExecutionIO`）落库，引擎可脱离 DB 测试
 - 现有违规按文件登记基线、只许减少（`tests/test_architecture.py`）：`print`、函数内延迟 import、
   路由直接写库、`engine` 依赖 `services` / `crud`、`crud` 依赖 `services`。新增会让测试失败，变少了按提示调低基线
 - `app/` 直接 import 的第三方包必须写进 `platform/backend/requirements.txt`（`tests/test_lock_file.py` 守着）

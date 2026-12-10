@@ -246,7 +246,7 @@ def update(case_id: int, data: schemas.TestCaseUpdate, db: Session = Depends(get
     obj = crud.get_testcase(db, case_id)
     if not obj:
         raise HTTPException(404, "用例不存在")
-    # 执行中的用例禁止改编排：运行线程读库内配置，保存会串版本
+    # 执行中的用例禁止改编排：执行读的是开跑时的配置，此时保存会让报告和当前配置对不上
     from ..crud.executions import ensure_case_not_running
     try:
         ensure_case_not_running(db, case_id, "保存用例")

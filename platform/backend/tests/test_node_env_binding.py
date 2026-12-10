@@ -25,11 +25,19 @@ from app.engine.snapshot import snapshot_of
 # ---------- 公共替身（沿用 test_execute_node.py 风格） ----------
 
 class MemorySink:
+    """内存出口：收集步骤事件；没被终止；这些测试不带文件字段"""
+
     def __init__(self):
         self.steps: list[StepResult] = []
 
     def record_step(self, result: StepResult) -> None:
         self.steps.append(result)
+
+    def terminated_in_db(self) -> bool:
+        return False
+
+    def upload_record(self, file_id: int):
+        raise AssertionError("这些测试的节点不带文件字段")
 
 
 class StubHttpClient:
@@ -63,13 +71,12 @@ def _config(**over):
 
 def _executor(envs=(), nodes=(), apis=(), env=None, sink=None, project_envs=None,
               project_id=None) -> DagExecutor:
-    """节点配置、接口定义、可能用到的环境都放进快照。这里不给落库会话（None）：节点级路径上
-    只有带文件字段的请求会用到它，这些节点都不带。
+    """节点配置、接口定义、可能用到的环境都放进快照；出口是调用方给的内存 sink。
     envs：环境 id → 环境；project_envs：跨项目节点未显式绑环境时「接口所属项目 → 环境」"""
     env = env or SimpleNamespace(id=1, variables={}, timeout=5)
     case = SimpleNamespace(id=1, project_id=project_id, dag_config={"nodes": [], "edges": []})
     snapshot = snapshot_of(case=case, env=env, envs=envs, nodes=nodes, apis=apis, project_envs=project_envs)
-    return DagExecutor(snapshot, None, sink=sink)
+    return DagExecutor(snapshot, sink)
 
 
 # ---------- A. 引擎：运行时解析 ----------

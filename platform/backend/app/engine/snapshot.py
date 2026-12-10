@@ -92,7 +92,7 @@ class ExecutionSnapshot:
     project_envs: Mapping[int, int | None]          # 跨项目节点未显式绑环境时：接口所属项目 → 环境
     templates: Mapping[int, frozenset[str] | None]  # 契约模板 id → 字段 key 集（查不到或为空 → None）
     # 各节点配置行的结构级绑定 (node_id, api_id)，按查询顺序、不去重。编排结构指纹的输入：
-    # 必须和续跑前按当前配置重算的（orchestration.collect_node_bindings）逐字一致，
+    # 必须和续跑前按当前配置重算的（crud/executions.py 的 node_bindings_of）逐字一致，
     # 否则报告里存的指纹对不上、续跑被拒。同一节点有两行配置时 nodes 里只剩后一行，这里两行都在
     bindings: tuple[tuple[str, Any], ...]
 

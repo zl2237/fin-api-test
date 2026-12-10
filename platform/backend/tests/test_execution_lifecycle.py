@@ -2,6 +2,8 @@
 
 - 排队：记录以「排队中」落库，真正开跑才变「执行中」；排队期间被终止的不再执行
 - 收尾：终态只在记录仍未结束时写入，终止接口 / 停机先写的 terminated / interrupted 不被汇总覆盖
+- 会话纪律（批次 3c-2）：执行线程不再一直持有数据库会话。开跑前的准备、收尾各用一个短会话，
+  引擎跑的时候手里没有会话；它要落步骤、看终止标志再各开各的（runtime/persistence.py）
 - 停机：排队中的立刻标成已中断，在途的最多等宽限期
 - 队列：放不下时请求被拒（429），一条记录都不留
 - 配置：并发 / 队列 / 宽限期的校验，多 worker 拒绝启动
@@ -9,7 +11,7 @@
 import threading
 import time
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -19,15 +21,20 @@ from app import main as app_main
 from app import models
 from app.crud import executions as exec_domain
 from app.engine import dag_executor as dag_module
-from app.engine import runner
-from app.engine.dag_executor import DagExecutor
-from app.engine.snapshot import ExecutionSnapshot, snapshot_of
-from app.engine.runner import ExecutionSpec
+from app.crud.executions import node_bindings_of
+from app.engine.dag_executor import DagExecutor, ExecutionOutcome, ResumePlan
+from app.engine.orchestration import compute_structure_fingerprint
+from app.engine.snapshot import ExecutionSnapshot
+from app.runtime import execution as runner
+from app.runtime.execution import ExecutionSpec
+from app.runtime.persistence import ExecutionStore
 from app.core.settings import ConfigError, Settings
 from app.runtime import launch
 from app.services import execution_launcher as launcher
 from app.services import plan_executor
+from app.services import replay_service
 from app.services.scheduler import scheduler_service
+from tests.test_execute_node import StubHttpClient
 
 MINIMAL = {"JWT_SECRET_KEY": "k" * 32, "DB_PASSWORD": "secret"}
 
@@ -69,7 +76,7 @@ class TestBeginExecution:
         before = datetime.now()
         assert record.status == "queued"
 
-        assert runner.begin_execution(record, db) is True
+        assert exec_domain.begin_execution(db, record.id) is True
 
         db.refresh(record)
         assert record.status == "running"
@@ -80,7 +87,7 @@ class TestBeginExecution:
         record.status, record.ended_at = "terminated", datetime.now()
         db.commit()
 
-        assert runner.begin_execution(record, db) is False
+        assert exec_domain.begin_execution(db, record.id) is False
 
         db.refresh(record)
         assert record.status == "terminated"       # 终止接口写的终态和原因原样保留
@@ -90,13 +97,13 @@ class TestBeginExecution:
         record = _record(db)
         record.status = status
         db.commit()
-        assert runner.begin_execution(record, db) is False
+        assert exec_domain.begin_execution(db, record.id) is False
 
     def test_the_legacy_mode_still_begins_from_running(self, db, monkeypatch):
         monkeypatch.setattr(exec_domain, "settings", replace(exec_domain.settings, execution_supervisor=False))
         record = _record(db)
         assert record.status == "running"
-        assert runner.begin_execution(record, db) is True
+        assert exec_domain.begin_execution(db, record.id) is True
 
     def test_a_termination_landing_just_before_the_start_is_not_overwritten(self, db, engine):
         """工作线程读到记录（排队中）之后、落「执行中」之前，终止接口先提交了：开跑是带条件的写入，
@@ -111,15 +118,38 @@ class TestBeginExecution:
             other.commit()
         assert record.status == "queued"                # 工作线程内存里还是排队中
 
-        assert runner.begin_execution(record, db) is False
+        assert exec_domain.begin_execution(db, record.id) is False
 
         assert (record.status, record.summary["error"]) == ("terminated", "用户 tester 手动终止")
 
 
+def _outcome(status="success", **summary):
+    values = {"total": 0, "passed": 0, "failed": 0, "leftover": []}
+    values.update(summary)
+    return ExecutionOutcome(status=status, summary=values, ended_at=datetime.now())
+
+
+def _resumable_report(db, case_id, env_id, *, status, summary):
+    """一条可以续跑的记录：带编排指纹、绑了有行的数据集（续跑入口的两项前置）"""
+    case = db.get(models.TestCase, case_id)
+    dataset = models.DataSet(project_id=case.project_id, case_id=case_id, name="下单-数据", bound=True)
+    db.add(dataset)
+    db.flush()
+    db.add(models.DataSetRow(dataset_id=dataset.id, row_index=1, data={"nodes": {}}))
+    record = _record(db, case_id=case_id, env_id=env_id)
+    record.status, record.summary, record.dataset_id = status, summary, dataset.id
+    record.orchestration_fingerprint = compute_structure_fingerprint(case.dag_config, node_bindings_of(db, case_id))
+    db.commit()
+    return record
+
+
 class TestRunExecutionBackground:
+    """一条执行从排队结束到收尾的编排（runtime/execution.py）。真正干活的执行器换成替身——
+    这里只看编排：状态怎么流转、执行器拿到什么、收尾写没写对"""
+
     @pytest.fixture()
     def wired(self, db, monkeypatch):
-        """后台线程用的是 runner.SessionLocal：指到同一个内存库"""
+        """后台线程用的会话工厂（runtime.execution.SessionLocal）：指到同一个内存库"""
         project = models.Project(name="订单系统")
         db.add(project)
         db.flush()
@@ -129,7 +159,18 @@ class TestRunExecutionBackground:
         db.add_all([env, case])
         db.commit()
         monkeypatch.setattr(runner, "SessionLocal", sessionmaker(bind=db.get_bind()))
-        return SimpleNamespace(case_id=case.id, env_id=env.id)
+        return SimpleNamespace(case_id=case.id, env_id=env.id, project_id=project.id)
+
+    def _engine_stand_in(self, monkeypatch, execute):
+        """执行器替身：记下拿到的快照和出口，execute 交给调用方给的函数"""
+        seen = []
+
+        def stand_in(snapshot, store, **kwargs):
+            seen.append(SimpleNamespace(snapshot=snapshot, store=store, kwargs=kwargs))
+            return SimpleNamespace(execute=execute)
+
+        monkeypatch.setattr(runner, "DagExecutor", stand_in)
+        return seen
 
     def test_a_record_terminated_while_queued_never_reaches_the_executor(self, wired, db, monkeypatch):
         record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
@@ -145,52 +186,94 @@ class TestRunExecutionBackground:
         db.expire_all()
         assert (record.status, record.summary) == ("terminated", {"error": "用户 tester 手动终止"})
 
-    def test_the_executor_sees_the_record_as_running(self, wired, db, monkeypatch):
+    def test_a_record_deleted_while_queued_is_simply_not_run(self, wired, db, monkeypatch):
+        """记录在排队期间被清理了：什么也不做，也不抛错"""
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        record_id = record.id
+        db.delete(record)
+        db.commit()
+        executors = []
+        monkeypatch.setattr(runner, "DagExecutor", lambda *args, **kwargs: executors.append(kwargs))
+
+        runner.run_execution_background(record_id, wired.case_id, wired.env_id)   # 不抛错
+
+        assert executors == []
+
+    def test_the_record_is_running_by_the_time_the_engine_sees_it(self, wired, db, monkeypatch):
+        """真正开跑的那一刻记录已经是「执行中」并且提交了：列表页立刻从「排队中」变成「执行中」"""
         record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
         seen = []
-        # 替身拿到的是后台线程自己那个会话里的记录对象：看它的状态，不看测试会话里的旧对象
-        monkeypatch.setattr(runner, "DagExecutor",
-                            lambda *args, **kwargs: SimpleNamespace(
-                                execute=lambda: seen.append(kwargs["execution_record"].status)))
+
+        def look(execution_id):
+            with runner.SessionLocal() as session:        # 另开一个会话看：像列表页的请求那样
+                seen.append(session.get(models.ExecutionRecord, execution_id).status)
+            return _outcome()
+
+        self._engine_stand_in(monkeypatch, look)
 
         runner.run_execution_background(record.id, wired.case_id, wired.env_id)
 
         assert seen == ["running"]
-        db.expire_all()
-        assert record.status == "running"           # 已提交：列表页立刻从「排队中」变成「执行中」
 
-    def test_the_executor_is_given_a_snapshot_taken_right_before_the_run(self, wired, db, monkeypatch):
-        """开跑前读出快照，交给执行器的是它（纯数据，不是 ORM 对象），用例的节点配置和接口定义都在里面。
-        「之后改配置进不了这一条执行」本身由 tests/test_snapshot.py 的端到端用例验证"""
+    def test_the_engine_is_given_a_snapshot_and_a_store_taken_right_before_the_run(
+            self, wired, db, monkeypatch):
+        """开跑前读出快照，交给执行器的是它（纯数据，不是 ORM 对象），用例的节点配置和接口定义都在里面；
+        落库的出口绑在这条执行上。「之后改配置进不了这一条执行」本身由 tests/test_snapshot.py
+        的端到端用例验证"""
         record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
-        api = models.ApiDefinition(project_id=db.get(models.TestCase, wired.case_id).project_id, name="下单",
-                                   code="order_create", method="POST", path="/order/create",
-                                   request_template={}, headers_template={})
+        api = models.ApiDefinition(project_id=wired.project_id, name="下单", code="order_create", method="POST",
+                                   path="/order/create", request_template={}, headers_template={})
         db.add(api)
         db.flush()
         db.add(models.CaseNodeConfig(case_id=wired.case_id, node_id="n1", api_id=api.id))
         db.commit()
-        seen = []
-
-        def capture(snapshot, session, **kwargs):
-            seen.append(snapshot)
-            return SimpleNamespace(execute=lambda: None)
-
-        monkeypatch.setattr(runner, "DagExecutor", capture)
+        seen = self._engine_stand_in(monkeypatch, lambda execution_id: _outcome(passed=1))
 
         runner.run_execution_background(record.id, wired.case_id, wired.env_id)
 
-        assert isinstance(seen[0], ExecutionSnapshot)
-        assert (seen[0].case.id, seen[0].env.id) == (wired.case_id, wired.env_id)
-        assert seen[0].api(seen[0].node_config("n1").api_id).path == "/order/create"   # 节点配置、接口定义都在
+        (handed,) = seen
+        snapshot, store = handed.snapshot, handed.store
+        assert isinstance(snapshot, ExecutionSnapshot) and isinstance(store, ExecutionStore)
+        assert (snapshot.case.id, snapshot.env.id) == (wired.case_id, wired.env_id)
+        assert snapshot.api(snapshot.node_config("n1").api_id).path == "/order/create"   # 节点配置、接口定义都在
+        assert store.execution_id == record.id
+        assert (handed.kwargs["resume"], handed.kwargs["cancellation"]) == (None, None)
+        db.expire_all()
+        assert (record.status, record.summary["passed"]) == ("success", 1)   # 执行器交回来的结果落进了记录
 
-    def test_a_crash_inside_the_executor_fails_the_record_instead_of_leaving_it_running(self, wired, db, monkeypatch):
+    def test_the_clock_and_the_fingerprint_are_written_when_the_run_really_starts(self, wired, db, monkeypatch):
+        """记录建好之后排了一会儿才轮到线程（旧做法下串行批次里排在后面的就是）：耗时从真正开跑算，
+        排队等待不计入；编排结构指纹从开跑起就在记录上——第一步还没落库就被停机打断的，续跑也找得到依据
+        （此前两者都要等收尾才落库）"""
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        api = models.ApiDefinition(project_id=wired.project_id, name="下单", code="order_create", method="POST",
+                                   path="/order/create", request_template={}, headers_template={})
+        db.add(api)
+        db.flush()
+        db.add(models.CaseNodeConfig(case_id=wired.case_id, node_id="n1", api_id=api.id))
+        db.commit()
+        submitted_at = datetime.now() - timedelta(hours=1)      # 排队等了一小时
+        record.started_at, record.orchestration_fingerprint = submitted_at, None
+        db.commit()
+        self._engine_stand_in(monkeypatch, lambda execution_id: _outcome())
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+
+        db.expire_all()
+        assert record.started_at > submitted_at + timedelta(minutes=59)
+        # 和续跑入口重算用的是同一批绑定行（ crud 的 node_bindings_of）：两边对不上的话，
+        # 这条执行产生的报告每次续跑都会被「编排结构已变更」拒掉
+        assert record.orchestration_fingerprint == compute_structure_fingerprint(
+            db.get(models.TestCase, wired.case_id).dag_config, node_bindings_of(db, wired.case_id))
+        assert node_bindings_of(db, wired.case_id) == [("n1", api.id)]
+
+    def test_a_crash_inside_the_engine_fails_the_record_instead_of_leaving_it_running(self, wired, db, monkeypatch):
         record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
 
-        def explode():
+        def explode(execution_id):
             raise RuntimeError("pymysql err")
 
-        monkeypatch.setattr(runner, "DagExecutor", lambda *args, **kwargs: SimpleNamespace(execute=explode))
+        self._engine_stand_in(monkeypatch, explode)
 
         runner.run_execution_background(record.id, wired.case_id, wired.env_id)
 
@@ -199,15 +282,274 @@ class TestRunExecutionBackground:
         assert record.summary["error"] == "pymysql err" and record.ended_at is not None
         assert db.get(models.TestCase, wired.case_id).last_exec_status == "failed"
 
+    def test_a_crash_before_the_engine_starts_fails_the_record_too(self, wired, db, monkeypatch, caplog):
+        """开跑前的准备出异常（读快照时数据库断连）：记录同样不能停在「执行中」"""
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+
+        def cannot_read(*_args, **_kwargs):
+            raise RuntimeError("Lost connection to MySQL server")
+
+        monkeypatch.setattr(runner, "load_execution_snapshot", cannot_read)
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+
+        db.expire_all()
+        assert (record.status, record.summary["error"], record.ended_at is not None) == (
+            "failed", "Lost connection to MySQL server", True)
+        assert db.get(models.TestCase, wired.case_id).last_exec_status == "failed"
+        assert "执行 #%s 开跑前出异常" % record.id in caplog.text
+
+    def test_a_crash_while_resuming_an_interrupted_report_keeps_it_resumable(self, wired, db, engine, monkeypatch):
+        """被打断的报告没有失败的步骤，续跑的起点靠摘要里「没跑的节点」。续跑时开跑前出了异常：
+        原因叠加到原摘要上，不整个换掉——换掉之后这份报告再也续不了（审查抓到的回归）"""
+        db.get(models.TestCase, wired.case_id).dag_config = {
+            "nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
+        db.commit()
+        record = _resumable_report(db, wired.case_id, wired.env_id, status="interrupted",
+                                  summary={"total": 2, "passed": 1, "failed": 1, "leftover": ["n2"]})
+        _success_step(db, record.id, "n1")                  # 一步都没失败过：n2 只是没跑
+        record.status = "queued"                             # 续跑接口受理后的样子（入口只接排队中的）
+        db.commit()
+
+        def cannot_read(*_args, **_kwargs):
+            raise RuntimeError("Lost connection to MySQL server")
+
+        with monkeypatch.context() as crashed:
+            crashed.setattr(runner, "load_execution_snapshot", cannot_read)
+            runner.run_execution_background(record.id, wired.case_id, wired.env_id, resume={"start_node": "n2"})
+
+        db.expire_all()
+        assert record.status == "failed"
+        assert record.summary == {"total": 2, "passed": 1, "failed": 1, "leftover": ["n2"],
+                                 "error": "Lost connection to MySQL server"}     # 没跑的节点还在
+        launches = []
+        monkeypatch.setattr(replay_service, "submit_batch_execution",
+                           lambda specs, concurrency=4: launches.append(list(specs)))
+        replay_service.resume_execution_async(db, SimpleNamespace(id=1, username="tester"), record.id)
+        assert [spec.resume["start_node"] for (spec,) in launches] == ["n2"]       # 还能再续跑
+
+    def test_the_engine_gets_the_resume_plan_and_the_context_of_the_prefix(self, wired, db, monkeypatch):
+        """续跑：引擎拿到运行时定好的计划（从拓扑序第几个起、有没有可重放的快照）和前缀步骤的上下文"""
+        db.get(models.TestCase, wired.case_id).dag_config = {
+            "nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
+        db.commit()
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        seen = self._engine_stand_in(monkeypatch, lambda execution_id: _outcome())
+        seed = {"n1": {"bl_no": "BL1"}}
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id,
+                                       resume={"start_node": "n2", "context_seed": seed, "suppress_notify": True})
+
+        (handed,) = seen
+        assert handed.kwargs["resume"] == ResumePlan(start_index=1, replay=None)   # 没有可重放的快照；起点是第 1 个
+        assert handed.kwargs["context_seed"] == seed
+
+    def test_a_resume_that_runs_replaces_the_old_failed_steps(self, wired, db, engine, monkeypatch):
+        """续跑真的跑起来了（真实的引擎、真实的落库出口）：这一轮的第一步落库时顶替旧的失败步骤，
+        报告时间线收敛为「成功前缀 + 续跑段」"""
+        db.get(models.TestCase, wired.case_id).dag_config = {
+            "nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
+        api = models.ApiDefinition(project_id=wired.project_id, name="下单", code="order_create", method="POST",
+                                   path="/order/create", request_template={}, headers_template={})
+        db.add(api)
+        db.flush()
+        db.add(models.CaseNodeConfig(case_id=wired.case_id, node_id="n2", api_id=api.id))
+        db.commit()
+        record = _resumable_report(db, wired.case_id, wired.env_id, status="queued",
+                                  summary={"total": 2, "passed": 1, "failed": 1, "leftover": []})
+        _success_step(db, record.id, "n1")
+        _failed_step(db, record.id, "n2")
+        db.commit()
+        monkeypatch.setattr(dag_module, "build_http_client", lambda env: StubHttpClient(response={"code": 200}))
+        monkeypatch.setattr(dag_module, "build_db_client", lambda env: None)
+        monkeypatch.setattr(dag_module, "login", lambda client, env: None)
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id, {"nodes": {}},
+                                       resume={"start_node": "n2", "suppress_notify": True})
+
+        db.expire_all()
+        assert (record.status, record.summary) == (
+            "success", {"total": 2, "passed": 2, "failed": 0, "leftover": []})
+        steps = db.query(models.StepRecord).filter_by(execution_id=record.id).order_by(models.StepRecord.id)
+        assert [(s.node_id, s.status, s.resumed) for s in steps] == [
+            ("n1", "success", False), ("n2", "success", True)]      # 旧的失败步骤被这一轮的顶替
+
+    def test_what_the_engine_returns_is_what_lands_in_the_record(self, wired, db, engine, monkeypatch):
+        """走真实的引擎、真实的落库出口：执行途中看到了终止接口写的标志，交回来的结果写进记录——
+        状态是 terminated，「执行到哪」的统计补上了（审计 REL-10）"""
+        db.get(models.TestCase, wired.case_id).dag_config = {
+            "nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
+        db.commit()
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        monkeypatch.setattr(dag_module, "build_http_client", lambda env: SimpleNamespace(session=None))
+        monkeypatch.setattr(dag_module, "build_db_client", lambda env: None)
+        monkeypatch.setattr(dag_module, "login", lambda client, env: None)
+        monkeypatch.setattr(runner, "send_notify", lambda *args: None)
+        ran = []
+
+        def node_ran_then_user_terminated(self, execution_id, node_id, node, replay=None):
+            ran.append(node_id)
+            with sessionmaker(bind=engine)() as other:      # 另一个会话（终止接口）在第 1 个节点跑完时写了 terminated
+                other.get(models.ExecutionRecord, execution_id).status = "terminated"
+                other.commit()
+            return True, 0
+
+        monkeypatch.setattr(DagExecutor, "_execute_node", node_ran_then_user_terminated)
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+
+        db.expire_all()
+        assert ran == ["n1"]
+        assert record.status == "terminated"
+        assert record.summary == {"total": 2, "passed": 1, "failed": 1, "leftover": ["n2"], "error": "手动终止"}
+
+    def test_the_reason_the_terminate_api_wrote_is_kept(self, wired, db, engine, monkeypatch):
+        """没有取消信号、引擎只是在节点边界看到库里的终止标志时，它给的原因是笼统的「手动终止」。
+        终止接口已经写明了是谁终止的——收尾只补统计，不把这句话换掉"""
+        db.get(models.TestCase, wired.case_id).dag_config = {
+            "nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
+        db.commit()
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        monkeypatch.setattr(dag_module, "build_http_client", lambda env: SimpleNamespace(session=None))
+        monkeypatch.setattr(dag_module, "build_db_client", lambda env: None)
+        monkeypatch.setattr(dag_module, "login", lambda client, env: None)
+        monkeypatch.setattr(runner, "send_notify", lambda *args: None)
+
+        def node_ran_then_the_user_terminated(self, execution_id, node_id, node, replay=None):
+            with sessionmaker(bind=engine)() as other:      # 另一个会话（终止接口）：写了状态，也写了原因
+                other.execute(models.ExecutionRecord.__table__.update()
+                              .where(models.ExecutionRecord.id == execution_id)
+                              .values(status="terminated", ended_at=datetime.now(),
+                                      summary={"error": "用户 tester 手动终止"}))
+                other.commit()
+            return True, 0
+
+        monkeypatch.setattr(DagExecutor, "_execute_node", node_ran_then_the_user_terminated)
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+
+        db.expire_all()
+        assert (record.status, record.summary) == ("terminated", {
+            "total": 2, "passed": 1, "failed": 1, "leftover": ["n2"],         # 「执行到哪」的统计补上了
+            "error": "用户 tester 手动终止"})                                   # 原因还是接口写的那句
+
+    def test_no_session_is_held_while_the_case_is_running(self, wired, db, monkeypatch):
+        """执行线程不再一直占着一个会话：开跑前的准备用一个、收尾用一个，引擎跑的时候它们都已经关了。
+        此前一条执行从头到尾带着同一个会话——长用例的连接一直被占着"""
+        db.get(models.TestCase, wired.case_id).dag_config = {
+            "nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
+        db.commit()
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        monkeypatch.setattr(dag_module, "build_http_client", lambda env: SimpleNamespace(session=None))
+        monkeypatch.setattr(dag_module, "build_db_client", lambda env: None)
+        monkeypatch.setattr(dag_module, "login", lambda client, env: None)
+        monkeypatch.setattr(runner, "send_notify", lambda *args: None)
+        sessions, closed, open_while_running = [], [], []
+
+        def factory():
+            session = sessionmaker(bind=db.get_bind())()
+            real_close = session.close
+
+            def close():
+                closed.append(session)
+                real_close()
+
+            session.close = close               # 记下每个会话是什么时候关的
+            sessions.append(session)
+            return session
+
+        def node(self, execution_id, node_id, node, replay=None):
+            open_while_running.append(len(sessions) - len(closed))     # 节点跑着的时候，有几个会话还开着
+            return True, 0
+
+        monkeypatch.setattr(runner, "SessionLocal", factory)
+        monkeypatch.setattr(DagExecutor, "_execute_node", node)
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+
+        assert open_while_running == [0, 0]                     # 引擎跑的时候，编排开的会话都已经关了
+        # 准备 1 个 + 收尾 1 个 + 每个节点之前看一次终止标志 2 个
+        assert len(sessions) == 4 and len(closed) == 4
+
+    @pytest.fixture()
+    def notified(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(runner, "send_notify", lambda db, env, case, record: calls.append((env, case, record)))
+        return calls
+
+    def _runs_quietly(self, wired, db, monkeypatch, **resume):
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        self._engine_stand_in(monkeypatch, lambda execution_id: _outcome())
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id, resume=resume or None)
+        return record
+
+    def test_an_ordinary_execution_notifies_with_what_the_snapshot_knows(self, wired, db, monkeypatch, notified):
+        record = self._runs_quietly(wired, db, monkeypatch)
+
+        ((env, case, sent_record),) = notified
+        assert sent_record.id == record.id and sent_record.status == "success"
+        assert (env.name, case.name) == ("test", "提单用例")       # 环境名、用例名取自快照
+
+    def test_the_case_and_the_notification_see_the_final_state_even_if_the_session_keeps_its_objects(
+            self, wired, db, engine, monkeypatch, notified):
+        """收尾的后两步要的是记录的最终状态。读回它不能靠「提交之后对象过期」这个默认行为：
+        会话工厂一旦关掉它（expire_on_commit=False），手里的记录就还是写入前的「执行中」——
+        用例的最近执行不回写，通知里说的是一条还在执行的记录"""
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        self._engine_stand_in(monkeypatch, lambda execution_id: _outcome())
+        monkeypatch.setattr(runner, "SessionLocal", sessionmaker(bind=engine, expire_on_commit=False))
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+
+        ((_, _, sent_record),) = notified
+        assert sent_record.status == "success"                    # 通知说的是收尾之后的状态
+        db.expire_all()
+        assert db.get(models.TestCase, wired.case_id).last_exec_status == "success"
+
+    def test_a_record_deleted_right_after_the_result_lands_is_left_alone(
+            self, wired, db, engine, monkeypatch, notified, caplog):
+        """结果已经落库、记录随即被删：收尾的后两步（回写用例、通知）发现记录没了就停。
+        不抛错——也不是被外层的兜底吞掉的"""
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        self._engine_stand_in(monkeypatch, lambda execution_id: _outcome())
+        real_write = runner.write_outcome
+
+        def write_then_someone_deletes_the_record(db, execution_id, *args):
+            written = real_write(db, execution_id, *args)
+            with sessionmaker(bind=engine)() as other:          # 另一个会话：用户删了这条记录
+                other.execute(models.ExecutionRecord.__table__.delete()
+                              .where(models.ExecutionRecord.id == execution_id))
+                other.commit()
+            return written
+
+        monkeypatch.setattr(runner, "write_outcome", write_then_someone_deletes_the_record)
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+
+        assert notified == []
+        assert "[执行收尾]" not in caplog.text                    # 收尾没有半路出错
+        db.expire_all()
+        assert db.query(models.ExecutionRecord).count() == 0
+
+    def test_a_plan_member_does_not_notify_one_by_one(self, wired, db, monkeypatch, notified):
+        """方案成员不逐条通知：方案收尾发一条聚合通知"""
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id, plan_id=9)
+        self._engine_stand_in(monkeypatch, lambda execution_id: _outcome())
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+        assert notified == []
+
+    def test_a_resume_does_not_notify_one_by_one(self, wired, db, monkeypatch, notified):
+        """断点续跑是调试动作：不发企微通知"""
+        self._runs_quietly(wired, db, monkeypatch, suppress_notify=True)
+        assert notified == []
 
 # ==================== 收尾：谁能写终态 ====================
 class _StaleSnapshotDb:
-    """会话替身：模拟可重复读下「读出来的是开跑时的旧快照」——读状态永远返回开跑时的 running，
-    条件更新如实报告「改了 0 行」（库里其实已经是别人写的终态）"""
+    """会话替身：模拟可重复读下「条件更新如实报告改了 0 行」——库里其实已经是别人写的终态。
+    读状态永远返回开跑时的 running；收尾要是去读了它，这个替身记得住"""
 
     def __init__(self):
-        self.commits = self.rollbacks = self.reads = 0
-        self.refreshed = []
+        self.commits = self.reads = 0
 
     def query(self, *_args, **_kwargs):
         db = self
@@ -228,18 +570,20 @@ class _StaleSnapshotDb:
     def commit(self):
         self.commits += 1
 
-    def rollback(self):
-        self.rollbacks += 1
-
-    def refresh(self, record):
-        self.refreshed.append(record)
-
 
 def _success_step(db, execution_id, node_id):
     now = datetime.now()
     db.add(models.StepRecord(execution_id=execution_id, node_id=node_id, status="success", request_headers={},
                              request_body={}, response_body={}, pre_process=[], post_extract=[], extracted_vars={},
                              started_at=now, ended_at=now))
+    db.flush()
+
+
+def _failed_step(db, execution_id, node_id):
+    now = datetime.now()
+    db.add(models.StepRecord(execution_id=execution_id, node_id=node_id, status="failed", request_headers={},
+                             request_body={}, response_status=500, response_body={"error": "HTTP 500"},
+                             pre_process=[], post_extract=[], extracted_vars={}, started_at=now, ended_at=now))
     db.flush()
 
 
@@ -268,12 +612,13 @@ def _case_with_steps(db, statuses):
     return record
 
 
-class TestFinalizeGuard:
+class TestWritingTheOutcome:
     """收尾只在记录仍未结束时写终态（审计 REL-10：终止会被收尾覆盖）。
 
-    「仍未结束」不看读出来的状态：执行会话自开跑起、到第一步落库之前一直是同一个读事务，
-    MySQL / TiDB 的可重复读下读到的还是开跑时的快照，看不到这期间别人写的 terminated / interrupted。
-    所以写成带条件的 UPDATE，按实际改了几行来定。"""
+    不看读出来的状态，只看带条件的 UPDATE 实际改了几行：读出来的值可能是旧快照
+    （MySQL / TiDB 的可重复读），UPDATE 读的才是最新提交的版本。"""
+
+    RESULT = {"total": 3, "passed": 3, "failed": 0, "leftover": []}
 
     @pytest.fixture()
     def running_record(self, db):
@@ -282,99 +627,93 @@ class TestFinalizeGuard:
         db.commit()
         return record
 
-    @staticmethod
-    def _finish(record, status="success"):
-        """执行线程跑到收尾那一刻：内存里已经写好结果，还没落库"""
-        record.status = status
-        record.summary = {"total": 3, "passed": 3, "failed": 0, "leftover": []}
-        record.ended_at = datetime.now()
-
     def test_a_record_still_unfinished_gets_its_result(self, db, running_record):
-        self._finish(running_record)
+        ended = datetime.now()
 
-        DagExecutor._finalize(SimpleNamespace(db=db), running_record)
-
-        assert (running_record.status, running_record.summary["passed"]) == ("success", 3)
-        assert running_record.ended_at is not None
-
-    def test_debt_from_before_the_first_step_is_written_too(self, db, running_record):
-        """一步都没落库就失败（比如登录超时）：开跑时写了一半的耗时起点、编排指纹也要跟着终态一起落库"""
-        started = datetime(2026, 12, 9, 18, 0, 0)
-        running_record.started_at = started
-        running_record.orchestration_fingerprint = "fp-1"
-        self._finish(running_record, status="failed")
-
-        DagExecutor._finalize(SimpleNamespace(db=db), running_record)
-
-        assert (running_record.status, running_record.orchestration_fingerprint, running_record.started_at) \
-            == ("failed", "fp-1", started)
-
-    @pytest.mark.parametrize("current", ["terminated", "interrupted"])
-    def test_final_state_written_by_someone_else_is_kept(self, db, running_record, current):
-        """终止接口 / 停机已经写了终态和原因：收尾的汇总不能盖掉它，交还给调用方的也是库里的状态"""
-        db.execute(models.ExecutionRecord.__table__.update()
-                   .where(models.ExecutionRecord.id == running_record.id)
-                   .values(status=current, ended_at=datetime.now(), summary={"error": "别人写的原因"}))
-        db.commit()
-        self._finish(running_record)
-
-        DagExecutor._finalize(SimpleNamespace(db=db), running_record)
-
-        assert (running_record.status, running_record.summary) == (current, {"error": "别人写的原因"})
-
-    def test_the_decision_comes_from_the_conditional_update_not_from_a_read(self, db, running_record):
-        """读出来的还是开跑时的旧状态（可重复读的快照），库里却已经是别人写的终态：
-        收尾不拿读出来的值作判断——它不可信；条件更新改了 0 行就说明已经是终态，保住它"""
-        self._finish(running_record)
-        stale = _StaleSnapshotDb()
-
-        DagExecutor._finalize(SimpleNamespace(db=stale), running_record)
-
-        assert (stale.commits, stale.reads) == (0, 0)
-        assert stale.refreshed == [running_record]
-
-    def test_record_deleted_before_the_end_does_not_break_the_finish(self, db, running_record):
-        self._finish(running_record)
-        db.execute(models.ExecutionRecord.__table__.delete().where(models.ExecutionRecord.id == running_record.id))
-        db.commit()
-        self._finish(running_record)
-
-        DagExecutor._finalize(SimpleNamespace(db=db), running_record)   # 不抛错：没有谁会被覆盖
-
-    def test_termination_seen_during_the_run_gets_its_statistics(self, db, engine, monkeypatch):
-        """执行途中自己看到了终止标记：库里和内存里都是 terminated，把「执行到哪」的统计补上。
-        走真实的 execute()，只把发请求换成「模拟用户此刻点了终止」"""
-        project = models.Project(name="订单系统")
-        db.add(project)
-        db.flush()
-        env = models.Environment(project_id=project.id, name="test", base_url="http://sut")
-        db.add(env)
-        db.flush()
-        record = _record(db, case_id=None, env_id=env.id)
-        case = SimpleNamespace(id=1, name="提单用例", project_id=None,
-                               dag_config={"nodes": [{"id": "n1"}, {"id": "n2"}], "edges": []})
-        fake_env = SimpleNamespace(id=env.id, timeout=5, node_retry_count=0, node_retry_interval=1)
-        monkeypatch.setattr(dag_module, "build_http_client", lambda env: SimpleNamespace(session=None))
-        monkeypatch.setattr(dag_module, "build_db_client", lambda env: None)
-        monkeypatch.setattr(dag_module, "login", lambda client, env: None)
-        executor = DagExecutor(snapshot_of(case=case, env=fake_env), db, execution_record=record)
-
-        def node_ran_then_user_terminated(execution_id, node_id, node, replay=None):
-            # 另一个会话（终止接口）在第 1 个节点跑完时写入了 terminated
-            with sessionmaker(bind=engine)() as other:
-                other.get(models.ExecutionRecord, execution_id).status = "terminated"
-                other.commit()
-            return True, 0
-
-        monkeypatch.setattr(executor, "_execute_node", node_ran_then_user_terminated)
-
-        returned = executor.execute()
+        assert exec_domain.write_outcome(db, running_record.id, "success", self.RESULT, ended) is True
 
         db.expire_all()
-        assert returned.status == record.status == "terminated"
-        assert record.summary["leftover"] == ["n2"]   # 第 2 个节点没跑：统计补上了，终态没被改
-        assert record.summary["error"] == "手动终止"
+        assert (running_record.status, running_record.summary, running_record.ended_at) == ("success", self.RESULT, ended)
 
+    @pytest.mark.parametrize("current", ["terminated", "interrupted"])
+    def test_final_state_written_by_someone_else_is_kept(self, db, engine, running_record, current):
+        """终止接口 / 停机已经写了终态和原因：收尾的结果不能盖掉它"""
+        with sessionmaker(bind=engine)() as other:          # 另一个会话：终止接口 / 停机
+            other.execute(models.ExecutionRecord.__table__.update()
+                          .where(models.ExecutionRecord.id == running_record.id)
+                          .values(status=current, ended_at=datetime.now(), summary={"error": "别人写的原因"}))
+            other.commit()
+
+        assert exec_domain.write_outcome(db, running_record.id, "success", self.RESULT, datetime.now()) is False
+
+        db.expire_all()
+        assert (running_record.status, running_record.summary) == (current, {"error": "别人写的原因"})
+
+    def test_the_decision_comes_from_the_conditional_update_not_from_a_read(self, running_record):
+        """读出来的还是开跑时的旧状态（可重复读的快照），库里却已经是别人写的终态：
+        收尾不去读——读出来的值不可信；条件更新改了 0 行就说明已经是终态，保住它"""
+        stale = _StaleSnapshotDb()
+
+        assert exec_domain.write_outcome(stale, running_record.id, "success", self.RESULT, datetime.now()) is False
+
+        assert stale.reads == 0
+
+    def test_record_deleted_before_the_end_does_not_break_the_finish(self, db, running_record):
+        record_id = running_record.id
+        db.execute(models.ExecutionRecord.__table__.delete().where(models.ExecutionRecord.id == record_id))
+        db.commit()
+
+        assert exec_domain.write_outcome(db, record_id, "success", self.RESULT, datetime.now()) is False
+        runner._finish(db, record_id, _outcome(), snapshot=None, suppress_notify=False)   # 不抛错：没有谁会被覆盖
+
+    def test_termination_seen_during_the_run_gets_its_statistics(self, db, running_record):
+        """执行途中自己看到了终止标志：终止接口已经写了 terminated 和原因，引擎交回来的也是 terminated——
+        把「执行到哪」的统计补进那条记录"""
+        summary = {"total": 3, "passed": 1, "failed": 2, "leftover": ["n2", "n3"], "error": "手动终止"}
+        running_record.status, running_record.ended_at = "terminated", datetime.now()
+        running_record.summary = {"error": "手动终止"}
+        db.commit()
+
+        assert exec_domain.write_outcome(db, running_record.id, "terminated", summary, datetime.now()) is True
+
+        db.expire_all()
+        assert (running_record.status, running_record.summary) == ("terminated", summary)
+
+    def test_a_stale_result_cannot_turn_a_terminated_record_into_a_success(self, db, running_record):
+        running_record.status, running_record.summary = "terminated", {"error": "手动终止"}
+        db.commit()
+
+        assert exec_domain.write_outcome(db, running_record.id, "success", self.RESULT, datetime.now()) is False
+
+        db.expire_all()
+        assert (running_record.status, running_record.summary) == ("terminated", {"error": "手动终止"})
+
+
+class TestMarkingTheStart:
+    def test_the_clock_and_the_fingerprint_are_written_on_a_running_record(self, db):
+        record = _record(db)
+        record.status = "running"
+        submitted_at = record.started_at = datetime.now() - timedelta(hours=1)     # 排队等了一小时
+        db.commit()
+
+        exec_domain.mark_execution_started(db, record.id, "fp-1")
+
+        with sessionmaker(bind=db.get_bind())() as other:      # 另一个会话读回：真的提交了，不只是内存里的
+            saved = other.get(models.ExecutionRecord, record.id)
+            assert saved.started_at > submitted_at + timedelta(minutes=59)       # 耗时从真正开跑算
+            assert saved.orchestration_fingerprint == "fp-1"
+
+    @pytest.mark.parametrize("status", ["terminated", "interrupted", "success"])
+    def test_a_record_that_stopped_meanwhile_is_left_alone(self, db, status):
+        """排队结束之后、真正开跑之前被终止 / 中断：不改它的耗时，也不改它的状态"""
+        record = _record(db)
+        record.status = status
+        db.commit()
+
+        exec_domain.mark_execution_started(db, record.id, "fp-1")
+
+        db.expire_all()
+        assert (record.status, record.orchestration_fingerprint) == (status, None)
 
 # ==================== 停机 ====================
 @pytest.fixture()
@@ -394,12 +733,13 @@ def _park_executions(app_client, monkeypatch, count, gate=None, nodes=(), done=0
     gate, started = gate or threading.Event(), []
 
     class ParkedExecutor:
-        def __init__(self, snapshot, session, **kwargs):
-            self.execution_id = kwargs["execution_record"].id
+        def __init__(self, snapshot, store, **kwargs):
+            self.execution_id = store.execution_id
 
-        def execute(self):
+        def execute(self, execution_id):
             started.append(self.execution_id)
             gate.wait(10)
+            return _outcome()
 
     monkeypatch.setattr(runner, "DagExecutor", ParkedExecutor)
     with app_client.factory() as db:
@@ -461,7 +801,7 @@ class TestGracefulShutdown:
 
         with app_client.factory() as db:
             record = db.get(models.ExecutionRecord, only)
-            assert record.status == "running"          # 替身不收尾；停机也没有把它标成中断
+            assert record.status == "success"          # 自己收了尾；停机没有把它标成中断
             assert "error" not in (record.summary or {})
 
     def test_nothing_in_flight_logs_zeros(self, boot, app_client, restore_root_logger, capsys):

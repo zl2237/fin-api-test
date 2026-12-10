@@ -84,7 +84,7 @@ npm install && npm run dev
 │              DAG 执行引擎 engine/                  │
 │  topo_order 唯一实现 → prepare_request 统一组装    │
 │  → 前置处理 → 请求 → 提取 → 断言                   │
-│  events.py: StepResult → ExecutionSink 接缝       │
+│  events.py: StepResult → ExecutionIO 出口（引擎不持有会话）│
 │  （事件产出与落库解耦，主链路可脱离 DB 测试）          │
 └──────────────────────────┬──────────────────────┘
                 ┌─────────┴─────────┐
@@ -104,8 +104,7 @@ npm install && npm run dev
   结果按节点命名空间注册，引用失败即失败）单点 `engine/prepare_request.py`；
   参数解析唯一定义点 `engine/param_resolver.py`；
   Kahn 拓扑排序单点 `engine/topo.py`（执行序与数据集列序共用）；企微通知门控单点 `services/notifier.py`
-- 执行引擎产出 `StepResult` 事件经 `ExecutionSink` 落库（`DbSink`），
-  引擎不反向 import 路由层 —— `test_engine_does_not_import_routers` 守卫
+- 执行引擎不持有数据库会话：`StepResult` 事件、库里的终止标志、上传文件的记录都经注入的出口（`ExecutionIO`，生产实现是 `runtime/persistence.py`，每个动作一个短会话）；一条执行的编排（排队结束、读快照、续跑准备、收尾、通知）在 `runtime/execution.py`，每个阶段一个短会话 —— `tests/test_architecture.py` 守着「引擎不认识数据库」
 - 报告导出为后端纯函数 `services/report_export.py`，`GET /reports/executions/{id}/export?format=csv|html`
 
 ## 前后端类型单一事实来源

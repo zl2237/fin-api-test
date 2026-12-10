@@ -6,52 +6,71 @@ DAG 拓扑执行引擎。
 - core.db_client.DBClient        （MySQL 查询，用于 db_query_* 断言）
 - engine/functions.py            （单号 / 唯一 ID 生成器，通过内置函数调用）
 
+引擎只做计算，不认识数据库会话：
+- 配置只读执行快照（engine/snapshot.py，开跑前由 runtime/snapshot.py 读出）：用例、节点配置、
+  接口定义、环境、契约模板在开跑那一刻定格，执行途中改了也不影响这一条。
+  例外是文件中心的记录：带文件字段的请求在发请求时才按文件 id 去取
+- 和数据库打交道的只有三件事，都经注入的出口（engine/events.py 的 ExecutionIO，
+  生产环境是 runtime/persistence.py 的 ExecutionStore，每个动作一个短会话）：
+  落步骤、看库里的终止标志、取上传文件的记录
+- execute() 只返回这次执行的结果（ExecutionOutcome）；写回执行记录、回写用例的最近执行、
+  发通知都在 runtime/execution.py
+
 执行流程：
-0. 配置来自执行快照（engine/snapshot.py，开跑前由 runtime/snapshot.py 读出）：用例、节点配置、
-   接口定义、环境、契约模板。执行期不查库读这些——执行途中改接口定义、环境配置，从下一条执行
-   起生效。例外是文件中心的记录：带文件字段的请求在发请求时才按文件 id 去库里取
-   （services/request_sender.py），这一处仍用执行器手里的会话
 1. 按 env 构建 HttpClient，按 variables 登录并注册 token 刷新回调
 2. 按 env.db_config 构建 DBClient（可选）
 3. 对 DAG 做拓扑排序，逐节点执行：
-   前置处理 → 发请求 → 后置提取 → 断言 → 落库 StepRecord/AssertionRecord
+   前置处理 → 发请求 → 后置提取 → 断言 → 产出 StepResult 事件（经出口落库）
 4. 默认失败即停止（断言失败或请求异常）
 """
 import json
+import logging
 import re
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any, Dict, cast
-
-from sqlalchemy import inspect as sa_inspect
-from sqlalchemy.orm import Session
-from sqlalchemy.orm.exc import ObjectDeletedError
+from typing import Any
 
 # 复用现有项目代码（异常分类已收敛至 services.request_sender）
 from ..core.http_client import HttpClient
-
-from .. import models
-from ..crud.executions import touch_case_last_exec
 from ..services.cipher_service import build_assertion_cipher_ctx
 from ..services.contract_sync import node_contract_gaps
-from ..services.notifier import send_notify
 from ..services.request_sender import send_request
 from ..services.runtime_service import build_db_client, build_http_client, login
 from .assertion_engine import AssertionEngine
 from .context import ExecutionContext
-from .events import AssertionResult, DbSink, ExecutionSink, StepResult
+from .events import AssertionResult, ExecutionIO, StepResult
 from .extractor import Extractor, is_extract_error, soften_optional_extracts
 from .prepare_request import prepare_request
-from .orchestration import compute_structure_fingerprint
 from .report_context import iter_replay_paths
 from .snapshot import ApiSnapshot, ExecutionSnapshot
 from .topo import topo_order
 from . import waits
 from .waits import Cancellation
 
+logger = logging.getLogger(__name__)
+
 # 失败尝试快照的响应体截断上限（字符）：保留可读原文供排查，防大列表响应随重试次数膨胀
 _RETRY_SNAPSHOT_LIMIT = 2000
+
+
+@dataclass(frozen=True)
+class ResumePlan:
+    """断点续跑的计划（runtime/execution.py 在开跑前定好）：从拓扑序的第几个节点起跑、
+    起点节点上次留下的响应快照"""
+    start_index: int                    # 之前的是已成功的前缀：不发请求，直接计入通过
+    # 起点节点上次「请求已成功」时留的响应快照（response_body 等）：这次只重跑提取和断言、
+    # 不重发请求；请求层失败过或是全新执行 → None
+    replay: SimpleNamespace | None = None
+
+
+@dataclass(frozen=True)
+class ExecutionOutcome:
+    """一次执行的结果：状态（success / failed / terminated）、写进报告的摘要、结束时刻"""
+    status: str
+    summary: dict[str, Any]
+    ended_at: datetime
 
 
 def _clip_response(response: Any, limit: int = _RETRY_SNAPSHOT_LIMIT) -> Any:
@@ -79,11 +98,9 @@ def _assertion_events(assertion_results: list[dict]) -> list[AssertionResult]:
 
 
 class DagExecutor:
-    def __init__(self, snapshot: ExecutionSnapshot, db: Session, execution_record: models.ExecutionRecord | None = None,
-                 sink: ExecutionSink | None = None,
+    def __init__(self, snapshot: ExecutionSnapshot, io: ExecutionIO, *,
                  dataset_row: dict[str, Any] | None = None,
-                 suppress_notify: bool = False,
-                 start_node: str | None = None,
+                 resume: ResumePlan | None = None,
                  context_seed: dict[str, Any] | None = None,
                  cancellation: Cancellation | None = None):
         # 配置只读快照（engine/snapshot.py）：用例、节点配置、接口定义、环境、契约模板在开跑那一刻
@@ -92,15 +109,12 @@ class DagExecutor:
         self.snapshot = snapshot
         self.case = snapshot.case
         self.env = snapshot.env
-        # 落库用的会话：步骤落库、续跑前清理、收尾回写、通知；带文件字段的请求也用它去文件中心取文件。
-        # 接口定义、环境、节点配置这些不走它——读快照
-        self.db = db
+        # 与数据库之间的全部出口：落步骤、库里的终止标志、上传文件的记录。引擎不持有会话
+        self.io = io
         # 参数模型 v2：节点命名空间注册表。数据集行数据（各节点入参配置）由
         # context.dataset_vars 承载（不进注册表）；断点续跑 seed 注入各节点命名空间
         self.context = ExecutionContext(dataset_vars=dataset_row,
                                         resume_seed=context_seed)
-        # 数据驱动批量执行时抑制逐条通知（由聚合器等全部完成后发一条汇总）
-        self.suppress_notify = suppress_notify
         # DB 提取「查询无结果」重查配置同环境级失败重试（node_retry_count/interval）：
         # 被测系统异步落库（如发起付款需求返回后写 sys_pay_demand）瞬时查不到，重查即恢复
         self.extractor = Extractor(
@@ -111,21 +125,15 @@ class DagExecutor:
         # 节点级环境绑定（跨系统编排，2026-11-12）：env_id → (env, client, db_client)
         # 按需惰性构建并缓存（各自登录/401 重登互不影响）；默认=用例环境不进缓存
         self._extra_runtimes: dict[int, tuple[Any, HttpClient, Any]] = {}
-        # 并发执行场景下由外部预先创建 record 并传入，避免后台线程重复创建
-        self._precreated_record = execution_record
-        # 事件出口：默认落库；测试/dry-run 注入内存 sink（持久化接缝）
-        self.sink: ExecutionSink = sink or DbSink(db)
-        # 断点续跑：从 start_node（首个未成功节点）起执行，其前缀为已成功节点
-        # （不发请求直接计入 passed）；context_seed 为报告虚拟上下文（前缀成功
-        # 步骤的提取值），注入 ${} 统一池供后续节点引用
-        self.start_node = start_node
-        self.context_seed = context_seed or None
-        self._resume_mode = start_node is not None
+        # 断点续跑：从首个未成功的节点起执行，其前缀为已成功节点（不发请求直接计入 passed）；
+        # context_seed 为报告虚拟上下文（前缀成功步骤的提取值），注入 ${} 统一池供后续节点引用
+        self.resume = resume
+        self._resume_mode = resume is not None
         # 取消信号的读取端：由执行主管注入（进程内，等待也能被打断）。不注入时退回查库里的
         # 终止标志——退路的旧线程池、单元测试走这条
         self._cancellation = cancellation
         # 契约出入收集（Q3 只标注不阻断）：节点 id → {missing/extra}，
-        # 执行收尾聚合进 record.summary.contract_gaps 供报告黄条展示
+        # 执行收尾聚合进 summary.contract_gaps 供报告黄条展示
         self._contract_gaps: dict[str, Any] = {}
         # 节点 id → 画布中文名：错误消息可读性（node_xxx → 「审核」）
         dag = self.case.dag_config if isinstance(self.case.dag_config, dict) else {}
@@ -154,101 +162,39 @@ class DagExecutor:
         （表单接口据此走表单编码），发完恢复。
         cipher_out 为加密传输密文收集盒（接口 crypto_config 开启时 send_request 填
         "request"/"response"），调用方落 step_records.cipher_snapshot。
+        带文件字段时把「按文件 id 取记录」的出口交给发送器：引擎不持有会话。
         """
         # 超时时间取环境配置（向后兼容：未配置时默认 15 秒）；
         # 跨系统节点传各自运行时（client/env），缺省回落用例环境
         _client = client if client is not None else self.http_client
         _env = env if env is not None else self.env
         timeout = getattr(_env, "timeout", None) or 15
-        return send_request(self.db, _client, api, body,
+        return send_request(self.io.upload_record if file_fields else None, _client, api, body,
                             file_fields=file_fields, timeout=timeout, headers=headers,
                             cipher_out=cipher_out)
 
-    def _finalize(self, record: models.ExecutionRecord) -> None:
-        """收尾落库。终态只在记录仍未结束时写入：终止接口、优雅停机可能已经先写了
-        terminated / interrupted（各带原因），不能被这里的汇总覆盖（审计 REL-10）。
-
-        「仍未结束」不看读出来的状态：执行会话自开跑起、到第一步落库之前一直是同一个读事务，
-        MySQL / TiDB 的可重复读下读到的还是开跑时的快照，看不到这期间别人写的终态。
-        所以写成带条件的 UPDATE（只改仍在排队 / 执行中的行），按实际改了几行来定——
-        UPDATE 读的是最新提交的版本。例外是执行途中自己看到了终止标记：那时库里和内存里
-        都是 terminated，把统计补上。"""
-        try:
-            state = sa_inspect(record)
-            pending: dict[str, Any] = {key: state.attrs[key].value
-                                       for key in models.ExecutionRecord.__table__.columns.keys()
-                                       if state.attrs[key].history.has_changes()}
-            if not pending:
-                self.db.commit()
-                return
-            allowed = ["queued", "running"] + (["terminated"] if pending.get("status") == "terminated" else [])
-            record_id = record.id     # 回滚会让对象过期，到时再读就要查库（记录若已被删就抛错）
-        except ObjectDeletedError:
-            self.db.rollback()        # 记录在执行期间被删了：没有谁会被覆盖
-            return
-        # 丢开内存里的改动和开跑以来的读事务：下面按条件重新写
-        self.db.rollback()
-        #（键是列名；类型标注只过了 dict 不变性的关卡，运行时就是一张「列名 → 值」的表）
-        changed = (self.db.query(models.ExecutionRecord)
-                   .filter(models.ExecutionRecord.id == record_id,
-                           models.ExecutionRecord.status.in_(allowed))
-                   .update(cast(Dict[Any, Any], pending), synchronize_session=False))
-        if changed:
-            self.db.commit()
-        else:
-            self.db.rollback()      # 已经是别人写的终态：保住它
-        try:
-            self.db.refresh(record)  # 交还给调用方的也是库里的状态
-        except ObjectDeletedError:
-            pass                     # 记录已被删除：没有谁会被覆盖
-
     # ---------- 执行入口 ----------
-    def _terminated(self, execution_id: int) -> bool:
-        """查询手动终止标记（每步后 sink 已 commit，本查询开新事务能看到
-        terminate API 的跨会话提交；REPEATABLE READ 下同事务快照不可见）。"""
-        status = (self.db.query(models.ExecutionRecord.status)
-                  .filter(models.ExecutionRecord.id == execution_id).scalar())
-        return bool(status == "terminated")
-
     def _signalled(self) -> str | None:
         """只看进程内的取消信号（不查库）：有信号通道时才有值。"""
         return self._cancellation.reason() if self._cancellation is not None else None
 
-    def _stop_reason(self, record: models.ExecutionRecord) -> str | None:
+    def _stop_reason(self) -> str | None:
         """这条执行被要求停下了吗：返回原因（写进摘要），没有返回 None。
 
-        先看进程内的取消信号——不用查库，等待重试的途中也能知道；没有信号时再看库里的终止标志。
+        先看进程内的取消信号——不用查库，等待重试的途中也能知道；没有信号时再看库里的终止标志
+        （出口每次新开会话读，看得到别的会话提交的终止）。
         信号只在进程内，库里的标志才是全量的：终止接口刚落库、还没来得及发信号的那一瞬间，
         别的进程写的终止、运维手工改库，都只能从库里看到。"""
         signalled = self._signalled()
         if signalled is not None:
             return signalled
-        return "手动终止" if self._terminated(record.id) else None
+        return "手动终止" if self.io.terminated_in_db() else None
 
-    def execute(self) -> models.ExecutionRecord:
-        if self._precreated_record is not None:
-            # 并发执行：复用外部已创建的 record（已在请求线程中落库）
-            record = self._precreated_record
-            if record not in self.db:
-                record = self.db.merge(record)
-        else:
-            record = models.ExecutionRecord(case_id=self.case.id, env_id=self.env.id, status="running")
-            self.db.add(record)
-            self.db.commit()
-            self.db.refresh(record)
-
-        # 耗时口径：started_at 取真正开始执行的时刻，而非批量提交时创建 record 的
-        # 时刻——排队等待不计入用例耗时（报告/通知的 duration = ended_at - started_at）
-        record.started_at = datetime.now()
+    def execute(self, execution_id: int) -> ExecutionOutcome:
+        """跑完这条用例，返回结果。写回执行记录、回写用例的最近执行、发通知都不在这里
+        （runtime/execution.py）。"""
         # 取消信号绑到本线程：执行里的等待（重试间隔、节点间等待）由此可以被打断（见 engine/waits.py）
         waits.bind(self._cancellation)
-
-        # 断点续跑 seed 已在 ExecutionContext 构造时注入 __resume__ 命名空间
-
-        # 编排结构指纹：执行时写入（结构级：节点/边/接口绑定，不含参数配置），
-        # 供续跑前重算比对。输入取自快照，和续跑前按当前配置重算的是同一口径
-        record.orchestration_fingerprint = compute_structure_fingerprint(
-            self.case.dag_config, self.snapshot.node_bindings())
 
         self.http_client = build_http_client(self.env)
         self.db_client = build_db_client(self.env)
@@ -257,29 +203,19 @@ class DagExecutor:
 
         total_passed = 0
         total_failed = 0
-        error_msg = None
         try:
-            # 登录在 try 内，失败时记为执行失败而非 500
+            # 登录在 try 内，失败时记为执行失败
             login(self.http_client, self.env)
             dag = self.case.dag_config or {"nodes": [], "edges": []}
             order, leftover = topo_order(dag)
+            # 断点续跑：首个未成功节点之前的步骤都已成功——跳过不发请求，计入 passed。
+            # 起点响应快照的取材在开跑前由运行时做完（ResumePlan）；旧的失败步骤更晚才清——
+            # 和这一轮的第一步在同一个事务里落库（runtime/persistence.py 的 ResumingStore），
+            # 没能跑起来的续跑不会把报告的续跑起点抹掉
+            start_idx = self.resume.start_index if self.resume is not None else 0
+            resume_replay = self.resume.replay if self.resume is not None else None
+            total_passed = start_idx
             nodes_map = {n["id"]: n for n in dag.get("nodes", [])}
-
-            # 断点续跑：首个未成功节点之前的步骤都已成功——跳过不发请求，
-            # 计入 passed；同时清掉该节点起的旧失败记录（本次续跑重新生成，
-            # 报告时间线收敛为「成功前缀 + 续跑段」）
-            start_idx = 0
-            resume_replay = None
-            if self._resume_mode:
-                if self.start_node in order:
-                    start_idx = order.index(self.start_node)
-                    # 起点节点上次「请求已成功」时取响应快照：本次仅重跑提取/断言不发请求
-                    resume_replay = self._pick_resume_replay(record.id, self.start_node)
-                    self._prune_stale_steps(record.id)
-                else:
-                    # 节点已不在编排中（结构变更被端点拦截后的防御）：按新编排从头跑
-                    print(f"[断点续跑] 起点节点 {self.start_node} 不在编排中，改为全量执行")
-                total_passed = start_idx
 
             terminated = False
             stop_reason = None
@@ -287,14 +223,14 @@ class DagExecutor:
                 if idx < start_idx:
                     continue  # 续跑前缀：已成功，跳过
                 # 取消检查点：这条执行被要求停下（终止接口已把记录标成 terminated）→ 剩余节点
-                # 并入 leftover，同口径统计；汇总经带条件的写入落库，不会盖掉 terminated 和它的原因
-                stop_reason = self._stop_reason(record)
+                # 并入 leftover，同口径统计；结果经带条件的写入落库，不会盖掉 terminated 和它的原因
+                stop_reason = self._stop_reason()
                 if stop_reason:
                     terminated = True
                     leftover = leftover + order[idx:]
                     break
                 step_passed, wait_ms = self._execute_node(
-                    record.id, node_id, nodes_map.get(node_id, {"id": node_id}),
+                    execution_id, node_id, nodes_map.get(node_id, {"id": node_id}),
                     replay=resume_replay if (resume_replay is not None and idx == start_idx) else None)
                 if step_passed:
                     total_passed += 1
@@ -322,119 +258,52 @@ class DagExecutor:
                 total_failed += len(leftover)
 
             if terminated:
-                record.status = "terminated"
-                record.summary = {
+                status = "terminated"
+                summary = {
                     "total": total_passed + total_failed, "passed": total_passed,
                     "failed": total_failed, "leftover": leftover, "error": stop_reason,
                 }
             else:
-                record.status = "failed" if total_failed > 0 else "success"
-                record.summary = {
+                status = "failed" if total_failed > 0 else "success"
+                summary = {
                     "total": total_passed + total_failed,
                     "passed": total_passed,
                     "failed": total_failed,
                     "leftover": leftover,
                 }
             if self._contract_gaps:
-                record.summary["contract_gaps"] = self._contract_gaps
+                summary["contract_gaps"] = self._contract_gaps
         except Exception as e:
-            error_msg = str(e)
-            record.status = "failed"
-            record.summary = {"total": total_passed + total_failed, "passed": total_passed, "failed": total_failed, "error": error_msg}
+            status = "failed"
+            summary = {"total": total_passed + total_failed, "passed": total_passed, "failed": total_failed,
+                       "error": str(e)}
             if self._contract_gaps:
-                record.summary["contract_gaps"] = self._contract_gaps
+                summary["contract_gaps"] = self._contract_gaps
         finally:
+            ended_at = datetime.now()
             waits.release()     # 取消信号随这条执行结束解绑（线程不复用，留着也只是脏状态）
-            record.ended_at = datetime.now()
-            self._finalize(record)
-            # 用例列表「最近执行」回写（统计列，失败静默不影响收尾）
-            touch_case_last_exec(self.db, record)
-            if self.db_client:
-                try:
-                    self.db_client.close()
-                except Exception as e:
-                    print(f"[资源清理] DBClient 关闭失败（忽略）: {e}")
+            self._close_resources()
+        return ExecutionOutcome(status=status, summary=summary, ended_at=ended_at)
+
+    def _close_resources(self) -> None:
+        """关掉这条执行用过的连接：业务库连接、HTTP 会话（含跨系统节点各自的）。
+        关不掉只记日志，不影响已经算出来的结果"""
+        closers = []
+        if self.db_client:
+            closers.append(("DBClient", self.db_client.close))
+        if self.http_client and self.http_client.session:
             # 关闭 HTTP session，避免连续执行多个用例时连接池累积导致后续请求超时
-            if self.http_client and self.http_client.session:
-                try:
-                    self.http_client.session.close()
-                except Exception as e:
-                    print(f"[资源清理] HTTP session 关闭失败（忽略）: {e}")
-            # 跨系统节点的独立运行时（若曾构建）：session 与 DB 连接同样关闭
-            for _eid, (_e, _client, _db) in getattr(self, "_extra_runtimes", {}).items():
-                if _db:
-                    try:
-                        _db.close()
-                    except Exception as e:
-                        print(f"[资源清理] 节点环境 #{_eid} DBClient 关闭失败（忽略）: {e}")
-                if _client and _client.session:
-                    try:
-                        _client.session.close()
-                    except Exception as e:
-                        print(f"[资源清理] 节点环境 #{_eid} HTTP session 关闭失败（忽略）: {e}")
-            # 发送执行通知（取数与门控都在 notifier，见其模块注释）
-            if getattr(record, "plan_id", None):
-                # 方案成员不逐条通知：plan_executor 收尾发一条方案聚合通知（combo 看门狗/chain 链尾）
-                print("[通知发送] 跳过逐条通知：方案执行由方案聚合通知汇总发送")
-            elif self.suppress_notify:
-                print("[通知发送] 跳过逐条通知：数据驱动批量执行由聚合器汇总发送")
-            else:
-                send_notify(self.db, self.env, self.case, record)
-        return record
-
-    # ---------- 单节点执行 ----------
-    def _prune_stale_steps(self, execution_id: int) -> int:
-        """断点续跑前清理旧记录：首个非成功步骤起的所有步骤（含其断言）删除。
-
-        失败即停语义下通常只有一条失败记录；多次续跑/人工标记失败场景下，
-        首个非成功之后可能残留上次续跑段的 success 步骤（exec 1571：僵尸
-        步骤与新重跑步骤并存致报告重复）——它们将被本次重跑覆盖，一并删除。
-        ORM 逐条 delete 走 cascade 清掉关联 AssertionRecord，避免批量 delete
-        绕过级联留孤儿。
-        """
-        steps = (self.db.query(models.StepRecord)
-                 .filter(models.StepRecord.execution_id == execution_id)
-                 .order_by(models.StepRecord.id).all())
-        removed = 0
-        stale = False
-        for s in steps:
-            stale = stale or s.status != "success"
-            if stale:
-                self.db.delete(s)
-                removed += 1
-        if removed:
-            self.db.commit()
-        return removed
-
-    def _pick_resume_replay(self, execution_id: int, node_id: str) -> SimpleNamespace | None:
-        """续跑起点的响应快照提取：上次失败仅因提取/断言（请求层已成功）时，
-        返回响应快照供本次仅重跑提取/断言；请求层失败（组装失败/HTTP 错误/
-        业务码失败/超时）返回 None——仍需真实重发。
-
-        判定口径：响应码 2xx/3xx 且响应体 dict 不含 error 键（请求层失败时
-        步骤响应体固定为 {"error": 原因}，见 _execute_node 各失败分支）。
-        """
-        s = (self.db.query(models.StepRecord)
-             .filter(models.StepRecord.execution_id == execution_id,
-                     models.StepRecord.node_id == node_id,
-                     models.StepRecord.status != "success")
-             .order_by(models.StepRecord.id.desc())
-             .first())
-        if not s:
-            return None
-        rb = s.response_body
-        if isinstance(rb, str):
+            closers.append(("HTTP session", self.http_client.session.close))
+        for env_id, (_env, client, db_client) in getattr(self, "_extra_runtimes", {}).items():
+            if db_client:
+                closers.append((f"节点环境 #{env_id} DBClient", db_client.close))
+            if client and client.session:
+                closers.append((f"节点环境 #{env_id} HTTP session", client.session.close))
+        for what, close in closers:
             try:
-                rb = json.loads(rb)
-            except Exception:
-                rb = None
-        ok_status = isinstance(s.response_status, int) and 200 <= s.response_status < 400
-        if not (ok_status and isinstance(rb, dict) and "error" not in rb):
-            return None
-        return SimpleNamespace(response_body=rb, response_status=s.response_status,
-                               response_time_ms=s.response_time_ms or 0,
-                               request_headers=s.request_headers or {},
-                               request_body=s.request_body or {})
+                close()
+            except Exception as e:
+                logger.warning("[资源清理] %s 关闭失败（忽略）: %s", what, e)
 
     def _resolve_node_config(self, node_id: str):
         """节点结构配置：快照里这个节点的 CaseNodeConfig（开跑那一刻的值，编排唯一来源）。
@@ -580,7 +449,7 @@ class DagExecutor:
         # 无配置或无接口定义 → 产出失败事件
         if not api:
             label = node.get("data", {}).get("label") if isinstance(node.get("data"), dict) else node_id
-            self.sink.record_step(self._step_event(
+            self.io.record_step(self._step_event(
                 execution_id, node_id, label, "", "", started_at, config,
                 response_body={"error": "节点未绑定接口或配置缺失"},
             ))
@@ -592,7 +461,7 @@ class DagExecutor:
             node_env, node_client, node_db = self._resolve_node_runtime(config, api)
         except Exception as e:
             label = node.get("data", {}).get("label") if isinstance(node.get("data"), dict) else node_id
-            self.sink.record_step(self._step_event(
+            self.io.record_step(self._step_event(
                 execution_id, node_id, label, "", "", started_at, config,
                 response_body={"error": f"节点环境解析/登录失败: {self._pretty_err(str(e))}"},
             ))
@@ -614,7 +483,7 @@ class DagExecutor:
             extracted, assertion_results, tail_passed = self._extract_and_assert(
                 node_id, config, response_data, status_code, elapsed, db_client=node_db,
                 cipher_ctx=cipher_ctx)
-            self.sink.record_step(self._step_event(
+            self.io.record_step(self._step_event(
                 execution_id, node_id, api.name, api.path, api.method, started_at, config,
                 request_headers=headers, request_body=body,
                 response_status=status_code, response_body=response_data,
@@ -635,7 +504,7 @@ class DagExecutor:
                                     base_headers=node_client.headers,
                                     db_client=node_db)
         except Exception as e:
-            self.sink.record_step(self._step_event(
+            self.io.record_step(self._step_event(
                 execution_id, node_id, api.name, api.path, api.method, started_at, config,
                 response_body={"error": f"请求组装/前置处理失败: {self._pretty_err(str(e))}"},
             ))
@@ -694,8 +563,8 @@ class DagExecutor:
             step_passed = (err is None) and tail_passed
             break
 
-        # 5. 产出步骤事件（落库/收集交给 sink）
-        self.sink.record_step(self._step_event(
+        # 5. 产出步骤事件（落库 / 收集交给出口）
+        self.io.record_step(self._step_event(
             execution_id, node_id, api.name, api.path, api.method, started_at, config,
             request_headers=headers, request_body=body,
             response_status=status_code,

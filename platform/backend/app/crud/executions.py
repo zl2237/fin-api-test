@@ -5,8 +5,14 @@ router 只管 HTTP 语义与触发后台执行；记录创建/批量创建/清�
 
 状态（重构路线图批次 3）：queued（已受理、排队中）→ running（执行中）→ success / failed；
 另有 terminated（用户终止）、interrupted（进程重启或停机时被中断，可续跑）。
+
+一条执行在运行时的状态流转也在这里（排队结束 → 开跑 → 收尾，断点续跑前的清理与取材）：
+每个函数一个短事务、写成带条件的 UPDATE，由 runtime/execution.py 按阶段调用。
 """
+import json
 from datetime import datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -68,14 +74,15 @@ def running_execution_of(db: Session, case_id: int) -> models.ExecutionRecord | 
 
 
 def ensure_case_not_running(db: Session, case_id: int, what: str = "保存") -> None:
-    """执行中的用例禁止改编排/数据集（运行线程读的是库内配置，改了会串版本）。
+    """执行中的用例禁止改编排/数据集。执行读的是开跑前的配置快照，此时保存不会影响正在跑的
+    那一条——拦着是因为报告会和当前配置对不上，续跑时又要按新配置重新组装请求。
     命中抛 ValueError，由路由层转 409 提示。"""
     rec = running_execution_of(db, case_id)
     if rec:
         rid = f"#{rec.id}" if rec.id else ""
         raise ValueError(
-            f"用例正在执行中{rid}，为避免运行与编辑串版本，{what}已被阻止；"
-            f"请等执行结束，或到执行记录中手动终止后再保存")
+            f"用例正在执行中{rid}：执行读的是开跑时的配置，此时保存会让报告和当前配置对不上，"
+            f"{what}已被阻止；请等执行结束，或到执行记录中手动终止后再保存")
 
 
 def cleanup_old_records(db: Session, cutoff: datetime) -> int:
@@ -218,6 +225,128 @@ def claim_for_resume(db: Session, record_id: int) -> bool:
                        synchronize_session=False))
     db.commit()
     return bool(changed)
+
+
+# ---- 一条执行在运行时的状态流转（runtime/execution.py 调用；每个函数一个短事务） ----
+
+def begin_execution(db: Session, execution_id: int) -> bool:
+    """排队结束、真正开跑：queued → running，耗时起点写现在，立即提交（列表页马上从「排队中」
+    变成「执行中」）。返回这条执行要不要继续：排队期间被终止的记录不再执行；记录已不存在也不继续。
+    执行主管关着时记录一建就是 running，照常执行。
+
+    写成带条件的 UPDATE（只改仍在排队中的行），并按实际改了几行来定：工作线程拿到执行之后、
+    落「执行中」之前，终止接口 / 停机可能已经先写了终态——无条件写入会把它顶掉，
+    接口回了「已终止」、执行却照常跑完。"""
+    changed = (db.query(models.ExecutionRecord)
+               .filter(models.ExecutionRecord.id == execution_id,
+                       models.ExecutionRecord.status == "queued")
+               .update({"status": "running", "started_at": datetime.now()}, synchronize_session=False))
+    if changed:
+        db.commit()
+        return True
+    status = (db.query(models.ExecutionRecord.status)
+              .filter(models.ExecutionRecord.id == execution_id).scalar())
+    db.rollback()
+    return bool(status == "running")
+
+
+def mark_execution_started(db: Session, execution_id: int, fingerprint: str) -> None:
+    """真正开始执行的这一刻写耗时起点和编排结构指纹（只改仍在执行中的行）。
+
+    耗时不包含排队等待（旧做法下串行批次里排在后面的记录，一建就是提交时刻）。指纹从开跑起
+    就在记录上：第一步还没落库就被停机打断的，续跑也找得到结构依据（续跑入口要求记录带指纹）"""
+    (db.query(models.ExecutionRecord)
+     .filter(models.ExecutionRecord.id == execution_id, models.ExecutionRecord.status == "running")
+     .update({"started_at": datetime.now(), "orchestration_fingerprint": fingerprint},
+             synchronize_session=False))
+    db.commit()
+
+
+def write_outcome(db: Session, execution_id: int, status: str, summary: dict, ended_at: datetime) -> bool:
+    """执行收尾：把结果写进记录，返回是否写进去了。
+
+    只在记录仍未结束时写：终止接口、优雅停机可能已经先写了 terminated / interrupted（各带原因），
+    不能被这里的结果覆盖。例外是执行途中自己看到了终止：那时交上来的就是 terminated，
+    要把「执行到哪」的统计补进那条记录（审计 REL-10）。
+
+    条件写「仍未结束」而不是「等于读到的状态」：UPDATE 读的是最新提交的版本，
+    不受本会话旧快照的影响"""
+    allowed = ACTIVE_STATUSES + (("terminated",) if status == "terminated" else ())
+    changed = (db.query(models.ExecutionRecord)
+               .filter(models.ExecutionRecord.id == execution_id,
+                       models.ExecutionRecord.status.in_(allowed))
+               .update({"status": status, "summary": summary, "ended_at": ended_at},
+                       synchronize_session=False))
+    db.commit()
+    return bool(changed)
+
+
+# ---- 断点续跑前对旧步骤的清理与取材 ----
+
+def node_bindings_of(db: Session, case_id: int) -> list[tuple[str, Any]]:
+    """用例各节点配置行的结构级绑定 (node_id, api_id)，按行、不去重——续跑前重算编排结构指纹的输入
+    （无配置节点 api_id=None）。开跑前读快照时写进报告的指纹用的是同一批行、同一个式子
+    （runtime/snapshot.py 的 bindings）：两边必须逐字同口径，否则报告里存的指纹对不上、续跑被拒"""
+    return [(row.node_id, row.api_id) for row in
+            db.query(models.CaseNodeConfig).filter(models.CaseNodeConfig.case_id == case_id).all()]
+
+
+def prune_steps_from_first_unfinished(db: Session, execution_id: int) -> int:
+    """断点续跑清理旧步骤：首个非成功步骤起的所有步骤（含其断言）删除，返回删除条数。不提交。
+
+    调用方是 runtime/persistence.py 的 ResumingStore：清旧步骤和落这一轮的第一步在同一个事务里——
+    新步骤没落成，旧步骤就还在，报告仍找得到续跑的起点。
+
+    失败即停语义下通常只有一条失败记录；多次续跑 / 人工标记失败场景下，首个非成功之后
+    可能残留上次续跑段的 success 步骤（僵尸步骤与新重跑步骤并存致报告重复）——
+    它们将被本次重跑覆盖，一并删除。
+    ORM 逐条 delete 走 cascade 清掉关联 AssertionRecord，避免批量 delete 绕过级联留孤儿。
+    """
+    steps = (db.query(models.StepRecord)
+             .filter(models.StepRecord.execution_id == execution_id)
+             .order_by(models.StepRecord.id).all())
+    removed = 0
+    stale = False
+    for step in steps:
+        stale = stale or step.status != "success"
+        if stale:
+            db.delete(step)
+            removed += 1
+    db.flush()
+    return removed
+
+
+def replay_snapshot_for(db: Session, execution_id: int, node_id: str):
+    """续跑起点的响应快照（response_body / response_status / response_time_ms / request_headers /
+    request_body）；没有可用的快照返回 None。
+
+    上次失败仅因提取 / 断言（请求层已成功）时，续跑用这份快照重跑提取和断言、不重发请求；
+    请求层失败（组装失败 / HTTP 错误 / 业务码失败 / 超时）返回 None——仍需真实重发。
+
+    判定口径：响应码 2xx/3xx 且响应体 dict 不含 error 键（请求层失败时步骤响应体
+    固定为 {"error": 原因}，见 DagExecutor._execute_node 各失败分支）。
+    """
+    step = (db.query(models.StepRecord)
+            .filter(models.StepRecord.execution_id == execution_id,
+                    models.StepRecord.node_id == node_id,
+                    models.StepRecord.status != "success")
+            .order_by(models.StepRecord.id.desc())
+            .first())
+    if not step:
+        return None
+    body = step.response_body
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except Exception:
+            body = None
+    ok_status = isinstance(step.response_status, int) and 200 <= step.response_status < 400
+    if not (ok_status and isinstance(body, dict) and "error" not in body):
+        return None
+    return SimpleNamespace(response_body=body, response_status=step.response_status,
+                           response_time_ms=step.response_time_ms or 0,
+                           request_headers=step.request_headers or {},
+                           request_body=step.request_body or {})
 
 
 def touch_case_last_exec(db: Session, record: models.ExecutionRecord) -> None:

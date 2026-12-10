@@ -48,7 +48,7 @@ def _retry_executor(retry_count: int, interval: int = 1):
     env = SimpleNamespace(variables={}, timeout=5,
                           node_retry_count=retry_count, node_retry_interval=interval)
     sink = MemorySink()
-    ex = _executor({"n1": _config(api_id=10)}, {10: _api()}, env=env, sink=sink)
+    ex = _executor({"n1": _config(api_id=10)}, {10: _api()}, env=env, io=sink)
     return ex, sink
 
 
@@ -149,7 +149,7 @@ class TestNodeRetry:
         env = SimpleNamespace(variables={}, timeout=5,
                               node_retry_count=3, node_retry_interval=1)
         sink = MemorySink()
-        ex = _executor({"n1": config}, {10: _api()}, env=env, sink=sink)
+        ex = _executor({"n1": config}, {10: _api()}, env=env, io=sink)
         ex.http_client = FlakyHttpClient(fail_times=0, response={"code": 200})
 
         passed, _ = ex._execute_node(100, "n1", {"id": "n1"})
