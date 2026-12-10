@@ -1982,7 +1982,11 @@ export interface paths {
         /** Update File */
         put: operations["update_file_api_files__file_id__put"];
         post?: never;
-        /** Delete File */
+        /**
+         * Delete File
+         * @description 删一份引用。还有副本时只减计数（消息里说还剩几份）；最后一份删掉时记录消失，
+         *     物理文件在没有别的项目再用它时一并删除
+         */
         delete: operations["delete_file_api_files__file_id__delete"];
         options?: never;
         head?: never;
@@ -2041,7 +2045,8 @@ export interface paths {
         /**
          * Batch Delete Files
          * @description 按条件批量删除（AND 组合）。dry_run=True 仅返回命中数与样例（预览）；
-         *     执行删除走与单删相同的引用计数语义（ref_count-1，归零才清物理文件）。
+         *     执行删除走与单删相同的引用计数语义：还有副本的只减一份副本（decremented），
+         *     没有副本的删记录（deleted）。physical_removed 是真正从磁盘删掉的文件数。
          *     至少需要一个过滤条件，防止误清整个项目。
          */
         post: operations["batch_delete_files_api_files_batch_delete_post"];
@@ -2080,7 +2085,10 @@ export interface paths {
         /** Update Category */
         put: operations["update_category_api_file_categories__category_id__put"];
         post?: never;
-        /** Delete Category */
+        /**
+         * Delete Category
+         * @description 删除分类，连同子分类。分类里（含子分类）还有文件时拒绝（409）。
+         */
         delete: operations["delete_category_api_file_categories__category_id__delete"];
         options?: never;
         head?: never;

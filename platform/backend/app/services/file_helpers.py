@@ -2,9 +2,12 @@
 
 提取到独立模块便于单元测试，避免测试时触发 FastAPI 路由装饰器加载。
 """
+import logging
 from pathlib import Path
 
 from ..core.settings import settings
+
+logger = logging.getLogger(__name__)
 
 # 上传根目录：默认 backend/uploads，可通过 .env 的 UPLOAD_ROOT 覆盖
 UPLOAD_ROOT = settings.upload_root
@@ -60,5 +63,5 @@ def remove_physical_files(storage_paths: list[str]) -> int:
                 physical.unlink()
                 removed += 1
         except Exception as e:  # noqa: BLE001
-            print(f"[文件清理] 删除物理文件失败（忽略）: {storage_path}: {e}")
+            logger.warning("[文件清理] 删除物理文件失败（忽略）: %s: %s", storage_path, e)
     return removed

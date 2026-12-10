@@ -212,7 +212,7 @@
     <!-- 批量删除弹窗：多条件组合 → 预览命中 → 确认删除（引用计数安全，与 UI 平台同款） -->
     <el-dialog v-model="batchDel.visible" title="批量删除" width="620px" align-center :close-on-click-modal="false">
       <div class="batch-del-tip">
-        条件为「与」组合且至少一项；建议先「预览匹配」再删，仍有副本引用的文件不会物理删除
+        条件为「与」组合且至少一项；建议先「预览匹配」再删。有副本的文件每执行一次删一份副本
       </div>
       <el-form label-width="90px">
         <el-form-item label="文件 ID">
@@ -435,7 +435,7 @@ async function saveCategory() {
 async function confirmDeleteCategory(cat: GroupTreeNode) {
   try {
     await ElMessageBox.confirm(
-      `确认删除分类「${cat.name}」？子分类和文件会一并删除，此操作不可恢复`,
+      `确认删除分类「${cat.name}」？它的子分类会一并删除；分类里（含子分类）还有文件时不会删除`,
       '删除分类',
       { type: 'warning', confirmButtonText: '删除' },
     )
@@ -591,18 +591,17 @@ async function saveRename() {
 
 async function confirmDeleteFile(file: TestFile) {
   try {
-    // ref_count 是同内容重复上传的去重计数（同项目同 sha256 再传 +1），非用例引用：
-    // 普通文件删除即清物理文件；重复上传过的只在计数归零时才清，避免误删同内容副本
+    // ref_count 是同一份内容重复上传的计数：删除删的是一份，副本删完文件才从列表里消失
     const consequence = (file.ref_count ?? 1) > 1
-      ? `相同内容的文件还有 ${file.ref_count - 1} 份副本，物理文件将保留至副本全部删除`
-      : '文件将同时从服务器删除'
+      ? `这份内容上传过 ${file.ref_count} 次，每删一次去掉一份；副本全部删完，文件才会从列表里消失`
+      : '文件将从服务器删除，此操作不可恢复'
     await ElMessageBox.confirm(
-      `确认删除「${file.name}」？${consequence}，此操作不可恢复`,
+      `确认删除「${file.name}」？${consequence}`,
       '删除文件',
       { type: 'warning', confirmButtonText: '删除' },
     )
-    await fileApi.remove(file.id)
-    ElMessage.success('已删除')
+    const res = await fileApi.remove(file.id)
+    ElMessage.success(res.message || '已删除')
     await loadFiles()
   } catch (e: any) {
     if (e !== 'cancel') ElMessage.error(e.message || '删除失败')
@@ -683,7 +682,7 @@ async function confirmBatchDelete() {
   if (!count) return
   try {
     await ElMessageBox.confirm(
-      `确认删除匹配的 ${count} 个文件？内容仍有副本时物理文件保留，此操作不可恢复`,
+      `确认删除匹配的 ${count} 个文件？有副本的每次删一份，副本删完才会从列表里消失；没有副本的直接删除，此操作不可恢复`,
       '批量删除',
       { type: 'warning', confirmButtonText: '删除' },
     )
@@ -691,7 +690,8 @@ async function confirmBatchDelete() {
   batchDel.loading = true
   try {
     const res = await fileApi.batchDelete(buildBatchDeletePayload(false))
-    ElMessage.success(`已删除 ${res.deleted ?? 0} 个文件`)
+    const left = res.decremented ? `，${res.decremented} 个还有副本（再执行一次可继续删除）` : ''
+    ElMessage.success(`已删除 ${res.deleted ?? 0} 个文件${left}`)
     batchDel.visible = false
     await loadFiles()
   } catch (e: any) {

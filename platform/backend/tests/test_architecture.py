@@ -35,9 +35,7 @@ OUTSIDE_REPO_MODULES = frozenset({"api", "config", "data", "db", "flows", "run",
 PRINT_BASELINE = {
     "app/crud/executions.py": 1,
     "app/main.py": 2,  # 只剩初始管理员口令那两行：有意直接打印，不进日志
-    "app/routers/files.py": 2,
     "app/services/dataset_service.py": 1,
-    "app/services/file_helpers.py": 1,
     "app/services/request_sender.py": 1,
 }
 DELAYED_IMPORT_BASELINE = {
@@ -75,7 +73,6 @@ ORM_WRITE_BASELINE = {
     "app/routers/auth.py": 2,
     "app/routers/datasets.py": 1,
     "app/routers/environments.py": 2,
-    "app/routers/files.py": 2,
     "app/routers/operation_logs.py": 2,
     "app/routers/plans.py": 12,
     "app/routers/schedules.py": 9,

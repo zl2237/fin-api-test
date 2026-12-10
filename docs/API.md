@@ -125,8 +125,8 @@ CRUD + `GET /map`（key→中文映射，配置界面标签用）+ `POST /batch`
 | POST | /upload | 上传（multipart，内容寻址落盘） |
 | GET | / 、/{id} | 文件列表 / 元信息 |
 | GET | /{id}/download 、/{id}/preview | 下载 / 预览（匿名） |
-| PUT/DELETE | /{id} | 重命名 / 删除 |
-| POST | /batch-delete | 批量删除（条件组合 + 预览 + 引用计数安全：被数据集 file 字段引用的文件拒绝删除） |
+| PUT/DELETE | /{id} | 重命名 / 删除（删的是一份引用：有副本的只减计数） |
+| POST | /batch-delete | 批量删除（条件组合 + 预览；与单删同一语义，返回删掉的记录数、只减了一份副本的记录数、真正删掉的物理文件数） |
 | CRUD | /api/file-categories | 分类管理 |
 
 ## 操作日志 /api/operation-logs

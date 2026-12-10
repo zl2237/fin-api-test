@@ -1,12 +1,16 @@
-"""文件中心路由：文件上传/下载/预览/重命名/删除 + 分类 CRUD
+"""文件中心路由：文件上传 / 列表 / 详情 / 下载 / 预览 / 改名改分类 / 删除 / 批量删除 + 分类 CRUD。
 
 存储约定：
 - 物理目录：{UPLOAD_ROOT}/files/{sha256前2位}/{sha256}（默认 backend/uploads/files）
-- 去重：同项目同 sha256 复用物理文件，ref_count 累加
-- 删除：ref_count - 1，归零时删除物理文件
+- 去重：同项目同 sha256 复用物理文件，引用计数 +1
+- 删除：删的是一份引用。计数大于 1 时只减计数；最后一份删掉时删记录，
+  物理文件要到全库再没有记录指向它时才删（别的项目还留着同一份内容的记录时保留）
 - 预览：图片/PDF 直接流式返回，其他类型仅下载
+
+路由只解析入参、调 crud、动磁盘；数据库的读写都在 crud/files_center.py。
 """
 import hashlib
+import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -23,8 +27,13 @@ from ..services.file_helpers import (
     is_previewable as _is_previewable,
 )
 from ..services.file_helpers import (
+    remove_physical_files as _remove_physical_files,
+)
+from ..services.file_helpers import (
     resolve_physical_path as _resolve_physical_path,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/files", tags=["文件中心"])
 
@@ -49,38 +58,28 @@ async def upload_file(
         raise HTTPException(400, "文件为空")
 
     sha256 = hashlib.sha256(content).hexdigest()
-    content_type = file.content_type or "application/octet-stream"
     original_name = file.filename or "unnamed"
 
-    # 项目内同 sha256 已存在：ref_count + 1，不重新落盘
+    # 项目内同 sha256 已存在：引用计数 + 1，不重新落盘
     existing = crud.get_file_by_sha256(db, project_id, sha256)
     if existing:
-        existing.ref_count += 1
-        if user is not None:
-            existing.updated_by = user.id
-        db.commit()
-        db.refresh(existing)
+        crud.register_another_copy(db, existing, user.id)
         crud.fill_audit_names(db, existing)
         return existing
 
-    # 落盘
     storage_path = _build_storage_path(sha256)
     physical = _resolve_physical_path(storage_path)
-    physical.parent.mkdir(parents=True, exist_ok=True)
-    if not physical.exists():
-        physical.write_bytes(content)
 
-    obj = crud.create_file_record(
-        db,
-        project_id=project_id,
-        name=original_name,
-        original_name=original_name,
-        content_type=content_type,
-        size=size,
-        sha256=sha256,
-        storage_path=storage_path,
-        category_id=category_id,
-        user_id=user.id,
+    def write_physical():
+        physical.parent.mkdir(parents=True, exist_ok=True)
+        if not physical.exists():             # 别的项目传过同一份内容：物理文件已经在，不重写
+            physical.write_bytes(content)
+
+    # 记录写进事务 → 落盘 → 最后提交：项目 / 分类不对时磁盘上还什么都没写
+    obj = crud.store_upload(
+        db, project_id=project_id, category_id=category_id, name=original_name,
+        content_type=file.content_type or "application/octet-stream", size=size, sha256=sha256,
+        storage_path=storage_path, user_id=user.id, write_physical=write_physical,
     )
     crud.fill_audit_names(db, obj)
     crud.log_operation(db, user, "upload", "file", obj.id, obj.name)
@@ -181,21 +180,23 @@ def delete_file(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
+    """删一份引用。还有副本时只减计数（消息里说还剩几份）；最后一份删掉时记录消失，
+    物理文件在没有别的项目再用它时一并删除"""
     obj = crud.get_file(db, file_id)
     if not obj:
         raise HTTPException(404, "文件不存在")
     name = obj.name
-    storage_path = obj.storage_path
-    deleted_physical = crud.delete_file(db, obj)
-    if deleted_physical:
-        physical = _resolve_physical_path(storage_path)
-        try:
-            if physical.exists():
-                physical.unlink()
-        except Exception as e:
-            print(f"[文件清理] 删除物理文件失败（忽略）: {e}")
+    removal = crud.delete_file(db, obj)
+
+    if removal.copies_left:
+        message, physical_removed = f"已删除 1 份副本（还剩 {removal.copies_left} 份）", False
+    elif removal.physical_path is None:
+        # 记录已经删了，但别的项目还有同一份内容的记录：物理文件留给它
+        message, physical_removed = "已删除；别的项目还在用同一份文件，服务器上的文件保留", False
+    else:
+        message, physical_removed = "已删除", bool(_remove_physical_files([removal.physical_path]))
     crud.log_operation(db, user, "delete", "file", file_id, name)
-    return {"message": "已删除", "physical_removed": deleted_physical}
+    return {"message": message, "physical_removed": physical_removed}
 
 
 # ============ 批量删除（多条件组合：ID/时间/名称/类型/上传人/分类） ============
@@ -206,7 +207,8 @@ def batch_delete_files(
     user: models.User = Depends(get_current_user),
 ):
     """按条件批量删除（AND 组合）。dry_run=True 仅返回命中数与样例（预览）；
-    执行删除走与单删相同的引用计数语义（ref_count-1，归零才清物理文件）。
+    执行删除走与单删相同的引用计数语义：还有副本的只减一份副本（decremented），
+    没有副本的删记录（deleted）。physical_removed 是真正从磁盘删掉的文件数。
     至少需要一个过滤条件，防止误清整个项目。"""
     has_cond = any([data.ids, data.category_id is not None, data.name_contains,
                     data.content_type_prefix, data.created_by is not None,
@@ -224,18 +226,12 @@ def batch_delete_files(
                        for r in rows[:10]],
         }
 
-    result = crud.batch_delete_files(db, rows)
-    for storage_path in result["physical_paths"]:
-        physical = _resolve_physical_path(storage_path)
-        try:
-            if physical.exists():
-                physical.unlink()
-        except Exception as e:  # noqa: BLE001 物理清理失败不阻断批量流程
-            print(f"[文件清理] 删除物理文件失败（忽略）: {e}")
+    result = crud.delete_files(db, rows)
+    physical_removed = _remove_physical_files(result["physical_paths"])
     crud.log_operation(db, user, "delete", "file", 0,
                        f"批量删除 {result['deleted']} 个文件（条件: {data.model_dump(exclude={'project_id'})}）")
-    return {"dry_run": False, "deleted": result["deleted"],
-            "physical_removed": len(result["physical_paths"])}
+    return {"dry_run": False, "deleted": result["deleted"], "decremented": result["decremented"],
+            "physical_removed": physical_removed}
 
 
 # ============ 文件分类 CRUD ============
@@ -287,9 +283,11 @@ def delete_category(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
+    """删除分类，连同子分类。分类里（含子分类）还有文件时拒绝（409）。"""
     obj = crud.get_file_category(db, category_id)
     if not obj:
         raise HTTPException(404, "分类不存在")
-    crud.log_operation(db, user, "delete", "file_category", obj.id, obj.name)
+    category_id, name = obj.id, obj.name
     crud.delete_file_category(db, obj)
+    crud.log_operation(db, user, "delete", "file_category", category_id, name)
     return {"message": "已删除"}

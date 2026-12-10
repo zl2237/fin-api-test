@@ -248,12 +248,34 @@ class TestUpload:
         assert response.json()["code"] == "validation_error"
         assert missing in response.json()["detail"]
 
-    def test_upload_for_a_project_that_does_not_exist_is_refused(self, app_client, project_id):
-        # 已知问题（RISK_BACKLOG DATA-16）：物理文件在记录之前就已落盘，这次拒绝会在磁盘上留下一个没人引用的文件；本用例不看磁盘
+    def test_upload_for_a_project_that_does_not_exist_is_refused(self, app_client, project_id, storage):
+        """项目不存在：拒绝，磁盘上也不留东西。此前物理文件在记录之前就已落盘，这一次拒绝会留下一个
+        没人引用的文件"""
         response = _upload(app_client.client, project_id + 1000, content=PNG)
 
         assert response.status_code == 409
         assert response.json()["code"] == "data_conflict"
+        assert _file_rows(app_client) == [] and _files_on_disk(storage) == []
+
+    def test_uploading_into_a_category_of_another_project_is_refused(self, app_client, project_id, storage):
+        """分类不属于这个项目：拒绝。此前照收——文件挂在了别的项目的分类下，分类树里看不到它"""
+        foreign = _create_category(app_client.client, _other_project(app_client), "别的项目的分类")
+
+        response = _upload(app_client.client, project_id, content=PNG, category_id=foreign["id"])
+
+        assert response.status_code == 400
+        assert response.json() == {"code": "bad_request", "detail": "分类不属于这个项目"}
+        assert _file_rows(app_client) == [] and _files_on_disk(storage) == []
+
+    def test_a_failed_disk_write_leaves_no_record(self, app_client, project_id, monkeypatch):
+        """落盘失败：不留记录（顺序是记录写进事务 → 落盘 → 最后提交）"""
+        def cannot_write(self, content):
+            raise OSError("disk full")
+        monkeypatch.setattr(Path, "write_bytes", cannot_write)
+
+        response = _upload(app_client.client, project_id, content=PNG)
+
+        assert response.status_code == 500
         assert _file_rows(app_client) == []
 
     def test_part_without_a_content_type_is_stored_as_octet_stream(self, app_client, project_id):
@@ -482,6 +504,32 @@ class TestUpdate:
         with app_client.factory() as db:
             assert db.get(models.TestFile, file_id).category_id is None
 
+    def test_assigning_a_category_of_another_project_is_refused(self, app_client, project_id):
+        """分类存在，但属于别的项目：拒绝。此前照收——文件挂到了别的项目的分类下"""
+        client = app_client.client
+        foreign = _create_category(client, _other_project(app_client), "别的项目的分类")["id"]
+        file_id = _upload(client, project_id, content=PNG).json()["id"]
+
+        response = client.put(f"/api/files/{file_id}", json={"category_id": foreign})
+
+        assert response.status_code == 400
+        assert response.json() == {"code": "bad_request", "detail": "分类不属于文件所在的项目"}
+        with app_client.factory() as db:
+            assert db.get(models.TestFile, file_id).category_id is None
+
+    @pytest.mark.parametrize("name", ["", "   ", "x" * 256])
+    def test_a_blank_or_overlong_name_is_refused(self, app_client, project_id, name):
+        """空白名称、超过列宽（255）的名称：拒绝，原名不动。此前空白名称照收，超长的到 MySQL 严格模式下是 500"""
+        client = app_client.client
+        file_id = _upload(client, project_id, content=PNG, name="a.png").json()["id"]
+
+        response = client.put(f"/api/files/{file_id}", json={"name": name})
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == ("文件名最长 255 个字符" if name.strip() else "文件名不能是空白")
+        with app_client.factory() as db:
+            assert db.get(models.TestFile, file_id).name == "a.png"
+
     def test_update_of_an_unknown_file_is_404(self, app_client):
         response = app_client.client.put("/api/files/999999", json={"name": "x.png"})
 
@@ -503,20 +551,48 @@ class TestDelete:
         assert client.get(f"/api/files/{file_id}").status_code == 404
         assert _op_logs(app_client)[-1][:3] == ("delete", file_id, "a.png")
 
-    def test_physical_file_is_kept_while_the_reference_count_is_above_one(self, app_client, project_id, storage):
-        """引用计数未归零：只减计数，不删盘。记录本身这一次就被删掉了（剩下的引用无法再经接口释放），
-        这一点已作为问题上报，这里不锁。"""
+    def test_deleting_one_copy_only_lowers_the_count(self, app_client, project_id, storage):
+        """同一份内容传过两次（引用计数 2）：删一次只减计数，记录和物理文件都留着；
+        最后一份副本删掉时记录才消失、物理文件才清。此前第一次删除就把记录整条删了，
+        物理文件成了没人管的孤儿（审计 DATA-08）"""
         client = app_client.client
         file_id = _upload(client, project_id, content=PNG, name="a.png").json()["id"]
         _upload(client, project_id, content=PNG, name="again.png")  # ref_count → 2
 
-        response = client.delete(f"/api/files/{file_id}")
+        first = client.delete(f"/api/files/{file_id}")
 
-        assert response.status_code == 200
-        assert response.json() == {"message": "已删除", "physical_removed": False}
+        assert first.status_code == 200
+        assert first.json() == {"message": "已删除 1 份副本（还剩 1 份）", "physical_removed": False}
+        assert [(r["id"], r["ref_count"]) for r in _file_rows(app_client)] == [(file_id, 1)]
         assert _files_on_disk(storage) == [f"{_sha(PNG)[:2]}/{_sha(PNG)}"]
 
-    def test_a_failing_physical_cleanup_does_not_fail_the_request(self, app_client, project_id, capsys):
+        last = client.delete(f"/api/files/{file_id}")
+
+        assert last.json() == {"message": "已删除", "physical_removed": True}
+        assert _file_rows(app_client) == [] and _files_on_disk(storage) == []
+
+    def test_deleting_in_one_project_keeps_the_physical_file_another_project_still_uses(
+            self, app_client, project_id, storage):
+        """同一份内容两个项目各有一条记录，物理文件按内容全局共用。项目 A 删掉自己那份：
+        物理文件必须留给项目 B。此前 A 只看自己这一条就删盘——B 里的文件立刻变成「物理文件已丢失」
+        （审计 DATA-08）"""
+        client = app_client.client
+        other_id = _other_project(app_client)
+        mine = _upload(client, project_id, content=PNG, name="a.png").json()["id"]
+        theirs = _upload(client, other_id, content=PNG, name="b.png").json()["id"]
+
+        response = client.delete(f"/api/files/{mine}")
+
+        assert response.status_code == 200
+        assert response.json() == {"message": "已删除；别的项目还在用同一份文件，服务器上的文件保留",
+                                   "physical_removed": False}
+        assert _file_ids(app_client) == [theirs]
+        assert client.get(f"/api/files/{theirs}/download").content == PNG
+        # B 也删掉之后，再没有记录指向这份内容，物理文件这才清掉
+        assert client.delete(f"/api/files/{theirs}").json()["physical_removed"] is True
+        assert _file_rows(app_client) == [] and _files_on_disk(storage) == []
+
+    def test_a_failing_physical_cleanup_does_not_fail_the_request(self, app_client, project_id, caplog):
         client = app_client.client
         file_id = _upload(client, project_id, content=PNG).json()["id"]
         physical = _on_disk(PNG)
@@ -528,7 +604,7 @@ class TestDelete:
 
         assert response.status_code == 200
         assert _file_rows(app_client) == []
-        assert "[文件清理] 删除物理文件失败（忽略）" in capsys.readouterr().out
+        assert "[文件清理] 删除物理文件失败（忽略）" in caplog.text
 
 
 class TestBatchDelete:
@@ -566,7 +642,7 @@ class TestBatchDelete:
         })
 
         assert response.status_code == 200, response.text
-        assert response.json() == {"dry_run": False, "deleted": 1, "physical_removed": 1}
+        assert response.json() == {"dry_run": False, "deleted": 1, "decremented": 0, "physical_removed": 1}
         # f2 的上传人不同、f4 的分类不同、f3 类型不同、g1 在别的项目：都不动
         assert _file_ids(app_client) == [batch.f2, batch.f3, batch.f4, batch.g1]
         assert len(_files_on_disk(storage)) == 4
@@ -580,7 +656,7 @@ class TestBatchDelete:
             "project_id": batch.a, "ids": [batch.f1, batch.f3, batch.g1, 999999], "dry_run": False})
 
         assert response.status_code == 200, response.text
-        assert response.json() == {"dry_run": False, "deleted": 2, "physical_removed": 2}
+        assert response.json() == {"dry_run": False, "deleted": 2, "decremented": 0, "physical_removed": 2}
         assert _file_ids(app_client) == [batch.f2, batch.f4, batch.g1]
         # 别的项目的文件照常可下载
         assert app_client.client.get(f"/api/files/{batch.g1}/download").content == PDF + b"9"
@@ -594,8 +670,8 @@ class TestBatchDelete:
         assert {s["id"] for s in response.json()["sample"]} == {batch.f3, batch.f4}
         assert len(_file_rows(app_client)) == 5
 
-    def test_physical_removed_counts_only_files_whose_references_reached_zero(self, app_client, project_id, storage):
-        # 已知问题（RISK_BACKLOG DATA-08）：引用计数还大于 0 的记录也一并删掉了，物理文件从此没人管；这里只断言返回值，不代表应该如此
+    def test_a_file_with_copies_only_loses_one_copy_per_run(self, app_client, project_id, storage):
+        """与单删同一语义：还有副本的只减计数，记录留在列表里；没有副本的删记录、清物理文件"""
         client = app_client.client
         shared = _upload(client, project_id, content=PNG, name="shared.png").json()["id"]
         _upload(client, project_id, content=PNG, name="again.png")  # ref_count → 2
@@ -606,20 +682,39 @@ class TestBatchDelete:
             "project_id": project_id, "ids": [shared, *singles], "dry_run": False})
 
         assert response.status_code == 200, response.text
-        assert response.json() == {"dry_run": False, "deleted": 3, "physical_removed": 2}
-        assert _file_rows(app_client) == []
-        assert _files_on_disk(storage) == [f"{_sha(PNG)[:2]}/{_sha(PNG)}"]  # 引用未归零的那份留在盘上
+        assert response.json() == {"dry_run": False, "deleted": 2, "decremented": 1, "physical_removed": 2}
+        assert [(r["id"], r["ref_count"]) for r in _file_rows(app_client)] == [(shared, 1)]
+        assert _files_on_disk(storage) == [f"{_sha(PNG)[:2]}/{_sha(PNG)}"]
+
+        again = client.post("/api/files/batch-delete",
+                            json={"project_id": project_id, "ids": [shared], "dry_run": False})
+
+        assert again.json() == {"dry_run": False, "deleted": 1, "decremented": 0, "physical_removed": 1}
+        assert _file_rows(app_client) == [] and _files_on_disk(storage) == []
+
+    def test_a_physical_file_another_project_still_uses_is_left_alone(self, app_client, project_id, storage):
+        """别的项目还有同一份内容的记录：物理文件不能删"""
+        client = app_client.client
+        other_id = _other_project(app_client)
+        mine = _upload(client, project_id, content=PNG).json()["id"]
+        _upload(client, other_id, content=PNG)
+
+        response = client.post("/api/files/batch-delete",
+                               json={"project_id": project_id, "ids": [mine], "dry_run": False})
+
+        assert response.json() == {"dry_run": False, "deleted": 1, "decremented": 0, "physical_removed": 0}
+        assert _files_on_disk(storage) == [f"{_sha(PNG)[:2]}/{_sha(PNG)}"]
 
     def test_matching_nothing_deletes_nothing(self, app_client, batch):
         response = app_client.client.post("/api/files/batch-delete", json={
             "project_id": batch.a, "name_contains": "no-such-file", "dry_run": False})
 
         assert response.status_code == 200
-        assert response.json() == {"dry_run": False, "deleted": 0, "physical_removed": 0}
+        assert response.json() == {"dry_run": False, "deleted": 0, "decremented": 0, "physical_removed": 0}
         assert len(_file_rows(app_client)) == 5
 
-    def test_a_failing_physical_cleanup_does_not_stop_the_batch(self, app_client, batch, capsys):
-        # 已知问题（RISK_BACKLOG DATA-16）：physical_removed 数的是「该删的」而不是「删掉的」——删除失败被容忍时也计入，数值会偏大
+    def test_a_failing_physical_cleanup_does_not_stop_the_batch(self, app_client, batch, caplog):
+        """删不掉的那一个只跳过；physical_removed 数的是真正删掉的（此前数的是「该删的」，会偏大）"""
         physical = _on_disk(PDF)
         physical.unlink()
         physical.mkdir()
@@ -629,9 +724,9 @@ class TestBatchDelete:
             "project_id": batch.a, "ids": [batch.f1, batch.f2], "dry_run": False})
 
         assert response.status_code == 200, response.text
-        assert response.json() == {"dry_run": False, "deleted": 2, "physical_removed": 2}
+        assert response.json() == {"dry_run": False, "deleted": 2, "decremented": 0, "physical_removed": 1}
         assert _file_ids(app_client) == [batch.f3, batch.f4, batch.g1]
-        assert "[文件清理] 删除物理文件失败（忽略）" in capsys.readouterr().out
+        assert "[文件清理] 删除物理文件失败（忽略）" in caplog.text
 
     @pytest.mark.parametrize("payload", [
         {},
@@ -717,7 +812,33 @@ class TestCategories:
         assert _category_ids(app_client) == [unrelated]
         assert client.delete(f"/api/file-categories/{child}").status_code == 404
 
+    def test_an_overlong_category_name_and_a_missing_parent_are_refused(self, app_client, project_id):
+        """名称超过列宽（100）的不要——到 MySQL 严格模式下会是 500；上级不存在由外键拦（409）"""
+        client = app_client.client
+        category_id = _create_category(client, project_id, "证件")["id"]
+
+        created = client.post("/api/file-categories", json={"project_id": project_id, "name": "长" * 101})
+        renamed = client.put(f"/api/file-categories/{category_id}", json={"name": "长" * 101})
+        orphan = client.post("/api/file-categories",
+                            json={"project_id": project_id, "name": "没爹的", "parent_id": 999999})
+
+        assert (created.status_code, created.json()["detail"]) == (400, "分类名称最长 100 个字符")
+        assert (renamed.status_code, renamed.json()["detail"]) == (400, "分类名称最长 100 个字符")
+        assert orphan.status_code == 409 and orphan.json()["code"] == "data_conflict"
+        assert _category_ids(app_client) == [category_id]
+
+    @pytest.mark.parametrize("blank", ["", "   "])
+    def test_a_blank_category_name_is_refused(self, app_client, project_id, blank):
+        client = app_client.client
+        created = client.post("/api/file-categories", json={"project_id": project_id, "name": blank})
+        assert (created.status_code, created.json()["detail"]) == (400, "分类名称不能是空白")
+        category_id = _create_category(client, project_id, "证件")["id"]
+        renamed = client.put(f"/api/file-categories/{category_id}", json={"name": blank})
+        assert (renamed.status_code, renamed.json()["detail"]) == (400, "分类名称不能是空白")
+        assert _category_ids(app_client) == [category_id]
+
     def test_a_duplicate_name_under_the_same_parent_is_refused(self, app_client, project_id):
+        """同一个非空上级下重名：数据库唯一约束兜底（创建后并发创建同名的也靠它）"""
         client = app_client.client
         parent = _create_category(client, project_id, "根")["id"]
         leaf = _create_category(client, project_id, "叶", parent_id=parent)["id"]
@@ -734,8 +855,65 @@ class TestCategories:
             ("create", elsewhere.json()["id"], "叶", None, "tester"),
         ]
 
-    def test_deleting_a_category_removes_the_file_records_in_it(self, app_client, project_id):
-        """分类与文件是级联删除关系（model 上 cascade=delete-orphan）：删分类连带删它名下的文件记录。已知问题（RISK_BACKLOG DATA-16）：只删记录、不删物理文件，也没有「分类下还有文件」的占用检查"""
+    def test_a_top_level_name_can_no_longer_be_duplicated(self, app_client, project_id):
+        """两个顶层分类同名：拒绝。唯一约束对空的上级不生效（NULL 互不相等），此前可以建出两个同名的顶层分类"""
+        client = app_client.client
+        _create_category(client, project_id, "证件")
+
+        response = client.post("/api/file-categories", json={"project_id": project_id, "name": "证件"})
+
+        assert response.status_code == 409
+        assert response.json() == {"code": "duplicate", "detail": "分类「证件」已经存在（同一个上级下不能重名）"}
+        assert len(_category_ids(app_client)) == 1
+        assert [log[0] for log in _op_logs(app_client, target_type="file_category")] == ["create"]  # 没记成创建成功
+
+    @pytest.mark.parametrize("victim, fields, taken", [
+        ("leaf", {"name": "兄弟"}, "兄弟"),      # 同一个上级（根）下已经有「兄弟」
+        ("leaf", {"parent_id": None}, "叶"),    # 挪到顶层：顶层已经有「叶」
+        ("root", {"name": "叶"}, "叶"),         # 改成顶层级已有的同名
+    ])
+    def test_renaming_or_moving_into_a_taken_name_is_refused(self, app_client, project_id, victim, fields, taken):
+        """改名、换上级时同样查重：结果会和同一级已有的分类重名就拒绝，分类原样不动"""
+        client = app_client.client
+        _create_category(client, project_id, "叶")                       # 顶层的「叶」
+        root = _create_category(client, project_id, "根")["id"]
+        leaf = _create_category(client, project_id, "叶", parent_id=root)["id"]
+        sibling = _create_category(client, project_id, "兄弟", parent_id=root)["id"]
+        before = {c["id"]: (c["name"], c["parent_id"]) for c in
+                  client.get("/api/file-categories", params={"project_id": project_id}).json()}
+
+        response = client.put(f"/api/file-categories/{leaf if victim == 'leaf' else root}", json=fields)
+
+        assert response.status_code == 409 and response.json()["code"] == "duplicate"
+        assert response.json()["detail"] == f"分类「{taken}」已经存在（同一个上级下不能重名）"
+        after = {c["id"]: (c["name"], c["parent_id"]) for c in
+                 client.get("/api/file-categories", params={"project_id": project_id}).json()}
+        assert after == before and sibling in after
+
+    @pytest.mark.parametrize("which, detail", [
+        ("self", "不能把分类移到它自己或它的子分类下面"),
+        ("child", "不能把分类移到它自己或它的子分类下面"),
+        ("foreign", "父分类不属于同一个项目"),
+    ])
+    def test_a_parent_that_would_break_the_tree_is_refused(self, app_client, project_id, which, detail):
+        """上级不能是自己或自己的子分类（树就断了），也不能是别的项目的分类。此前都照收"""
+        client = app_client.client
+        root = _create_category(client, project_id, "根")["id"]
+        child = _create_category(client, project_id, "叶", parent_id=root)["id"]
+        foreign = _create_category(client, _other_project(app_client), "别的项目的分类")["id"]
+        category_id, parent_id = {"self": (child, child), "child": (root, child), "foreign": (child, foreign)}[which]
+
+        response = client.put(f"/api/file-categories/{category_id}", json={"parent_id": parent_id})
+
+        assert response.status_code == 400 and response.json()["detail"] == detail
+        # 新建时同样：上级是别的项目的分类 → 拒绝
+        created = client.post("/api/file-categories",
+                              json={"project_id": project_id, "name": "新", "parent_id": foreign})
+        assert (created.status_code, created.json()["detail"]) == (400, "父分类不属于同一个项目")
+
+    def test_a_category_that_still_has_files_cannot_be_deleted(self, app_client, project_id, storage):
+        """分类（含子分类）里还有文件：拒绝，文件记录和物理文件都原样留着。此前删分类连带删掉文件记录，
+        物理文件成了孤儿，引用这些文件的入参也随之失效"""
         client = app_client.client
         parent = _create_category(client, project_id, "根")["id"]
         child = _create_category(client, project_id, "叶", parent_id=parent)["id"]
@@ -745,10 +923,19 @@ class TestCategories:
 
         response = client.delete(f"/api/file-categories/{parent}")
 
-        assert response.status_code == 200 and response.json() == {"message": "已删除"}
-        assert _file_ids(app_client) == [loose]
-        for file_id in (in_child, in_parent):
-            assert client.get(f"/api/files/{file_id}").status_code == 404
+        assert response.status_code == 409
+        assert response.json() == {"code": "resource_in_use",
+                                   "detail": "分类「根」或它的子分类里还有 2 个文件，请先把这些文件移走或删除"}
+        assert _file_ids(app_client) == [in_child, in_parent, loose] and len(_files_on_disk(storage)) == 3
+        assert len(_category_ids(app_client)) == 2
+        assert [log[0] for log in _op_logs(app_client, target_type="file_category")] == ["create", "create"]  # 没记成删除
+
+        for file_id in (in_child, in_parent):            # 把文件改成未分类之后，分类就能删了（子分类一并删）
+            assert client.put(f"/api/files/{file_id}", json={"category_id": None}).status_code == 200
+        assert client.delete(f"/api/file-categories/{parent}").status_code == 200
+
+        assert _category_ids(app_client) == [] and _file_ids(app_client) == [in_child, in_parent, loose]
+        assert len(_files_on_disk(storage)) == 3
 
     @pytest.mark.parametrize("method", ["put", "delete"])
     def test_unknown_category_is_404(self, app_client, method):

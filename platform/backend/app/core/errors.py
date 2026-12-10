@@ -44,6 +44,13 @@ class ResourceInUseError(AppError):
     code = "resource_in_use"
 
 
+class DuplicateError(AppError):
+    """和现有记录重复（名称这类业务唯一键）。拦的是数据库唯一约束管不到的重复——比如上级为空时
+    唯一约束不生效。状态码、错误码和约束冲突保持一致"""
+    status_code = 409
+    code = "duplicate"
+
+
 class TriggerSkipped(AppError):
     """「立即执行」这类触发动作没有真的执行：对象当前的状态不允许（已停用、上一轮还没结束）。
 
