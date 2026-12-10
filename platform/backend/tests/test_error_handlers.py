@@ -10,9 +10,15 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DataError, IntegrityError, OperationalError
 
-from app.core.errors import AppError, ResourceInUseError, classify_integrity_error, register_error_handlers
+from app.core.errors import (
+    AppError,
+    ResourceInUseError,
+    classify_data_error,
+    classify_integrity_error,
+    register_error_handlers,
+)
 from app.core.logging import RequestContextFilter, RequestContextMiddleware, TextFormatter
 
 
@@ -80,6 +86,26 @@ def _client() -> TestClient:
     def other_integrity():
         raise _db_error(IntegrityError, "something else went wrong")
 
+    @api.get("/api/mysql-too-long")
+    def mysql_too_long():
+        raise _db_error(DataError, "(1406, \"Data too long for column 'name' at row 1\")")
+
+    @api.get("/api/mysql-out-of-range")
+    def mysql_out_of_range():
+        raise _db_error(DataError, "(1264, \"Out of range value for column 'timeout' at row 1\")")
+
+    @api.get("/api/mysql-not-a-number")
+    def mysql_not_a_number():
+        raise _db_error(DataError, "(1366, \"Incorrect integer value: 'hunter2' for column 'port' at row 1\")")
+
+    @api.get("/api/mysql-truncated")
+    def mysql_truncated():
+        raise _db_error(DataError, "(1367, \"Illegal value for type 'hunter2' when processing function 'point'\")")
+
+    @api.get("/api/other-data-error")
+    def other_data_error():
+        raise _db_error(DataError, "(1230, \"Field 'sort_order' doesn't have a default value\")")
+
     @api.get("/api/db-down")
     def db_down():
         raise _db_error(OperationalError, "(2013, 'Lost connection to MySQL server during query')")
@@ -146,12 +172,39 @@ class TestDatabaseConstraintErrors:
         detail = _client().get("/api/mysql-missing-parent").json()["detail"]
         assert "被其它数据引用" not in detail and "不存在" in detail
 
-    @pytest.mark.parametrize("path", ["/api/other-integrity", "/api/db-down"])
+    @pytest.mark.parametrize("path", ["/api/other-integrity", "/api/db-down", "/api/other-data-error"])
     def test_other_database_errors_are_not_disguised_as_conflicts(self, path):
         """不是约束冲突的数据库错误（连接断开、其它完整性问题）不能说成「数据被引用」——那是 500"""
         response = _client().get(path)
         assert response.status_code == 500
         assert response.json()["code"] == "internal_error"
+
+
+class TestDataValueErrors:
+    """值放不进列（MySQL 严格模式）。驱动把这几类归为 DataError，不是 IntegrityError——
+    此前没有处理器接，一律 500「服务器内部错误」"""
+
+    @pytest.mark.parametrize("path, code, detail", [
+        ("/api/mysql-too-long", "value_too_long", "「name」太长了，超过允许的长度，请缩短后重试"),
+        ("/api/mysql-out-of-range", "value_out_of_range",
+         "「timeout」的值不对：超出了允许的范围，或不是它要求的格式，请检查后重试"),
+        ("/api/mysql-not-a-number", "value_out_of_range",
+         "「port」的值不对：超出了允许的范围，或不是它要求的格式，请检查后重试"),
+    ])
+    def test_a_value_that_does_not_fit_its_column_is_400_and_names_the_column(self, path, code, detail):
+        response = _client().get(path)
+
+        assert response.status_code == 400
+        assert response.json() == {"code": code, "detail": detail}
+
+    def test_a_value_error_without_a_column_name_stays_generic_and_quotes_nothing(self):
+        """报文里没有列名（「Illegal value for type …」）就说不清是哪一列；报文里夹带的值不回传"""
+        response = _client().get("/api/mysql-truncated")
+
+        assert response.status_code == 400
+        assert response.json() == {
+            "code": "value_out_of_range", "detail": "有字段的值不对：超出了允许的范围，或不是它要求的格式，请检查后重试"}
+        assert "hunter2" not in response.text
 
     @pytest.mark.parametrize("message, expected", [
         ("(1451, 'Cannot delete or update a parent row: a foreign key constraint fails')", "data_conflict"),
@@ -169,10 +222,28 @@ class TestDatabaseConstraintErrors:
         outcome = classify_integrity_error(Exception(message))
         assert (outcome[1] if outcome else None) == expected
 
+    @pytest.mark.parametrize("message, expected", [
+        ("(1406, \"Data too long for column 'description' at row 1\")", "value_too_long"),
+        ("(1406, \"Data too long for column 'x' at row 1\")", "value_too_long"),
+        ("(1265, \"Data truncated for column 'enabled' at row 1\")", "value_out_of_range"),
+        ("(1367, \"Illegal value for type when processing function 'point' of table 't'\")", "value_out_of_range"),
+        ("(1263, \"Column 'name' cannot be null\")", "null_not_allowed"),
+        # 认不出的 DataError 不是「值不对」：照旧是 500
+        ("(1230, \"Field 'x' doesn't have a default value\")", None),
+        ("(1171, \"Primary key can't be NULL\")", None),
+        ("", None),
+        # 错误号只在开头的形态「(号,」里才算数
+        ("(1406x, \"nothing here\" )", None),
+    ])
+    def test_classification_of_value_errors(self, message, expected):
+        outcome = classify_data_error(Exception(message))
+        assert (outcome[1] if outcome else None) == expected
+
 
 class TestRequestIdHeader:
     @pytest.mark.parametrize("path", ["/api/ok", "/api/bad-request", "/api/in-use", "/api/missing",
-                                      "/api/mysql-foreign-key", "/api/boom"])
+                                      "/api/mysql-foreign-key", "/api/mysql-too-long", "/api/other-data-error",
+                                      "/api/boom"])
     def test_every_response_carries_exactly_one(self, path):
         """中间件会补这个头，异常处理器兜底的 500 也自己带一个（那份响应不经过中间件）。
         两个地方都往列表里追加的话，422 / 409 之类的响应头里会出现两个相同的值"""

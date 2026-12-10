@@ -67,10 +67,26 @@ class LoginRequest(BaseModel):
     password: str
 
 
+def _username(value: str) -> str:
+    """登录用户名：首尾空白去掉后 2~50 个字符（列宽）——与「编辑用户」同一个口径。
+    此前自助注册和管理员新建都照收空串 / 空白（账号名叫空白，登录页没法输入）；
+    单个字符的注册得进来，之后却过不了「编辑用户」的 2 个字符"""
+    text = value.strip()
+    if len(text) < 2:
+        raise ValueError("用户名至少 2 个字符")
+    return text
+
+
 class RegisterRequest(BaseModel):
-    username: str
+    """自助注册（受 REGISTER_ENABLED 开关控制）"""
+    username: str = Field(max_length=50)
     password: str
     name: str | None = None
+
+    @field_validator("username")
+    @classmethod
+    def _usable_username(cls, value: str) -> str:
+        return _username(value)
 
 
 class UserOut(ORMBase):
@@ -96,11 +112,17 @@ class LoginResponse(BaseModel):
 
 
 class UserCreateRequest(BaseModel):
-    username: str
+    """管理员新建用户（用户名的规矩与自助注册相同）"""
+    username: str = Field(max_length=50)
     password: str
     name: str | None = None
     role: str = "member"
     department: str | None = Field(default=None, max_length=50)
+
+    @field_validator("username")
+    @classmethod
+    def _usable_username(cls, value: str) -> str:
+        return _username(value)
 
 
 class UserRoleUpdate(BaseModel):

@@ -117,7 +117,8 @@ app.add_middleware(RequestContextMiddleware)
 
 
 # 全局错误处理器（core/errors.py）：422 折叠成中文一句话；业务错误带错误码；
-# 数据库约束冲突回 409 通用文案；未捕获异常只回「内部错误 + 请求 ID」，堆栈和 SQL 留在服务端日志
+# 数据库约束冲突回 409 通用文案，值放不进列（超长、越界）回 400 并点名哪一列；
+# 未捕获异常只回「内部错误 + 请求 ID」，堆栈和 SQL 留在服务端日志
 register_error_handlers(app)
 
 

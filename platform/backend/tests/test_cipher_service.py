@@ -117,6 +117,16 @@ class TestKeyFormats:
                 fn("")
             assert "为空" in str(ei.value)
 
+    @pytest.mark.parametrize("material", [123, ["a"], {"k": 1}], ids=["number", "list", "dict"])
+    def test_material_that_is_not_text_is_rejected_with_the_next_step(self, material):
+        """密钥材料只能是文本。环境配置里存成了别的类型（手工改库、导入的配置不对）时说清楚是哪一把、
+        怎么办，不让它以「int 没有 strip 方法」的原文露出来（不可哈希的类型同理）"""
+        for fn, kind in ((load_public_key, "公钥"), (load_private_key, "私钥")):
+            with pytest.raises(CipherError) as ei:
+                fn(material)
+            assert str(ei.value) == (f"{kind}不是文本（配置里存的是 {type(material).__name__}），"
+                                     "请重新粘贴 PEM 或 Base64 密钥材料")
+
     def test_garbage_public_rejected(self):
         with pytest.raises(CipherError) as ei:
             load_public_key("not-a-key@@@")

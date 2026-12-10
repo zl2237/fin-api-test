@@ -177,6 +177,27 @@ class TestCreate:
         assert response.json() == {"detail": detail}
         assert _rows(app_client, models.User, "username") == ["tester"]
 
+    @pytest.mark.parametrize("username, fragment", [
+        ("", "username: Value error, 用户名至少 2 个字符"),
+        ("   ", "username: Value error, 用户名至少 2 个字符"),
+        ("a", "username: Value error, 用户名至少 2 个字符"),
+        ("长" * 51, "username: String should have at most 50 characters"),
+    ], ids=["empty", "blank", "one-character", "overlong"])
+    def test_refuses_a_username_that_cannot_be_used(self, app_client, tester, username, fragment):
+        """与自助注册同一个口径：空串 / 空白 / 单个字符的用户名此前照收"""
+        response = app_client.client.post("/api/users", json={"username": username, "password": PASSWORD})
+
+        assert response.status_code == 422
+        assert fragment in response.json()["detail"]
+        assert _rows(app_client, models.User, "username") == ["tester"]
+        assert _logs(app_client) == []
+
+    def test_surrounding_space_of_the_username_is_trimmed(self, app_client, tester):
+        response = app_client.client.post("/api/users", json={"username": " bob ", "password": PASSWORD})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["username"] == "bob"
+
     def test_rejects_a_payload_without_a_password(self, app_client, tester):
         response = app_client.client.post("/api/users", json={"username": "bob"})
 

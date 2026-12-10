@@ -1200,6 +1200,16 @@ class TestBatchMoveAndReorder:
         assert [_case_row(app_client, c["id"]).group_id for c in (c1, c2)] == [own["id"], None]
         assert _logs(app_client, "update", "testcase") == []
 
+    def test_move_without_a_project_view_into_a_group_that_does_not_exist_is_a_data_conflict(self, app_client, world):
+        """分组不存在：落库时外键拦（409），用例的分组不变"""
+        case = world.seed.case(world.pa["id"], "c1")
+
+        response = _move(world, {"case_ids": [case["id"]], "group_id": 999999})
+
+        assert response.status_code == 409
+        assert response.json()["code"] == "data_conflict"
+        assert _case_row(app_client, case["id"]).group_id is None
+
     def test_move_counts_only_cases_that_exist(self, world):
         group = world.seed.group(world.pa["id"], "一组")
         case = world.seed.case(world.pa["id"], "c1")

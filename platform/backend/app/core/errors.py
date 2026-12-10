@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +90,34 @@ def classify_integrity_error(error: BaseException | None) -> tuple[int, str, str
     return None
 
 
+# ---- 值放不进列（MySQL 严格模式）→ (状态码, 错误码, 文案) ----
+# 驱动把「超长、越界、不是要求的格式」归为 DataError，不是 IntegrityError——没有处理器接，
+# 一律是 500「服务器内部错误」。入口校验（字段上的列宽约束）管得到的列在入口就拦了；
+# 这里是兜底：还没加约束的文本列、数值列，超长 / 越界时点名列名。只认开头的「(号,」形态。
+# 1406 超长；1264 / 1265 / 1366 / 1367 / 1441 越界或格式不对；1263 给非空列传了空值
+_DATA_TOO_LONG = re.compile(r"\(\s*1406\s*,")
+_DATA_OUT_OF_RANGE = re.compile(r"\(\s*(?:1264|1265|1366|1367|1441)\s*,")
+_DATA_NULL = re.compile(r"\(\s*1263\s*,")
+_COLUMN = re.compile(r"column '([^']+)'", re.IGNORECASE)
+
+
+def classify_data_error(error: BaseException | None) -> tuple[int, str, str] | None:
+    """值放不进列：是请求数据的问题，回 400 并点名是哪一列（报文里带列名时）。
+    不是这几类返回 None。报文里夹带的值不回传。"""
+    text = str(error or "")
+    column = _COLUMN.search(text)
+    named = f"「{column.group(1)}」" if column else ""
+    if _DATA_TOO_LONG.search(text):
+        return 400, "value_too_long", f"{named}太长了，超过允许的长度，请缩短后重试"
+    if _DATA_OUT_OF_RANGE.search(text):
+        if column:
+            return 400, "value_out_of_range", f"{named}的值不对：超出了允许的范围，或不是它要求的格式，请检查后重试"
+        return 400, "value_out_of_range", "有字段的值不对：超出了允许的范围，或不是它要求的格式，请检查后重试"
+    if _DATA_NULL.search(text):
+        return 400, "null_not_allowed", "必填的字段传了空值，请检查后重试"
+    return None
+
+
 def fold_validation_errors(exc: RequestValidationError) -> str:
     """422 的 pydantic errors 折叠成一句中文：前端拦截器只读 detail 字符串，
     默认的 errors 数组在它那里会退化成英文逗号串。"""
@@ -123,15 +151,24 @@ def register_error_handlers(app: FastAPI) -> None:
     async def _app_error(request: Request, exc: AppError):
         return error_response(exc.status_code, exc.code, exc.message, request=request, details=exc.details)
 
-    @app.exception_handler(IntegrityError)
-    async def _integrity_error(request: Request, exc: IntegrityError):
-        outcome = classify_integrity_error(getattr(exc, "orig", None))
+    def _database_rejection(request: Request, exc: Exception, classify) -> JSONResponse | None:
+        """数据库拒绝了这次写入：认得出的（约束冲突、值放不进列）给出对应的响应；
+        认不出的返回 None，调用方按未处理异常走。只记异常的类型，不记原文（里面夹着 SQL 和参数）"""
+        outcome = classify(getattr(exc, "orig", None))
         if outcome is None:
-            return await _unhandled(request, exc)
+            return None
         status_code, code, detail = outcome
-        logger.warning("%s %s -> %s %s：数据库约束冲突 %s", request.method, request.url.path,
+        logger.warning("%s %s -> %s %s：数据库拒绝 %s", request.method, request.url.path,
                        status_code, code, type(getattr(exc, "orig", None)).__name__)
         return error_response(status_code, code, detail, request=request)
+
+    @app.exception_handler(IntegrityError)
+    async def _integrity_error(request: Request, exc: IntegrityError):
+        return _database_rejection(request, exc, classify_integrity_error) or await _unhandled(request, exc)
+
+    @app.exception_handler(DataError)
+    async def _data_error(request: Request, exc: DataError):
+        return _database_rejection(request, exc, classify_data_error) or await _unhandled(request, exc)
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):

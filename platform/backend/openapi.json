@@ -14760,6 +14760,7 @@
         "properties": {
           "username": {
             "type": "string",
+            "maxLength": 50,
             "title": "Username"
           },
           "password": {
@@ -14783,7 +14784,8 @@
           "username",
           "password"
         ],
-        "title": "RegisterRequest"
+        "title": "RegisterRequest",
+        "description": "自助注册（受 REGISTER_ENABLED 开关控制）"
       },
       "ReorderItem": {
         "properties": {
@@ -15763,6 +15765,7 @@
         "properties": {
           "username": {
             "type": "string",
+            "maxLength": 50,
             "title": "Username"
           },
           "password": {
@@ -15803,7 +15806,8 @@
           "username",
           "password"
         ],
-        "title": "UserCreateRequest"
+        "title": "UserCreateRequest",
+        "description": "管理员新建用户（用户名的规矩与自助注册相同）"
       },
       "UserInfoUpdate": {
         "properties": {

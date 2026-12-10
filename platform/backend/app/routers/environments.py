@@ -113,24 +113,35 @@ def test_db(env_id: int, db: Session = Depends(get_db), user: models.User = Depe
     if not cfg.get("host"):
         return {"ok": False, "message": "未配置数据库 host，跳过测试"}
 
+    # 端口类型不对时点名是哪一项（此前回的是 int() 的原文，前面还挂着「连接失败」）
     try:
-        client = DBClient(
-            host=cfg.get("host"),
-            port=int(cfg.get("port", 3306)),
-            user=cfg.get("user", ""),
-            password=cfg.get("password", ""),
-            database=cfg.get("database", ""),
-        )
-        # 执行简单查询验证连接
-        result = client.query("SELECT 1 AS test")
-        client.close()
-        return {
-            "ok": True,
-            "message": f"连接成功：{cfg.get('host')}:{cfg.get('port', 3306)}/{cfg.get('database', '')}",
-            "test_result": result,
-        }
+        port = int(cfg.get("port", 3306))
+    except (TypeError, ValueError):
+        return {"ok": False, "message": f"数据库端口「{cfg.get('port')}」不是整数，请检查环境配置"}
+    client = DBClient(
+        host=cfg.get("host"),
+        port=port,
+        user=cfg.get("user", ""),
+        password=cfg.get("password", ""),
+        database=cfg.get("database", ""),
+    )
+    try:
+        client.connect()
     except Exception as e:
         return {"ok": False, "message": f"连接失败：{e}"}
+    try:
+        # 执行简单查询验证连接
+        result = client.query("SELECT 1 AS test")
+    except Exception as e:
+        # 连上了、查询出错：和「连不上」分开说（此前一律报「连接失败」）
+        return {"ok": False, "message": f"数据库已连上，但测试查询失败：{e}"}
+    finally:
+        client.close()      # 查询出错也要关：此前只有成功路径才关，连接一直留着
+    return {
+        "ok": True,
+        "message": f"连接成功：{cfg.get('host')}:{cfg.get('port', 3306)}/{cfg.get('database', '')}",
+        "test_result": result,
+    }
 
 
 @router.post("/{env_id}/test-login")
@@ -145,6 +156,9 @@ def test_login(env_id: int, db: Session = Depends(get_db), user: models.User = D
     login_cfg = env.login_config or {}
     if not login_cfg.get("login_body"):
         return {"ok": False, "message": "未配置登录请求体，跳过测试"}
+    # 免登录（login_config.enabled 显式关闭）时 login() 什么也不做——此前照样回「登录成功，token 已注入」
+    if login_cfg.get("enabled") is False:
+        return {"ok": False, "message": "本环境已关闭登录（免登录），跳过测试"}
 
     # 复用 runtime_service 的登录逻辑
     from ..services.runtime_service import build_http_client, login

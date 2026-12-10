@@ -598,8 +598,7 @@ class TestTestDb:
         assert body["ok"] is False
         assert body["message"].startswith("连接失败：") and "Can't connect" in body["message"]
 
-    def test_reports_a_query_failure(self, app_client, project, business_db):
-        # 已知问题（RISK_BACKLOG REL-21）：查询出错（不是连不上）也报成「连接失败」，并且这条路径上连接没有关闭
+    def test_reports_a_query_failure_and_still_closes_the_connection(self, app_client, project, business_db):
         env = _create(app_client, project["id"], db_config=dict(DB_CONFIG))
         business_db.execute_error = Exception("(1054, \"Unknown column 'x' in 'field list'\")")
 
@@ -608,7 +607,9 @@ class TestTestDb:
         assert response.status_code == 200
         body = response.json()
         assert body["ok"] is False
-        assert body["message"].startswith("连接失败：") and "Unknown column" in body["message"]
+        # 连上了、查询出错：和「连不上」分开说（此前一律报「连接失败」）
+        assert body["message"].startswith("数据库已连上，但测试查询失败：") and "Unknown column" in body["message"]
+        assert business_db.connection.closed  # 此前只有成功路径才关连接（REL-21）
 
     def test_reports_a_port_that_is_not_a_number(self, app_client, project, business_db):
         env = _create(app_client, project["id"], db_config={**DB_CONFIG, "port": "not-a-port"})
@@ -616,9 +617,7 @@ class TestTestDb:
         response = app_client.client.post(f"/api/environments/{env['id']}/test-db")
 
         assert response.status_code == 200
-        body = response.json()
-        assert body["ok"] is False
-        assert body["message"].startswith("连接失败：")
+        assert response.json() == {"ok": False, "message": "数据库端口「not-a-port」不是整数，请检查环境配置"}
         assert business_db.connect_calls == []
 
     def test_unknown_environment_is_404(self, app_client, business_db):
@@ -839,6 +838,16 @@ class TestTestLogin:
         assert response.json() == {"ok": False, "message": "未配置登录请求体，跳过测试"}
         assert login_endpoint.requests == []
 
+    def test_skips_when_login_is_switched_off(self, app_client, project, login_endpoint):
+        """免登录环境：login() 什么也不做，此前照样回「登录成功，token 已注入」（REL-21）"""
+        env = _create(app_client, project["id"], login_config={**LOGIN_CONFIG, "enabled": False})
+
+        response = app_client.client.post(f"/api/environments/{env['id']}/test-login")
+
+        assert response.status_code == 200
+        assert response.json() == {"ok": False, "message": "本环境已关闭登录（免登录），跳过测试"}
+        assert login_endpoint.requests == []
+
     def test_a_failing_session_close_does_not_hide_the_outcome(self, app_client, project, login_endpoint):
         env = _create(app_client, project["id"], login_config=dict(LOGIN_CONFIG))
         login_endpoint.reply(json_body={"token": "T" * 40})
@@ -963,16 +972,19 @@ class TestTestCipher:
         assert body["ok"] is False
         assert "公钥" in body["message"]
 
-    def test_key_material_that_is_not_text_is_a_failed_check_not_a_server_error(self, app_client, project):
-        env = _create(app_client, project["id"], cipher_config={
-            "key_pairs": [{"name": "bad", "public_key": 123, "private_key": 456}]})
+    @pytest.mark.parametrize("broken", ["public", "private"])
+    def test_key_material_that_is_not_text_is_reported_not_a_server_error(self, app_client, project, keys, broken):
+        """密钥材料存成了数字：说清楚是哪一把、怎么办。此前回的是「'int' object has no attribute 'strip'」"""
+        kind = "公钥" if broken == "public" else "私钥"
+        pair = {"name": "bad", "public_key": keys.k1.public, "private_key": keys.k1.private}
+        pair["public_key" if broken == "public" else "private_key"] = 123
+        env = _create(app_client, project["id"], cipher_config={"key_pairs": [pair]})
 
         response = app_client.client.post(f"/api/environments/{env['id']}/test-cipher")
 
         assert response.status_code == 200
-        body = response.json()
-        assert body["ok"] is False
-        assert body["message"].startswith("加解密测试失败：")
+        assert response.json() == {"ok": False, "message": (
+            f"{kind}不是文本（配置里存的是 int），请重新粘贴 PEM 或 Base64 密钥材料")}
 
     def test_unknown_environment_is_404(self, app_client):
         response = app_client.client.post("/api/environments/999/test-cipher")
@@ -1073,6 +1085,19 @@ class TestVerifyCallback:
         assert response.json() == {
             "passed": False, "canonical_string": "",
             "reason": "密钥对「k1」缺少公钥（验签用公钥），请到环境编辑补录"}
+
+    def test_reports_a_public_key_that_is_not_text(self, app_client, project):
+        """公钥存成了数字：验签不通过、说明原因。此前是 500（REL-22）"""
+        env = _create(app_client, project["id"], cipher_config={
+            "key_pairs": [{"name": "bad", "public_key": 123, "private_key": None}]})
+        signed = {**CALLBACK, "sign": "not-base64"}
+
+        response = self._verify(app_client, env["id"], signed)
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "passed": False, "canonical_string": CANONICAL,
+            "reason": "公钥不是文本（配置里存的是 int），请重新粘贴 PEM 或 Base64 密钥材料"}
 
     def test_reports_an_unparsable_public_key(self, app_client, project, keys):
         broken = SimpleNamespace(public="not-a-key@@@", private=None)

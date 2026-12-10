@@ -3963,7 +3963,10 @@ export interface components {
             /** Created At */
             created_at?: string | null;
         };
-        /** RegisterRequest */
+        /**
+         * RegisterRequest
+         * @description 自助注册（受 REGISTER_ENABLED 开关控制）
+         */
         RegisterRequest: {
             /** Username */
             username: string;
@@ -4254,7 +4257,10 @@ export interface components {
             /** Enabled */
             enabled?: boolean | null;
         };
-        /** UserCreateRequest */
+        /**
+         * UserCreateRequest
+         * @description 管理员新建用户（用户名的规矩与自助注册相同）
+         */
         UserCreateRequest: {
             /** Username */
             username: string;
