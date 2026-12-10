@@ -12,7 +12,14 @@ from types import SimpleNamespace
 import json
 
 import pytest
-from app.core.exceptions import AuthError, BusinessError, HttpStatusError, HttpTimeoutError, JsonParseError
+from app.core.exceptions import (
+    AuthError,
+    BusinessError,
+    CipherError,
+    HttpStatusError,
+    HttpTimeoutError,
+    JsonParseError,
+)
 
 from app.services.request_sender import send_request
 
@@ -421,6 +428,16 @@ class TestOtherMethods:
         code, data, err = send_request(None, c, _api("DELETE"), {"id": 7}, timeout=7)
 
         assert (code, data, err) == (204, {"text": ""}, None)
+
+    def test_failures_after_a_2xx_report_the_real_status_too(self):
+        """201 之后的业务码失败、解密失败：记的也是真实状态码（此前写死 200）"""
+        c = MethodClient(status=201, exc=BusinessError(40001, "余额不足", "/order", '{"code": 40001}', {"code": 40001}))
+
+        code, data, err = send_request(None, c, _api("PUT"), {"a": 1}, timeout=7)
+
+        assert (code, data["code"]) == (201, 40001) and "余额不足" in err
+        c = MethodClient(status=201, exc=CipherError("解密失败", stage="response"))
+        assert send_request(None, c, _api("PUT"), {"a": 1}, timeout=7)[0] == 201
 
     def test_a_client_without_a_status_memory_still_reports_200(self):
         """GET / POST 走的还是 HttpClient 原来的专用方法：不带状态记忆的替身和调用方照旧拿到 200"""
