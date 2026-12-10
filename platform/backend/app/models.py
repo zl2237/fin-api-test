@@ -414,8 +414,10 @@ class StepRecord(Base):
     replay_passed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True,
                     comment="重放验证通过时间：手改请求体重放断言全过时打点，报告页显示「已重放通过」徽标；不改变步骤内容")
     status: Mapped[str | None] = mapped_column(String(20), comment="步骤状态：success 成功 / failed 失败")
-    pre_process: Mapped[Any] = mapped_column(JSON, comment="前置处理快照（历史遗留列：前置动作已废止，"
-                      "新步骤不再写入，仅老报告回显）")
+    # 可空：线上的表里这一列就是可空的，存量全部为 NULL（引擎不写它）。模型原先按非空建表，
+    # 测试库（create_all）因此插不进真实落库的步骤，落库只能靠替身测
+    pre_process: Mapped[Any | None] = mapped_column(JSON, nullable=True,
+                      comment="前置处理快照（历史遗留列：前置动作已废止，新步骤不再写入，仅老报告回显）")
     post_extract: Mapped[Any] = mapped_column(JSON, comment="后置提取规则快照：[{name, source, jsonpath, sql, field}]")
     extracted_vars: Mapped[Any] = mapped_column(JSON, comment="后置提取实际结果：{name: value}")
 

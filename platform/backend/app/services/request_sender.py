@@ -42,10 +42,22 @@ from ..services.cipher_service import (
 from ..services.file_helpers import resolve_physical_path
 
 
-def build_multipart_files(db, file_fields: list[tuple[str, str]]) -> list:
+def _file_record(files, file_id: int):
+    """文件中心的一条记录（name / storage_path / content_type），没有返回 None。
+
+    files 是文件记录的来源：一个 Session（按 id 查文件中心的表），或者「按文件 id 取记录」的回调。
+    执行引擎不持有会话（审计：执行线程不再一直占着数据库连接），它传的是回调——
+    runtime/persistence.py 的 ExecutionStore.upload_record，取一条开一个短会话"""
+    if callable(files):
+        return files(file_id)
+    return files.query(models.TestFile).filter(models.TestFile.id == file_id).first()
+
+
+def build_multipart_files(files, file_fields: list[tuple[str, str]]) -> list:
     """将 file_id 列表转为 requests 的 files 参数格式。
 
     返回 [(field_name, (filename, bytes, content_type)), ...]。
+    files：文件记录的来源，Session 或回调（见 _file_record）。
     文件内容整体读入 bytes 而非传句柄：HttpClient 鉴权失效（异地登录/过期）
     自动重登重试时，句柄已被首次请求读空（EOF），重发的 file part 会是
     0 字节，服务端报「请选择文件或者文件内容为空」（执行记录 614：
@@ -62,7 +74,7 @@ def build_multipart_files(db, file_fields: list[tuple[str, str]]) -> list:
             raise ValueError(
                 f"file 字段「{field_name}」的文件 ID 非法: {file_id_str!r}，"
                 f"请填文件中心里的文件 ID")
-        f = db.query(models.TestFile).filter(models.TestFile.id == file_id).first()
+        f = _file_record(files, file_id)
         if not f:
             raise ValueError(
                 f"file 字段「{field_name}」的文件不存在（文件中心 id={file_id}），"
@@ -201,6 +213,9 @@ def send_request(db, client, api, body: Any,
                  cipher_out: dict | None = None) -> tuple[int, Any, str | None]:
     """发送一次接口请求。返回 (status_code, response_body, error_msg)。
 
+    :param db: 文件记录的来源——带文件字段时才用到：一个 Session（按 id 查文件中心的表），
+               或者「按文件 id 取记录」的回调（执行引擎传这个：它不持有会话）。
+               没有文件字段时不会被用到
     :param file_fields: file 类型字段列表 [(field_name, file_id), ...]
                         非空时构建 multipart 请求，文件从文件中心按 file_id 取
     :param headers: 本次请求的 headers（prepare_request 组装产物：环境公共头 +

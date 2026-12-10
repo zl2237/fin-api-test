@@ -48,7 +48,7 @@ class Gate:
 
 
 def _spec(execution_id):
-    from app.engine.runner import ExecutionSpec
+    from app.runtime.execution import ExecutionSpec
     return ExecutionSpec(execution_id=execution_id, case_id=execution_id * 10, env_id=1)
 
 

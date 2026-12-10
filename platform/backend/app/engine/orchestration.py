@@ -6,6 +6,9 @@
 核心场景；锁了参数就等于把痛点原样保留。
 
 结构变了（加删节点/改连线/换接口绑定）则时间线与上下文对不上，续跑拒绝。
+
+这里只做计算：绑定行从哪来不归这里管——续跑前重算取 crud/executions.py 的 node_bindings_of，
+执行时写进报告的取快照（ExecutionSnapshot.bindings）。
 """
 import hashlib
 import json
@@ -31,17 +34,3 @@ def compute_structure_fingerprint(dag_config: dict[str, Any] | None,
     payload = json.dumps({"nodes": nodes, "edges": edges, "bindings": bindings},
                          ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
-
-
-def collect_node_bindings(db, case_id: int) -> list[tuple[str, Any]]:
-    """收集用例各节点的结构级绑定（node_id, api_id）；无配置节点 api_id=None。按行、不去重。
-
-    续跑前重算指纹用（和报告里存的比）。执行时写进报告的指纹取自快照里的绑定行
-    （ExecutionSnapshot.bindings），两边必须逐字同口径——改这里就要同步改那边。
-    """
-    from .. import models
-
-    rows = (db.query(models.CaseNodeConfig)
-            .filter(models.CaseNodeConfig.case_id == case_id)
-            .all())
-    return [(r.node_id, r.api_id) for r in rows]

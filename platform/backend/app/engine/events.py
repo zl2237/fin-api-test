@@ -2,11 +2,12 @@
 
 设计：
 - 执行主链路（_execute_node）只产出 StepResult 事件，不直接落库；
-- 落库/收集作为可替换的 sink（ExecutionSink 协议）注入 DagExecutor；
-- 生产环境用 DbSink（写 StepRecord/AssertionRecord），测试/dry-run 用内存 sink。
+- 落库/收集作为可替换的出口注入 DagExecutor；生产环境用 runtime/persistence.py 的
+  ExecutionStore（每个动作一个短会话），测试用内存替身。
 
-这让执行主链路（请求发送、变量注入、断言、提取）脱离 Session 可测。
+这让执行主链路（请求发送、变量注入、断言、提取）脱离 Session 可测，引擎里也没有 Session。
 """
+
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -52,45 +53,10 @@ class StepResult:
     cipher_snapshot: dict[str, Any] | None = None
 
 
-class ExecutionSink(Protocol):
-    """执行事件出口：DagExecutor 把每个节点的产出交给 sink。"""
+class ExecutionIO(Protocol):
+    """执行引擎与数据库之间的全部出口。引擎只认这个协议，不认识 Session：
+    它要落步骤、看库里的终止标志、取上传文件的记录，都经这里。"""
 
     def record_step(self, result: StepResult) -> None: ...
-
-
-class DbSink:
-    """生产 sink：事件落 StepRecord / AssertionRecord"""
-
-    def __init__(self, db):
-        self.db = db
-
-    def record_step(self, result: StepResult) -> None:
-        from .. import models
-
-        step = models.StepRecord(
-            execution_id=result.execution_id, node_id=result.node_id,
-            api_name=result.api_name, api_path=result.api_path, api_method=result.api_method,
-            request_headers=result.request_headers, request_body=result.request_body,
-            response_status=result.response_status,
-            response_body=result.response_body if isinstance(result.response_body, (dict, list)) else {"text": str(result.response_body)},
-            response_time_ms=result.response_time_ms,
-            retry_count=result.retry_count,
-            retry_history=result.retry_history,
-            resumed=result.resumed,
-            cipher_snapshot=result.cipher_snapshot,
-            started_at=result.started_at, ended_at=result.ended_at,
-            status=result.status,
-            post_extract=result.post_extract,
-            extracted_vars=result.extracted_vars,
-        )
-        self.db.add(step)
-        # flush 取 step.id 供断言关联（不提前提交）；步骤 + 全部断言合并为
-        # 一次 commit——每步一事务的终止可见性语义不变（_terminated 依赖）
-        self.db.flush()
-        for ar in result.assertions:
-            self.db.add(models.AssertionRecord(
-                step_id=step.id, rule_type=ar.type, rule_config=ar.rule_config,
-                result=ar.passed, actual_value=str(ar.actual),
-                expected_value=str(ar.expected), message=ar.message,
-            ))
-        self.db.commit()
+    def terminated_in_db(self) -> bool: ...
+    def upload_record(self, file_id: int) -> Any: ...

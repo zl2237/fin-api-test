@@ -22,8 +22,10 @@ from types import SimpleNamespace
 import pytest
 
 from app import models
-from app.engine import runner
-from app.engine.orchestration import collect_node_bindings, compute_structure_fingerprint
+from app.runtime import execution as runner
+from app.crud.executions import node_bindings_of
+from app.engine.dag_executor import ExecutionOutcome
+from app.engine.orchestration import compute_structure_fingerprint
 from app.routers import executions as executions_router
 from app.runtime import launch
 from app.runtime import supervisor as supervisor_module
@@ -432,12 +434,13 @@ class TestBatchExecute:
         ran = []
 
         class BlockingExecutor:
-            def __init__(self, snapshot, session, **kwargs):
-                self.record_id = kwargs["execution_record"].id
+            def __init__(self, snapshot, store, **kwargs):
+                self.record_id = store.execution_id
 
-            def execute(self):
+            def execute(self, execution_id):
                 ran.append(self.record_id)
                 gate.wait(10)
+                return _outcome()
 
         monkeypatch.setattr(runner, "DagExecutor", BlockingExecutor)
         released = False
@@ -918,7 +921,7 @@ def _seed_failed_report(db, *, statuses=("success", "failed")):
     dataset = _dataset(db, case, "下单-数据")
     record = models.ExecutionRecord(
         case_id=case.id, env_id=env.id, status="failed", dataset_id=dataset.id, summary={},
-        orchestration_fingerprint=compute_structure_fingerprint(case.dag_config, collect_node_bindings(db, case.id)))
+        orchestration_fingerprint=compute_structure_fingerprint(case.dag_config, node_bindings_of(db, case.id)))
     db.add(record)
     db.flush()
     for node, status in zip(("n1", "n2"), statuses):
@@ -942,14 +945,23 @@ def _run_thread(spec):
     runner.run_execution_background(spec.execution_id, spec.case_id, spec.env_id, spec.dataset_row, spec.resume)
 
 
+def _outcome(status="success"):
+    return ExecutionOutcome(status=status, summary={"total": 2, "passed": 2, "failed": 0, "leftover": []},
+                            ended_at=datetime.now())
+
+
 @pytest.fixture()
 def executor(monkeypatch):
-    """执行器替身：只记下拿到的参数（后台线程的会话随即关闭，这里只留标量）"""
+    """执行器替身：只记下拿到的续跑计划（后台线程的会话随即关闭，这里只留带得出来的东西），
+    交回一个成功的结果——收尾照常走"""
     seen = []
 
-    def fake_executor(_snapshot, _session, **kwargs):
-        seen.append({**kwargs, "execution_id": kwargs["execution_record"].id})
-        return SimpleNamespace(execute=lambda: None)     # 不收尾：记录停在执行中
+    def fake_executor(_snapshot, store, **kwargs):
+        plan = kwargs["resume"]
+        seen.append({"execution_id": store.execution_id, "dataset_row": kwargs["dataset_row"],
+                     "resume": None if plan is None else {"start_index": plan.start_index,
+                                                          "has_replay": plan.replay is not None}})
+        return SimpleNamespace(execute=lambda execution_id: _outcome())
 
     monkeypatch.setattr(runner, "DagExecutor", fake_executor)
     return seen
@@ -1071,11 +1083,12 @@ class TestResumeExecution:
         _run_thread(spec)   # 执行线程要做的事在这里同步跑一遍（执行器已换成记录器）
 
         assert len(executor) == 1
-        assert (executor[0]["start_node"], executor[0]["suppress_notify"]) == ("n2", True)  # 跳过已成功的 n1
+        # 跳过已成功的 n1（拓扑序的第 0 个）；起点上次请求层就失败，没有可重放的响应快照
+        assert executor[0]["resume"] == {"start_index": 1, "has_replay": False}
         assert executor[0]["dataset_row"] == ROW   # 数据集取当前行
         assert executor[0]["execution_id"] == refs.record_id
         with app_client.factory() as db:
-            assert db.get(models.ExecutionRecord, refs.record_id).status == "running"   # 真正开跑了
+            assert db.get(models.ExecutionRecord, refs.record_id).status == "success"   # 真正跑完了
 
     def test_an_interrupted_report_resumes_from_the_first_node_that_never_ran(
             self, app_client, resume_launches, executor, monkeypatch):
@@ -1099,7 +1112,7 @@ class TestResumeExecution:
         spec = _only_launch(resume_launches)
         assert spec.resume["start_node"] == "n2"
         _run_thread(spec)
-        assert executor[0]["start_node"] == "n2"
+        assert executor[0]["resume"] == {"start_index": 1, "has_replay": False}   # n2 还没跑过：没有可重放的
 
     def test_a_resumed_record_from_before_the_run_id_gets_its_own(self, app_client, resume_launches, monkeypatch):
         """续跑一条运行标识出现之前的方案成员记录：它是新的一次尝试，带一个新的运行标识——
@@ -1233,16 +1246,23 @@ class TestResumeExecution:
 
         with app_client.factory() as db:
             refs = _seed_failed_report(db)
+            db.get(models.ExecutionRecord, refs.record_id).summary = {"leftover": ["n2"], "total": 2}
+            db.commit()
         assert app_client.client.post(RESUME.format(refs.record_id)).status_code == 200
         spec = _only_launch(resume_launches)
         monkeypatch.setattr(crud, "get_testcase" if gone == "case" else "get_environment",
                             lambda db, _id: None)
+        # 开跑前读配置快照：用例 / 环境没了就读不出来
+        monkeypatch.setattr(runner, "load_execution_snapshot", lambda *args, **kwargs: None)
 
         _run_thread(spec)
 
         with app_client.factory() as db:
             record = db.get(models.ExecutionRecord, refs.record_id)
             assert record.status == "failed" and record.summary["error"].startswith(reason)
+            # 没跑起来：统计是 0 步通过、1 步失败；原来摘要里的东西（没跑的节点）还在
+            assert (record.summary["total"], record.summary["passed"], record.summary["failed"]) == (0, 0, 1)
+            assert record.summary["leftover"] == ["n2"]
 
     def test_the_legacy_mode_starts_right_away(self, app_client, resume_launches, monkeypatch):
         """执行主管关着（退路）：没有队列可排，记录直接是执行中"""

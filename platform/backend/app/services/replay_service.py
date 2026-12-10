@@ -18,12 +18,12 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from .. import crud, models
-from ..crud.executions import claim_for_resume
+from ..crud.executions import claim_for_resume, node_bindings_of
 from ..engine.assertion_engine import AssertionEngine
 from ..engine.extractor import Extractor, soften_optional_extracts
-from ..engine.orchestration import collect_node_bindings, compute_structure_fingerprint
+from ..engine.orchestration import compute_structure_fingerprint
 from ..engine.report_context import build_report_context
-from ..engine.runner import ExecutionSpec
+from ..runtime.execution import ExecutionSpec
 from ..engine.type_coercer import apply_field_types, coerce_json_strings
 from ..engine.variables import VariableRegistry
 from ..services.body_builder import pop_file_fields_from_body
@@ -194,7 +194,7 @@ def resume_execution_async(db: Session, user: models.User, exec_id: int) -> mode
     if not record.orchestration_fingerprint:
         raise HTTPException(400, "该报告产生于续跑功能上线前（无编排指纹），请重新执行一次后再续跑")
     current_fp = compute_structure_fingerprint(case.dag_config,
-                                               collect_node_bindings(db, case.id))
+                                               node_bindings_of(db, case.id))
     if current_fp != record.orchestration_fingerprint:
         raise HTTPException(400, "编排结构已变更（节点/连线/接口绑定与报告时不一致），请重新执行")
 

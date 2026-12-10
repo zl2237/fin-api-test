@@ -19,7 +19,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.engine.dag_executor import DagExecutor
-from app.engine.events import DbSink, StepResult
+from app.engine.events import StepResult
+from app.runtime.persistence import DbSink
 from app.engine.snapshot import snapshot_of
 from app.services.cipher_service import (
     decrypt_from_base64,
@@ -470,7 +471,15 @@ class TestHttpClientDecoder:
 # ============ DAG 集成：cipher_snapshot 落事件 ============
 
 class FakeDb:
-    """最小 Session 替身：DbSink 落库、DagExecutor 的落库会话都用它（节点配置与接口定义在快照里）"""
+    """最小 Session 替身：DbSink 每落一步向它要一个会话（这里每次都给同一个）；
+    节点配置与接口定义在快照里，不经过它"""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
 
     def __init__(self):
         self.added = []
@@ -516,10 +525,10 @@ class RecordingCipherClient(CipherStubClient):
 
 
 def _dag_executor(config, api, sink) -> DagExecutor:
-    """DAG 主链路替身：节点配置与接口定义放进执行快照，落库会话用 FakeDb"""
+    """DAG 主链路替身：节点配置与接口定义放进执行快照，出口是调用方给的内存 sink"""
     snapshot = snapshot_of(case=SimpleNamespace(id=1, dag_config={"nodes": [], "edges": []}),
                            env=SimpleNamespace(variables={}, timeout=5), nodes={"n1": config}, apis={10: api})
-    return DagExecutor(snapshot, FakeDb(), sink=sink)
+    return DagExecutor(snapshot, sink)
 
 
 class TestDagCipherIntegration:
@@ -592,7 +601,7 @@ class TestDbSinkCipherSnapshot:
         from app import models
 
         db = FakeDb()
-        DbSink(db).record_step(StepResult(
+        DbSink(lambda: db).record_step(StepResult(
             execution_id=1, node_id="n1", api_name="下单", api_path="/o",
             api_method="POST", request_headers={}, request_body={"a": 1},
             response_status=200, response_body={"code": 200}, response_time_ms=5,
@@ -608,7 +617,7 @@ class TestDbSinkCipherSnapshot:
 
         db = FakeDb()
         envelope = '{"data":"WyI5MTMzADAxMDBNQTJCMjMiXQ==","sign":"c2lnbi0xMjg="}'
-        DbSink(db).record_step(StepResult(
+        DbSink(lambda: db).record_step(StepResult(
             execution_id=1, node_id="n2", api_name="企业信息查询", api_path="/q",
             api_method="POST", request_headers={}, request_body={"credit_codes": ["91"]},
             response_status=200, response_body={"code": 200}, response_time_ms=5,

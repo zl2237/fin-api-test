@@ -14,8 +14,10 @@ from sqlalchemy.orm import sessionmaker
 
 from app import models
 from app.engine.dag_executor import DagExecutor
-from app.engine.orchestration import collect_node_bindings, compute_structure_fingerprint
+from app.engine.orchestration import compute_structure_fingerprint
 from app.engine.snapshot import EnvSnapshot, snapshot_of
+from app.crud.executions import node_bindings_of
+from app.runtime.persistence import ExecutionStore
 from app.runtime.snapshot import load_execution_snapshot
 
 DAG = {"nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
@@ -365,7 +367,8 @@ class TestTheRunReadsOnlyTheSnapshot:
 
     def test_changes_made_while_the_case_is_running_do_not_reach_the_later_nodes(self, db, engine, monkeypatch):
         """第 1 个节点跑完之后改接口路径和环境超时，第 2 个节点发的还是开跑时读到的那个请求。
-        把基线的旧执行器（配置是 ORM 对象）放到这条测试里会红：它第 2 次发出的是 ('/order/update', 60)"""
+        旧做法（配置是 ORM 对象）在同样的场景里第 2 次发出的是 ('/order/update', 60)：每步落库提交后
+        对象过期，下一次读属性又从库里重新加载。审查时拿旧执行器在这个场景上实跑验证过"""
         world = self._two_node_case(db)
         case_id, api_id, env_id = world.case.id, world.api.id, world.env.id
         import app.engine.dag_executor as executor_module
@@ -376,10 +379,8 @@ class TestTheRunReadsOnlyTheSnapshot:
         monkeypatch.setattr(executor_module, "send_request", lambda session, client, api, body, **kw: (
             sent.append((api.path, kw["timeout"])) or (200, {"code": 200, "data": {"id": 1}}, None)))
         snapshot = load_execution_snapshot(db, case_id, env_id)
-        # 步骤不落库：测试库由 create_all 建表，step_records.pre_process 是 NOT NULL（迁移里可空），
-        # 真实的落库在这里插不进（RISK_BACKLOG 的 OPS-18）；这条测试只关心读了哪份配置
-        executor = DagExecutor(snapshot, db, execution_record=world.record, suppress_notify=True,
-                               sink=SimpleNamespace(record_step=lambda result: None))
+        # 出口就是生产的 ExecutionStore：步骤真的落库、看终止标志时新开短会话读真的库
+        executor = DagExecutor(snapshot, ExecutionStore(sessionmaker(bind=engine), world.record.id))
         run_node = executor._execute_node
 
         def run_then_someone_edits(execution_id, node_id, node, replay=None):
@@ -389,18 +390,17 @@ class TestTheRunReadsOnlyTheSnapshot:
                     other.get(models.ApiDefinition, api_id).path = "/order/update"
                     other.get(models.Environment, env_id).timeout = 60
                     other.commit()
-                # 真实的落库是每步一个事务：提交之后执行会话里的对象就过期，下一次读属性又从库里
-                # 重新加载。这里步骤不落库，所以手动让执行会话过期——不这么做的话，旧做法
-                # （配置是 ORM 对象）在这条测试里也是绿的
-                db.expire_all()
             return passed, wait_ms
 
         monkeypatch.setattr(executor, "_execute_node", run_then_someone_edits)
 
-        returned = executor.execute()
-        assert returned.status == "success", returned.summary
+        outcome = executor.execute(world.record.id)
+        assert outcome.status == "success", outcome.summary
 
         assert sent == [("/order/create", 5), ("/order/create", 5)]     # 第 2 个节点用的还是开跑时的配置
+        db.expire_all()
+        assert [(s.node_id, s.api_path, s.status) for s in db.query(models.StepRecord).order_by(models.StepRecord.id)] == [
+            ("n1", "/order/create", "success"), ("n2", "/order/create", "success")]   # 落库的步骤也是开跑时的接口路径
         db.expire_all()
         assert (db.get(models.ApiDefinition, api_id).path,
                 db.get(models.Environment, env_id).timeout) == ("/order/update", 60)   # 库里确实改了
@@ -434,9 +434,9 @@ class TestSameMeaningAsBefore:
 
         snapshot = load_execution_snapshot(db, case.id, env.id)
 
-        assert snapshot.node_bindings() == collect_node_bindings(db, case.id)
+        assert snapshot.node_bindings() == node_bindings_of(db, case.id)
         assert compute_structure_fingerprint(snapshot.case.dag_config, snapshot.node_bindings()) == \
-            compute_structure_fingerprint(case.dag_config, collect_node_bindings(db, case.id))
+            compute_structure_fingerprint(case.dag_config, node_bindings_of(db, case.id))
 
     def test_a_node_with_two_config_rows_fingerprints_the_same_on_both_sides(self, db, engine):
         """同一节点有两行配置（表上没有唯一约束，脏数据）：指纹的输入两边都按行数、不去重，
@@ -451,9 +451,9 @@ class TestSameMeaningAsBefore:
 
         snapshot = load_execution_snapshot(db, case.id, env.id)
 
-        assert snapshot.node_bindings() == [("n1", api.id), ("n1", api.id)] == collect_node_bindings(db, case.id)
+        assert snapshot.node_bindings() == [("n1", api.id), ("n1", api.id)] == node_bindings_of(db, case.id)
         assert compute_structure_fingerprint(snapshot.case.dag_config, snapshot.node_bindings()) == \
-            compute_structure_fingerprint(case.dag_config, collect_node_bindings(db, case.id))
+            compute_structure_fingerprint(case.dag_config, node_bindings_of(db, case.id))
         assert snapshot.node_config("n1").assertions[0]["expected"] == 0
 
     def test_query_count_does_not_grow_with_the_case(self, db, engine):

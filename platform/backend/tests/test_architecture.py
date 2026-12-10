@@ -10,6 +10,7 @@
 - `app` 与 `tests` 不得 import 不属于本仓库的本地模块（名单里的模块名历史上曾放在仓库根，批次 2 起不属于这里）
 - 测试不得自己建 SQLite 引擎：一律走 conftest 的 `make_sqlite_engine`（外键约束默认打开）
 - 执行引擎不直接碰配置表（用例、环境、接口定义、节点配置、契约模板）：配置只来自执行快照
+- 引擎包不认识数据库：不 import sqlalchemy、模型、会话工厂和运行时；读写库经注入的出口
 - 分层里现在已经是 0 的方向不许回潮：`models` / `schemas` 不依赖业务层；除 `main.py` 外
   谁都不 import `routers`；`crud` 不依赖 `engine`
 
@@ -33,7 +34,6 @@ OUTSIDE_REPO_MODULES = frozenset({"api", "config", "data", "db", "flows", "run",
 # ---- 棘轮基线（2026-12-08 立，批次 2 时下调）----
 PRINT_BASELINE = {
     "app/crud/executions.py": 1,
-    "app/engine/dag_executor.py": 7,
     "app/main.py": 2,  # 只剩初始管理员口令那两行：有意直接打印，不进日志
     "app/routers/files.py": 2,
     "app/services/dataset_service.py": 1,
@@ -46,10 +46,7 @@ DELAYED_IMPORT_BASELINE = {
     "app/crud/legacy.py": 1,
     "app/database.py": 5,
     "app/engine/assertion_engine.py": 1,
-    "app/engine/events.py": 1,
-    "app/engine/orchestration.py": 1,
     "app/engine/param_resolver.py": 1,
-    "app/engine/runner.py": 2,
     "app/engine/validation.py": 1,
     "app/engine/variables.py": 1,
     "app/runtime/launch.py": 1,
@@ -86,15 +83,15 @@ ORM_WRITE_BASELINE = {
 }
 
 # 逆向的层间依赖（按 import 语句计）。目标方向：routers → services → crud → models，
-# engine 是被 services 编排的内核。engine → services / crud 在批次 3（执行运行时）解开，
+# engine 是被 services 编排的内核。执行器只剩「建运行时、发请求、加解密上下文、契约出入」四处
+# engine → services，留给批次 7（内核边界 / 节点执行器）；
 # crud → services 留给批次 4（数据访问层）；之前只许减少
 LAYERING_BASELINE = {
     "app/crud/legacy.py": 1,
     "app/engine/assertion_engine.py": 1,
-    "app/engine/dag_executor.py": 6,
+    "app/engine/dag_executor.py": 4,
     "app/engine/har_parser.py": 1,
     "app/engine/prepare_request.py": 1,
-    "app/engine/runner.py": 3,
 }
 
 # 哪个包不许依赖哪些包（见 LAYERING_BASELINE）。已经是 0 的组合不在这里，由硬规则守着
@@ -229,6 +226,23 @@ def config_model_reads(source: str) -> list[str]:
             and isinstance(node.value, ast.Name) and node.value.id == "models"]
 
 
+# 引擎包不许认识的东西：数据库会话（sqlalchemy）、模型、会话工厂、运行时
+ENGINE_OFF_LIMITS = ("sqlalchemy", "app.models", "app.database", "app.runtime")
+
+
+def database_imports(source: str, file: str) -> list[str]:
+    """一个文件里 import 到引擎不许认识的那几样的语句（按解析出来的模块名计，函数内 import 也算）"""
+    tree = ast.parse(source)
+    targets: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            targets += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            targets += _abs_module(file, node)
+    return sorted({target for target in targets
+                   if any(target == limit or target.startswith(limit + ".") for limit in ENGINE_OFF_LIMITS)})
+
+
 def upward_imports(source: str, file: str = "") -> int:
     """违反分层方向的 import 语句数（见 FORBIDDEN_FROM）。不在清单里的文件一律是 0"""
     packages = next((p for prefix, p in FORBIDDEN_FROM.items() if file.startswith(prefix + "/")), ())
@@ -331,6 +345,20 @@ class TestHardRules:
             f"{EXECUTOR} 直接引用了配置表 {offenders}：配置读快照（engine/snapshot.py），"
             f"要用新的字段先加进快照")
 
+    def test_the_engine_knows_no_database(self):
+        """引擎包只做计算：不 import sqlalchemy、模型、会话工厂，也不 import 运行时。它和数据库
+        打交道的唯一方式是注入的出口（engine/events.py 的 ExecutionIO）。此前执行器直接持有会话，
+        一条执行从开跑到收尾一直占着一个连接"""
+        offenders = {}
+        for path in _py_files(APP / "engine"):
+            rel = path.relative_to(BACKEND).as_posix()
+            hits = database_imports(path.read_text(encoding="utf-8"), rel)
+            if hits:
+                offenders[rel] = hits
+        assert offenders == {}, (
+            f"引擎包不得认识数据库（会话、模型、会话工厂、运行时）："
+            f"读写库的事交给调用方经出口注入，见 runtime/persistence.py: {offenders}")
+
 
 class TestRatchets:
     @pytest.mark.parametrize("counter, baseline", [
@@ -401,7 +429,7 @@ class TestTheGuardItselfCanFail:
         assert upward_imports(engine, "app/engine/dag_executor.py") == 3
         assert upward_imports("from ..services import x\n", "app/routers/plans.py") == 0  # 路由依赖服务是正向
         assert upward_imports("from ..services.dataset_service import x\n", "app/crud/legacy.py") == 1
-        assert upward_imports("from . import models\n", "app/engine/runner.py") == 0
+        assert upward_imports("from . import models\n", "app/engine/snapshot.py") == 0
 
     def test_config_table_detection(self):
         code = (
@@ -413,3 +441,17 @@ class TestTheGuardItselfCanFail:
         )
         assert config_model_reads(code) == ["models.Environment", "models.ApiDefinition"]
         assert config_model_reads("x = 1\n") == []
+
+    def test_engine_database_import_detection(self):
+        code = (
+            "from sqlalchemy.orm import Session\n"            # 会话：算
+            "from .. import models\n"                          # 模型：算
+            "from ..database import SessionLocal\n"           # 会话工厂：算
+            "from ..runtime.persistence import ExecutionStore\n"   # 运行时：算
+            "import sqlalchemy\n"                             # 算
+            "from ..services.request_sender import send_request\n"  # 引擎现在还依赖的服务：不算（另有棘轮）
+            "from .snapshot import ExecutionSnapshot\n"
+        )
+        assert database_imports(code, "app/engine/dag_executor.py") == [
+            "app.database.SessionLocal", "app.models", "app.runtime.persistence.ExecutionStore",
+            "sqlalchemy", "sqlalchemy.orm.Session"]

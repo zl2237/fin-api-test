@@ -51,7 +51,7 @@ def _owner_case(db: Session, obj: models.DataSet) -> models.TestCase:
 
 
 def _ensure_owner_not_running(db: Session, obj: models.DataSet, what: str) -> None:
-    """归属用例执行中 → 禁止改数据集（运行线程读的是库内值，保存会串版本）。"""
+    """归属用例执行中 → 禁止改数据集（执行读的是开跑时的配置，此时保存会让报告和当前配置对不上）。"""
     if obj.case_id:
         from ..crud.executions import ensure_case_not_running
         _svc_call(ensure_case_not_running, db, obj.case_id, what)

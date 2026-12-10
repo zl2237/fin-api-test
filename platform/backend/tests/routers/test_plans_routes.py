@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from app import models
-from app.engine import runner
+from app.runtime import execution as runner
 from app.services import execution_launcher as launcher
 from app.services import plan_executor
 from app.services import scheduler as scheduler_module

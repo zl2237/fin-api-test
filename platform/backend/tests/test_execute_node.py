@@ -1,55 +1,22 @@
 """DagExecutor 执行主链路测试（通过事件接缝）。
 
-接缝：DagExecutor(sink=...) + _execute_node —— 执行产出 StepResult 事件写入 sink，
+接缝：DagExecutor(出口=内存替身) + _execute_node —— 执行产出 StepResult 事件交给出口，
 不接触真实 DB/HTTP。断言只看事件内容与上下文状态，不看落库副作用。
 
 配置直接放进执行快照（engine/snapshot.py）：节点配置、接口定义按节点 / id 查。
-fake db 只在跑 execute() 的测试里当落库会话的替身。
+引擎不持有数据库会话——写回执行记录、回写用例的最近执行、发通知都在 runtime/execution.py，
+那边的测试在 tests/test_execution_lifecycle.py。
 """
 from types import SimpleNamespace
-from typing import Any
 
 from app.engine.dag_executor import DagExecutor
 from app.engine.events import StepResult
 from app.engine.snapshot import ExecutionSnapshot, snapshot_of
 
 
-class FakeDb:
-    """最小 Session 替身：跑 execute() 时当落库会话用。query().filter().scalar() 恒 None（没被终止），
-    查询对象上的 update() 返回 1（收尾的条件更新写进去了）。节点配置、接口定义不从这里取——在快照里"""
-
-    def __init__(self):
-        self.added: list[Any] = []
-        self.commits = 0
-
-    def query(self, *_a, **_kw):
-        class _Q:
-            def filter(self, *a, **kw):
-                return self
-
-            def scalar(self):
-                return None
-
-            def update(self, *_a, **_kw):
-                return 1            # 收尾的条件更新：这条记录仍未结束，写进去了
-
-        return _Q()
-
-    def add(self, obj):
-        self.added.append(obj)
-
-    def commit(self):
-        self.commits += 1
-
-    def rollback(self):
-        pass                    # 收尾先丢开内存里的改动、再按条件重写；替身不做过期，对象上还是新值
-
-    def refresh(self, _obj):
-        pass
-
-
 class MemorySink:
-    """内存 sink：收集事件，供断言"""
+    """内存出口：收集步骤事件；库里的终止标志恒为 False（没被终止）；这些测试不带文件字段。
+    满足 engine/events.py 的 ExecutionIO 协议，直接当执行器的出口用"""
 
     def __init__(self):
         self.steps: list[StepResult] = []
@@ -57,15 +24,19 @@ class MemorySink:
     def record_step(self, result: StepResult) -> None:
         self.steps.append(result)
 
+    def terminated_in_db(self) -> bool:
+        return False
 
-def _executor(nodes=(), apis=(), env=None, sink=None, db=None, **more) -> DagExecutor:
+    def upload_record(self, file_id: int):
+        raise AssertionError("这些测试的节点不带文件字段")
+
+
+def _executor(nodes=(), apis=(), env=None, io=None, **more) -> DagExecutor:
     """构造不触发网络/DB 的 DagExecutor。nodes / apis 是快照里的节点配置与接口定义
-    （映射：节点 id → 配置、接口 id → 定义）。
-    db 默认给 None：节点级路径上只有「带文件字段的请求去文件中心取文件」会用到会话，
-    这里的节点都不带文件字段——真用到了会当场报错，不会悄悄过"""
+    （映射：节点 id → 配置、接口 id → 定义）。出口不给就是 MemorySink"""
     env = env or SimpleNamespace(id=1, variables={}, timeout=5)
     case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
-    return DagExecutor(snapshot_of(case=case, env=env, nodes=nodes, apis=apis, **more), db, sink=sink)
+    return DagExecutor(snapshot_of(case=case, env=env, nodes=nodes, apis=apis, **more), io or MemorySink())
 
 
 def _snapshot(case, env) -> ExecutionSnapshot:
@@ -112,7 +83,7 @@ class TestExecuteNodeSuccess:
         config = _config(api_id=10)
         api = _api()
         sink = MemorySink()
-        ex = _executor({"n1": config}, {10: api}, sink=sink)
+        ex = _executor({"n1": config}, {10: api}, io=sink)
         ex.http_client = StubHttpClient(response={"code": 200, "data": {"id": 1}})
 
         passed, wait_ms = ex._execute_node(100, "n1", {"id": "n1"})
@@ -136,7 +107,7 @@ class TestExecuteNodeAssertionFail:
         ])
         api = _api()
         sink = MemorySink()
-        ex = _executor({"n1": config}, {10: api}, sink=sink)
+        ex = _executor({"n1": config}, {10: api}, io=sink)
         ex.http_client = StubHttpClient(response={"code": 200, "data": {"id": 1}})
 
         passed, _ = ex._execute_node(100, "n1", {"id": "n1"})
@@ -160,7 +131,7 @@ class TestExecuteNodePostExtract:
         ])
         api = _api()
         sink = MemorySink()
-        ex = _executor({"n1": config}, {10: api}, sink=sink)
+        ex = _executor({"n1": config}, {10: api}, io=sink)
         ex.http_client = StubHttpClient(response={"code": 200, "data": {"id": 42}})
 
         passed, _ = ex._execute_node(100, "n1", {"id": "n1"})
@@ -174,7 +145,7 @@ class TestExecuteNodeUnboundApi:
     def test_unbound_node_emits_failed_step_event(self):
         """节点未绑定接口 → 产出 status=failed 的 StepResult，error 信息入 response_body"""
         sink = MemorySink()
-        ex = _executor(sink=sink)             # 快照里没有这个节点的配置
+        ex = _executor(io=sink)             # 快照里没有这个节点的配置
 
         passed, wait_ms = ex._execute_node(100, "n1", {"id": "n1"})
 
@@ -209,7 +180,7 @@ class TestContractGapsCollection:
         api = _api(fields=[SimpleNamespace(key="bl_no", field_type="string",
                                            default_value=None)])
         sink = MemorySink()
-        ex = _executor({"n1": config}, {10: api}, sink=sink)
+        ex = _executor({"n1": config}, {10: api}, io=sink)
         ex.http_client = StubHttpClient(response={"code": 200, "data": {"id": 1}})
         ex.context.dataset_vars = {"nodes": {"n1": {"params": {
             "body": {"ghost": {"source": "constant", "value": "x"}}}}}}
@@ -228,7 +199,7 @@ class TestContractGapsCollection:
         api = _api(fields=[SimpleNamespace(key="bl_no", field_type="string",
                                            default_value=None)])
         sink = MemorySink()
-        ex = _executor({"n1": config}, {10: api}, sink=sink)
+        ex = _executor({"n1": config}, {10: api}, io=sink)
         ex.http_client = StubHttpClient(response={"code": 200})
         ex.context.dataset_vars = {"nodes": {"n1": {"params": {
             "body": {"bl_no": {"source": "constant", "value": "B1"}}}}}}
@@ -244,7 +215,7 @@ class TestContractGapsCollection:
         api = _api(fields=[SimpleNamespace(key="bl_no", field_type="string", default_value=None),
                            SimpleNamespace(key="remark", field_type="string", default_value=None)])
         sink = MemorySink()
-        ex = _executor({"n1": config}, {10: api}, sink=sink, templates={7: frozenset({"bl_no"})})
+        ex = _executor({"n1": config}, {10: api}, io=sink, templates={7: frozenset({"bl_no"})})
         ex.http_client = StubHttpClient(response={"code": 200})
         ex.context.dataset_vars = {"nodes": {"n1": {"params": {
             "body": {"remark": {"source": "constant", "value": "x"}}}}}}     # 只给了模板外的字段
@@ -258,68 +229,6 @@ class TestContractGapsCollection:
         }}
 
 
-class TestExecuteStartedAt:
-    """execute() 的 started_at 口径：真正开始执行的时刻，而非 record 创建（批量提交）时刻"""
-
-    def test_precreated_record_started_at_refreshed_on_execute(self, monkeypatch):
-        """批量预创建 record 排队 1 小时后才执行：耗时不应包含排队等待
-
-        场景：批量执行（尤其串行 concurrency=1）时 record 在提交瞬间统一创建，
-        started_at 落为提交时刻；若执行时不刷新，报告耗时 = 排队 + 真实执行。
-        """
-        from datetime import datetime, timedelta
-
-        import app.engine.dag_executor as de
-        from app.models import ExecutionRecord
-
-        monkeypatch.setattr(de, "login", lambda *a, **kw: None)
-        monkeypatch.setattr(de, "build_http_client", lambda env: None)
-        monkeypatch.setattr(de, "build_db_client", lambda env: None)
-        monkeypatch.setattr(de, "send_notify", lambda *a, **kw: None)
-
-        class MergeableDb(FakeDb):
-            """支持预创建 record 的 merge/contains 的 FakeDb 变体"""
-
-            def merge(self, obj):
-                return obj
-
-            def __contains__(self, obj):
-                return False
-
-        submitted_at = datetime.now() - timedelta(hours=1)  # 模拟提交后排队 1 小时
-        record = ExecutionRecord(case_id=1, env_id=2, status="running")
-        record.started_at = submitted_at
-
-        db = MergeableDb()
-        env = SimpleNamespace(variables={}, timeout=5)
-        case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
-        de.DagExecutor(_snapshot(case, env), db, execution_record=record).execute()
-
-        # started_at 已刷新为执行时刻（距提交时刻远小于 1 小时）
-        assert record.started_at > submitted_at + timedelta(minutes=59)
-        # 结束不早于开始
-        assert record.ended_at >= record.started_at
-        # 空 DAG：全部通过
-        assert record.status == "success"
-
-    def test_selfcreated_record_started_at_set(self, monkeypatch):
-        """无预创建 record（自建分支）：started_at 同样在执行时写入"""
-        import app.engine.dag_executor as de
-
-        monkeypatch.setattr(de, "login", lambda *a, **kw: None)
-        monkeypatch.setattr(de, "build_http_client", lambda env: None)
-        monkeypatch.setattr(de, "build_db_client", lambda env: None)
-        monkeypatch.setattr(de, "send_notify", lambda *a, **kw: None)
-
-        db = FakeDb()
-        env = SimpleNamespace(id=2, variables={}, timeout=5)
-        case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
-        record = de.DagExecutor(_snapshot(case, env), db).execute()
-
-        assert record.started_at is not None
-        assert record.ended_at >= record.started_at
-
-
 class TestLoginFailureSurfaced:
     """登录取不到 token 时执行必须当场失败并说明原因（不打桩 login，走真实登录编排）。
 
@@ -329,15 +238,7 @@ class TestLoginFailureSurfaced:
 
     def _run(self, monkeypatch, token_jsonpath):
         import app.engine.dag_executor as de
-        from app.models import ExecutionRecord
         from app.services.token_cache import EnvTokenCache
-
-        class MergeableDb(FakeDb):
-            def merge(self, obj):
-                return obj
-
-            def __contains__(self, obj):
-                return False
 
         class LoginClient:
             """HttpClient 替身：登录接口返回顶层 {token, user}（平台自身 /api/auth/login 的形状）"""
@@ -364,63 +265,71 @@ class TestLoginFailureSurfaced:
         client = LoginClient()
         monkeypatch.setattr(de, "build_http_client", lambda env: client)
         monkeypatch.setattr(de, "build_db_client", lambda env: None)
-        monkeypatch.setattr(de, "send_notify", lambda *a, **kw: None)
-        record = ExecutionRecord(case_id=1, env_id=28, status="running")
         env = SimpleNamespace(id=28, variables={}, timeout=5, login_config={
             "login_path": "/api/auth/login", "login_body": {"username": "u", "password": "p"},
             "token_jsonpath": token_jsonpath, "auth_header_value_template": "Bearer ${token}"})
         case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
         try:
-            de.DagExecutor(_snapshot(case, env), MergeableDb(), execution_record=record).execute()
+            outcome = de.DagExecutor(_snapshot(case, env), MemorySink()).execute(1)
         finally:
             EnvTokenCache._tokens.clear()
-        return record, client
+        return outcome, client
 
     def test_token_not_extracted_fails_execution_with_reason(self, monkeypatch):
-        record, client = self._run(monkeypatch, "$.data.token")
-        assert record.status == "failed"
-        err = record.summary["error"]
+        outcome, client = self._run(monkeypatch, "$.data.token")
+        assert outcome.status == "failed"
+        err = outcome.summary["error"]
         assert err.startswith("登录失败：")
         assert "未从登录响应提取到 token" in err
         assert "$.data.token" in err
         assert client.post_calls == ["/api/auth/login"]  # 止步于登录，业务请求一个没发
 
     def test_token_extracted_proceeds(self, monkeypatch):
-        record, client = self._run(monkeypatch, "$.token")
-        assert record.status == "success"
+        outcome, client = self._run(monkeypatch, "$.token")
+        assert outcome.status == "success"
         assert client.headers["Authorization"] == "Bearer T"
 
 
-class TestPlanNotifySuppression:
-    """方案成员记录不逐条通知：plan_id 非空 → 跳过单条通知（方案聚合通知接管）。"""
+class TestClosingResources:
+    """跑完关掉这条执行开过的连接——否则连续执行多个用例时连接池累积，后面的请求会超时"""
 
-    def _run(self, monkeypatch, record) -> list:
-        import app.engine.dag_executor as de
+    @staticmethod
+    def _closables(closed):
+        class Closable:
+            def __init__(self, label, broken=False):
+                self.label, self.broken = label, broken
 
-        calls = []
-        monkeypatch.setattr(de, "login", lambda *a, **kw: None)
-        monkeypatch.setattr(de, "build_http_client", lambda env: None)
-        monkeypatch.setattr(de, "build_db_client", lambda env: None)
-        monkeypatch.setattr(de, "send_notify", lambda *a, **kw: calls.append(a))
+            def close(self):
+                if self.broken:
+                    raise RuntimeError("关不动")
+                closed.append(self.label)
 
-        class MergeableDb(FakeDb):
-            def merge(self, obj):
-                return obj
+        class Client(StubHttpClient):
+            def __init__(self, label, broken=False):
+                super().__init__()
+                self.session = Closable(label, broken)
 
-            def __contains__(self, obj):
-                return False
+        return Closable, Client
 
-        env = SimpleNamespace(id=2, variables={}, timeout=5)
-        case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
-        de.DagExecutor(_snapshot(case, env), MergeableDb(), execution_record=record).execute()
-        return calls
+    def test_everything_the_run_opened_is_closed_including_extra_environments(self):
+        closed = []
+        Closable, Client = self._closables(closed)
+        other_env = SimpleNamespace(id=9, variables={}, timeout=5, node_retry_count=0, node_retry_interval=1)
+        executor = _executor(env=SimpleNamespace(id=1, variables={}, timeout=5, node_retry_count=0, node_retry_interval=1),
+                              envs={9: other_env})
+        executor.http_client, executor.db_client = Client("http:用例环境"), Closable("db:用例环境")
+        executor._extra_runtimes[9] = (other_env, Client("http:节点环境"), Closable("db:节点环境"))
 
-    def test_plan_record_suppresses_notify(self, monkeypatch):
-        from app.models import ExecutionRecord
-        record = ExecutionRecord(case_id=1, env_id=2, status="running", plan_id=9)
-        assert self._run(monkeypatch, record) == []
+        executor._close_resources()
 
-    def test_non_plan_record_still_notifies(self, monkeypatch):
-        from app.models import ExecutionRecord
-        record = ExecutionRecord(case_id=1, env_id=2, status="running")
-        assert len(self._run(monkeypatch, record)) == 1
+        assert closed == ["db:用例环境", "http:用例环境", "db:节点环境", "http:节点环境"]
+
+    def test_one_that_will_not_close_does_not_stop_the_others_or_raise(self):
+        closed = []
+        Closable, Client = self._closables(closed)
+        executor = _executor()
+        executor.http_client, executor.db_client = Client("http", broken=True), Closable("db")
+
+        executor._close_resources()                 # 不抛错：结果已经算出来了，不能因为关不动连接丢掉
+
+        assert closed == ["db"]

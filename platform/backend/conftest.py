@@ -161,15 +161,15 @@ def app_client(make_sqlite_engine, monkeypatch):
 
     from app import database, models
     from app.auth import get_current_user
-    from app.engine import runner
     from app.main import app
+    from app.runtime import execution
     from app.services import scheduler
 
     engine = make_sqlite_engine()
     models.Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
-    # get_db 每次请求从 database.SessionLocal 取会话；后台执行、重放、调度器各自按名导入了它
-    for module in (database, runner, scheduler):
+    # get_db 每次请求从 database.SessionLocal 取会话；后台执行、调度器各自按名导入了它
+    for module in (database, execution, scheduler):
         monkeypatch.setattr(module, "SessionLocal", factory)
     monkeypatch.setattr(database, "engine", engine)
 

@@ -599,7 +599,7 @@ class TestSaveNodeConfig:
         response = _save_node(app_client.client, world.dataset_id, "n2", {"body": {}})
 
         assert response.status_code == 400
-        assert response.json() == {"detail": f"用例正在执行中#{execution_id}，为避免运行与编辑串版本，保存节点入参配置已被阻止；"
+        assert response.json() == {"detail": f"用例正在执行中#{execution_id}：执行读的是开跑时的配置，此时保存会让报告和当前配置对不上，保存节点入参配置已被阻止；"
                                              "请等执行结束，或到执行记录中手动终止后再保存"}
         assert _rows(app_client, world.dataset_id) == [(world.row_id, 1, ROW)]
 
@@ -662,7 +662,7 @@ class TestRemoveNodeConfig:
         response = app_client.client.delete(f"{BASE}/{world.dataset_id}/node-config/ghost")
 
         assert response.status_code == 400
-        assert response.json() == {"detail": f"用例正在执行中#{execution_id}，为避免运行与编辑串版本，清理节点入参配置已被阻止；"
+        assert response.json() == {"detail": f"用例正在执行中#{execution_id}：执行读的是开跑时的配置，此时保存会让报告和当前配置对不上，清理节点入参配置已被阻止；"
                                              "请等执行结束，或到执行记录中手动终止后再保存"}
         assert _rows(app_client, world.dataset_id) == [(world.row_id, 1, ROW)]
 
