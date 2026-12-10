@@ -28,6 +28,8 @@ import shlex
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
+from .har_parser import API_NAME_MAX
+
 # cURL 数据参数，命中其一即认为该 token 后跟请求体
 _DATA_FLAGS = {"-d", "--data", "--data-raw", "--data-binary", "--data-ascii"}
 
@@ -280,7 +282,7 @@ def _parse_single_curl(cmd: str) -> tuple[dict[str, Any] | None, str | None]:
         "method": method,
         "path": path,
         "url": url,
-        "name": path,
+        "name": path[:API_NAME_MAX],
         "field_count": len(fields),
         "fields": fields,
         "is_array_body": is_array_body,

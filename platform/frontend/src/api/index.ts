@@ -862,8 +862,9 @@ export const fileApi = {
   },
   update: (id: number, data: { name?: string; category_id?: number | null }) =>
     http.put<TestFile>(`/files/${id}`, data).then((r) => r.data),
-  remove: (id: number) => http.delete<{ message: string; physical_removed: boolean }>(`/files/${id}`),
-  // 批量删除：多条件 AND 组合；dryRun=true 仅预览命中数与样例（与 UI 平台同款）
+  remove: (id: number) => http.delete<{ message: string; physical_removed: boolean }>(`/files/${id}`).then((r) => r.data),
+  // 批量删除：多条件 AND 组合；dryRun=true 仅预览命中数与样例。deleted 是删掉的记录数，
+  // decremented 是还有副本、这次只删了一份的记录数
   batchDelete: (data: {
     project_id: number
     ids?: number[] | null
@@ -875,7 +876,7 @@ export const fileApi = {
     created_before?: string | null
     dry_run: boolean
   }) =>
-    http.post<{ dry_run: boolean; count?: number; deleted?: number; physical_removed?: number;
+    http.post<{ dry_run: boolean; count?: number; deleted?: number; decremented?: number; physical_removed?: number;
                 sample?: { id: number; name: string; content_type: string; created_at: string; ref_count: number }[] }>(
       '/files/batch-delete', data).then((r) => r.data),
   // 下载/预览：用 axios 获取 blob（带 token），转 object URL 供 img/iframe/a 使用

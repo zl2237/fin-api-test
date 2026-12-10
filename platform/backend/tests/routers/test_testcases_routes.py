@@ -933,6 +933,47 @@ class TestDeleteCase:
         assert removed == schedule_ids
         assert _logs(app_client, "delete", "testcase") == [(case["id"], "待删")]
 
+    @pytest.mark.parametrize("status, word", [("running", "执行中"), ("queued", "排队中")])
+    def test_a_case_whose_execution_has_not_finished_cannot_be_deleted(self, app_client, world, monkeypatch,
+                                                                       status, word):
+        """用例还在执行（排队中或执行中）：删除被拒。此前直接删——执行线程照常往下跑、发请求，
+        这一条执行的结果和步骤却没处记了。先等执行结束，或到执行记录里手动终止"""
+        removed = []
+        monkeypatch.setattr(scheduler_service, "remove", removed.append)
+        case = world.seed.case(world.pa["id"], "执行中")
+        execution_id = _add_execution(app_client, case["id"], status=status)
+
+        response = world.client.delete(f"/api/testcases/{case['id']}")
+
+        assert response.status_code == 409
+        assert response.json() == {"detail": f"用例「执行中」正在{word}（记录 #{execution_id}）：删掉用例，"
+                                             "这一条执行的结果和步骤就没处记了。请等执行结束，或到执行记录中手动终止后再删除"}
+        assert _case_row(app_client, case["id"]).name == "执行中"       # 用例还在
+        assert removed == []
+
+    def test_a_zombie_record_does_not_block_deletion(self, app_client, world):
+        """线程失联留下的 running（超过僵尸阈值）不能让用例永远删不掉"""
+        case = world.seed.case(world.pa["id"], "僵尸")
+        _add_execution(app_client, case["id"], started_at=datetime.now() - timedelta(hours=7))
+        assert world.client.delete(f"/api/testcases/{case['id']}").status_code == 200
+
+    def test_an_unfinished_record_without_a_start_time_also_blocks_deletion(self, app_client, world):
+        """没有开始时间的未结束记录（脏数据）同样算没结束：不能因为比不出先后就放行"""
+        case = world.seed.case(world.pa["id"], "没有开始时间")
+        _add_execution(app_client, case["id"])
+        with app_client.factory() as db:      # ORM 写入时总会给开始时间：直接把这一列改成空
+            db.query(models.ExecutionRecord).filter(models.ExecutionRecord.case_id == case["id"]) \
+                .update({models.ExecutionRecord.started_at: None}, synchronize_session=False)
+            db.commit()
+
+        assert world.client.delete(f"/api/testcases/{case['id']}").status_code == 409
+
+    @pytest.mark.parametrize("status", ["success", "failed", "terminated", "interrupted"])
+    def test_once_the_execution_has_ended_the_case_can_be_deleted(self, app_client, world, status):
+        case = world.seed.case(world.pa["id"], f"跑完-{status}")
+        _add_execution(app_client, case["id"], status=status)
+        assert world.client.delete(f"/api/testcases/{case['id']}").status_code == 200
+
     def test_delete_without_schedules_leaves_the_scheduler_alone(self, app_client, world, monkeypatch):
         removed = []
         monkeypatch.setattr(scheduler_service, "remove", removed.append)
@@ -1144,8 +1185,7 @@ def _move(world, payload):
 
 class TestBatchMoveAndReorder:
     def test_move_without_a_project_view_sets_the_group_column(self, app_client, world):
-        # 已知问题（RISK_BACKLOG DATA-18）：不带项目视角的批量移动不校验目标分组属于本项目——这里是把项目 B 的分组写到了项目 A 的用例上。用例如实记录现状，修好后应改成拒绝
-        first, second = world.seed.group(world.pa["id"], "一组"), world.seed.group(world.pb["id"], "二组")
+        first, second = world.seed.group(world.pa["id"], "一组"), world.seed.group(world.pa["id"], "二组")
         c1 = world.seed.case(world.pa["id"], "c1", group_id=first["id"])
         c2, c3 = world.seed.case(world.pa["id"], "c2"), world.seed.case(world.pa["id"], "c3")
         response = _move(world, {"case_ids": [c1["id"], c2["id"]], "group_id": second["id"]})
@@ -1156,6 +1196,30 @@ class TestBatchMoveAndReorder:
         assert _logs(app_client, "update", "testcase") == [(None, "批量移动2个用例")]
         assert _move(world, {"case_ids": [c1["id"]], "group_id": None}).json()["updated"] == 1  # 移回未分组
         assert _case_row(app_client, c1["id"]).group_id is None
+
+    def test_move_without_a_project_view_rejects_a_group_of_another_project(self, app_client, world):
+        """不带项目视角时也要校验。此前项目 B 的分组能写到项目 A 的用例上——这个用例在两个项目的
+        分组树里都看不到（DATA-18）"""
+        own, foreign = world.seed.group(world.pa["id"], "一组"), world.seed.group(world.pb["id"], "二组")
+        c1 = world.seed.case(world.pa["id"], "c1", group_id=own["id"])
+        c2 = world.seed.case(world.pa["id"], "c2")
+
+        response = _move(world, {"case_ids": [c1["id"], c2["id"]], "group_id": foreign["id"]})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "目标分组不属于用例「c1」所在的项目（分组按项目隔离）"}
+        assert [_case_row(app_client, c["id"]).group_id for c in (c1, c2)] == [own["id"], None]
+        assert _logs(app_client, "update", "testcase") == []
+
+    def test_move_without_a_project_view_into_a_group_that_does_not_exist_is_a_data_conflict(self, app_client, world):
+        """分组不存在：落库时外键拦（409），用例的分组不变"""
+        case = world.seed.case(world.pa["id"], "c1")
+
+        response = _move(world, {"case_ids": [case["id"]], "group_id": 999999})
+
+        assert response.status_code == 409
+        assert response.json()["code"] == "data_conflict"
+        assert _case_row(app_client, case["id"]).group_id is None
 
     def test_move_counts_only_cases_that_exist(self, world):
         group = world.seed.group(world.pa["id"], "一组")

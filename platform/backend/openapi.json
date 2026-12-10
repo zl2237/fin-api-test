@@ -3542,7 +3542,7 @@
           "接口定义"
         ],
         "summary": "Import Apis",
-        "description": "从 Swagger/OpenAPI JSON 导入接口定义，自动生成字段",
+        "description": "从 Swagger/OpenAPI JSON 导入接口定义，自动生成字段。\n文档的形状不对（paths / 操作 / 请求体定义不是对象）回 400，说清是哪里，整批不导入",
         "operationId": "import_apis_api_apis_import_post",
         "security": [
           {
@@ -8761,7 +8761,7 @@
           "字段字典"
         ],
         "summary": "Batch Import",
-        "description": "批量导入字段字典（覆盖式：同 key 更新 label，新 key 插入）\n\n请求体示例：\n{\n  \"project_id\": 1,\n  \"items\": [\n    {\"key\": \"order_id\", \"label\": \"订单ID\"},\n    {\"key\": \"bl_no\", \"label\": \"提单号\"}\n  ]\n}",
+        "description": "批量导入字段字典（覆盖式：同 key 更新 label，新 key 插入；一批里同一个 key 出现多次按后者为准）\n\n请求体示例：\n{\n  \"project_id\": 1,\n  \"items\": [\n    {\"key\": \"order_id\", \"label\": \"订单ID\"},\n    {\"key\": \"bl_no\", \"label\": \"提单号\"}\n  ]\n}",
         "operationId": "batch_import_api_field_dictionaries_batch_post",
         "security": [
           {
@@ -9293,6 +9293,7 @@
           "文件中心"
         ],
         "summary": "Delete File",
+        "description": "删一份引用。还有副本时只减计数（消息里说还剩几份）；最后一份删掉时记录消失，\n物理文件在没有别的项目再用它时一并删除",
         "operationId": "delete_file_api_files__file_id__delete",
         "security": [
           {
@@ -9480,7 +9481,7 @@
           "文件中心"
         ],
         "summary": "Batch Delete Files",
-        "description": "按条件批量删除（AND 组合）。dry_run=True 仅返回命中数与样例（预览）；\n执行删除走与单删相同的引用计数语义（ref_count-1，归零才清物理文件）。\n至少需要一个过滤条件，防止误清整个项目。",
+        "description": "按条件批量删除（AND 组合）。dry_run=True 仅返回命中数与样例（预览）；\n执行删除走与单删相同的引用计数语义：还有副本的只减一份副本（decremented），\n没有副本的删记录（deleted）。physical_removed 是真正从磁盘删掉的文件数。\n至少需要一个过滤条件，防止误清整个项目。",
         "operationId": "batch_delete_files_api_files_batch_delete_post",
         "security": [
           {
@@ -9743,6 +9744,7 @@
           "文件中心"
         ],
         "summary": "Delete Category",
+        "description": "删除分类，连同子分类。分类里（含子分类）还有文件时拒绝（409）。",
         "operationId": "delete_category_api_file_categories__category_id__delete",
         "security": [
           {
@@ -9911,10 +9913,12 @@
           },
           "name": {
             "type": "string",
+            "maxLength": 100,
             "title": "Name"
           },
           "code": {
             "type": "string",
+            "maxLength": 100,
             "title": "Code"
           },
           "category": {
@@ -9935,6 +9939,7 @@
           },
           "path": {
             "type": "string",
+            "maxLength": 500,
             "title": "Path"
           },
           "description": {
@@ -9986,7 +9991,8 @@
           "code",
           "path"
         ],
-        "title": "ApiCreate"
+        "title": "ApiCreate",
+        "description": "新建接口。名称 / 编码 / 路径有列宽上限、不能空白（超了到 MySQL 严格模式下是 500）；\n方法统一存大写——导入的去重按方法比较，库里混着小写时同一个接口会被重复导入"
       },
       "ApiDebugRequest": {
         "properties": {
@@ -10018,12 +10024,14 @@
         "properties": {
           "key": {
             "type": "string",
+            "maxLength": 200,
             "title": "Key"
           },
           "label": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -10033,6 +10041,7 @@
           },
           "field_type": {
             "type": "string",
+            "maxLength": 20,
             "title": "Field Type",
             "default": "string"
           },
@@ -10073,7 +10082,8 @@
         "required": [
           "key"
         ],
-        "title": "ApiFieldIn"
+        "title": "ApiFieldIn",
+        "description": "接口的一个请求字段。key / label / field_type 的列宽照着 api_fields 的列（200 / 100 / 20）：\n超了在这里就是 422（此前到 MySQL 严格模式下是 500）"
       },
       "ApiFieldOut": {
         "properties": {
@@ -10165,6 +10175,7 @@
           },
           "name": {
             "type": "string",
+            "maxLength": 100,
             "title": "Name"
           },
           "sort_order": {
@@ -10236,7 +10247,8 @@
           "name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -10708,30 +10720,11 @@
         ],
         "title": "ApiOut"
       },
-      "ApiReorderItem": {
-        "properties": {
-          "id": {
-            "type": "integer",
-            "title": "Id"
-          },
-          "sort_order": {
-            "type": "integer",
-            "title": "Sort Order"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "sort_order"
-        ],
-        "title": "ApiReorderItem",
-        "description": "重排序单项：接口ID + 新的 sort_order"
-      },
       "ApiReorderRequest": {
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/ApiReorderItem"
+              "$ref": "#/components/schemas/ReorderItem"
             },
             "type": "array",
             "title": "Items"
@@ -10760,7 +10753,8 @@
           "name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -10771,7 +10765,8 @@
           "code": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -10804,7 +10799,8 @@
           "path": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 500
               },
               {
                 "type": "null"
@@ -10872,7 +10868,8 @@
           }
         },
         "type": "object",
-        "title": "ApiUpdate"
+        "title": "ApiUpdate",
+        "description": "更新接口：没带的字段不动。\n\nname / code / method / path 这几列不允许为空：显式传 null 或空白在这里就是 422。\n此前一路落到数据库的非空约束上，没被归类，回 500"
       },
       "AssertionRecordOut": {
         "properties": {
@@ -11377,29 +11374,11 @@
         "title": "CaseProjectEnvIn",
         "description": "设置跨系统用例在指定项目视角的执行环境（2026-11-13）。\n\nenv_id 为 null = 清除绑定回退该项目默认环境；project_id 须为该用例派生\n归属的非原生项目，env 须属于该项目。生效范围：仅该用例内属于该项目的\n节点（节点显式绑定的环境不受影响）。"
       },
-      "CaseReorderItem": {
-        "properties": {
-          "id": {
-            "type": "integer",
-            "title": "Id"
-          },
-          "sort_order": {
-            "type": "integer",
-            "title": "Sort Order"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "sort_order"
-        ],
-        "title": "CaseReorderItem"
-      },
       "CaseReorderRequest": {
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/CaseReorderItem"
+              "$ref": "#/components/schemas/ReorderItem"
             },
             "type": "array",
             "title": "Items"
@@ -11526,8 +11505,7 @@
           },
           "previews": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/ImportPreviewIn"
             },
             "type": "array",
             "title": "Previews"
@@ -12174,8 +12152,7 @@
         "properties": {
           "items": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/ReorderItem"
             },
             "type": "array",
             "title": "Items"
@@ -12186,7 +12163,7 @@
           "items"
         ],
         "title": "EnvironmentReorderRequest",
-        "description": "批量重排序环境（拖拽排序）"
+        "description": "批量重排序环境（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500"
       },
       "EnvironmentUpdate": {
         "properties": {
@@ -13142,10 +13119,12 @@
         "properties": {
           "key": {
             "type": "string",
+            "maxLength": 200,
             "title": "Key"
           },
           "label": {
             "type": "string",
+            "maxLength": 100,
             "title": "Label"
           }
         },
@@ -13177,7 +13156,7 @@
           "items"
         ],
         "title": "FieldDictionaryBatchIn",
-        "description": "批量导入：覆盖式写入（同 key 更新 label）"
+        "description": "批量导入：覆盖式写入（同 key 更新 label；一批里同一个 key 出现多次按后者为准）"
       },
       "FieldDictionaryCreate": {
         "properties": {
@@ -13187,10 +13166,12 @@
           },
           "key": {
             "type": "string",
+            "maxLength": 200,
             "title": "Key"
           },
           "label": {
             "type": "string",
+            "maxLength": 100,
             "title": "Label"
           }
         },
@@ -13200,7 +13181,8 @@
           "key",
           "label"
         ],
-        "title": "FieldDictionaryCreate"
+        "title": "FieldDictionaryCreate",
+        "description": "新增一条"
       },
       "FieldDictionaryOut": {
         "properties": {
@@ -13303,7 +13285,8 @@
           "key": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 200
               },
               {
                 "type": "null"
@@ -13314,7 +13297,8 @@
           "label": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -13324,7 +13308,8 @@
           }
         },
         "type": "object",
-        "title": "FieldDictionaryUpdate"
+        "title": "FieldDictionaryUpdate",
+        "description": "更新一条：带的字段才改。key / label 显式传 null 是 422——此前一路落到数据库的非空约束上"
       },
       "FileBatchDeleteRequest": {
         "properties": {
@@ -13785,8 +13770,7 @@
           },
           "previews": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/ImportPreviewIn"
             },
             "type": "array",
             "title": "Previews"
@@ -13938,6 +13922,87 @@
         ],
         "title": "HomeSummaryOut",
         "description": "工作台聚合（一次请求喂饱首页，替代 4 个重列表接口的全量拉取）"
+      },
+      "ImportPreviewFieldIn": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "field_type": {
+            "type": "string",
+            "title": "Field Type",
+            "default": "string"
+          },
+          "default_value": {
+            "title": "Default Value",
+            "default": ""
+          },
+          "in": {
+            "type": "string",
+            "title": "In",
+            "default": "body"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "title": "ImportPreviewFieldIn",
+        "description": "导入预览项里的一个字段（与 HAR 预览的结构一致）"
+      },
+      "ImportPreviewIn": {
+        "properties": {
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ImportPreviewFieldIn"
+            },
+            "type": "array",
+            "title": "Fields",
+            "default": []
+          },
+          "is_array_body": {
+            "type": "boolean",
+            "title": "Is Array Body",
+            "default": false
+          },
+          "content_type": {
+            "type": "string",
+            "title": "Content Type",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "method",
+          "path"
+        ],
+        "title": "ImportPreviewIn",
+        "description": "导入的预览项（与 HAR 预览的结构一致）。method / path、字段的 key 必须有：\n此前类型是裸 dict，缺了一项到解析时才炸，回 500"
       },
       "LoginRequest": {
         "properties": {
@@ -14520,8 +14585,7 @@
         "properties": {
           "items": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/ReorderItem"
             },
             "type": "array",
             "title": "Items"
@@ -14532,7 +14596,7 @@
           "items"
         ],
         "title": "ProjectReorderRequest",
-        "description": "批量重排序项目（拖拽排序）"
+        "description": "批量重排序项目（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500"
       },
       "ProjectUpdate": {
         "properties": {
@@ -14700,6 +14764,7 @@
         "properties": {
           "username": {
             "type": "string",
+            "maxLength": 50,
             "title": "Username"
           },
           "password": {
@@ -14723,7 +14788,27 @@
           "username",
           "password"
         ],
-        "title": "RegisterRequest"
+        "title": "RegisterRequest",
+        "description": "自助注册（受 REGISTER_ENABLED 开关控制）"
+      },
+      "ReorderItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "sort_order": {
+            "type": "integer",
+            "title": "Sort Order"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "sort_order"
+        ],
+        "title": "ReorderItem",
+        "description": "重排序单项：这一项的 id + 新的 sort_order（项目 / 环境 / 接口 / 用例的排序共用）"
       },
       "ReorderResultOut": {
         "properties": {
@@ -15684,6 +15769,7 @@
         "properties": {
           "username": {
             "type": "string",
+            "maxLength": 50,
             "title": "Username"
           },
           "password": {
@@ -15724,7 +15810,8 @@
           "username",
           "password"
         ],
-        "title": "UserCreateRequest"
+        "title": "UserCreateRequest",
+        "description": "管理员新建用户（用户名的规矩与自助注册相同）"
       },
       "UserInfoUpdate": {
         "properties": {

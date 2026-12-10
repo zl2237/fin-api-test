@@ -93,11 +93,19 @@ class TestBatchMoveProjectView:
             crud.batch_move_testcases(db, [native_b.id], ga.id, project_id=pa.id)
 
     def test_legacy_call_without_project(self, db):
-        """缺省 project_id = 经典整组替换（旧调用兼容），不落覆写表"""
+        """缺省 project_id = 经典语义（直接改 group_id 列，不落覆写表），目标分组必须是用例所在项目的。
+        此前不查——项目 B 的分组能写到项目 A 的用例上，这个用例在两个项目的分组树里都看不到
+        （RISK_BACKLOG DATA-18）"""
         pa, pb, ga, gb, cross, _ = _seed(db)
-        n = crud.batch_move_testcases(db, [cross.id], gb.id)
-        assert n == 1
-        assert cross.group_id == gb.id  # 旧行为：直接改列（历史调用方语义）
+        own = models.CaseGroup(project_id=pa.id, name="物流-另一组")
+        db.add(own)
+        db.commit()
+
+        with pytest.raises(ValueError, match="目标分组不属于用例「跨系统-推送」所在的项目"):
+            crud.batch_move_testcases(db, [cross.id], gb.id)
+        assert cross.group_id == ga.id  # 整笔不动
+        assert crud.batch_move_testcases(db, [cross.id], own.id) == 1  # 本项目的分组：照旧改列
+        assert cross.group_id == own.id
         assert db.query(models.CaseGroupOverride).count() == 0
 
 

@@ -2,7 +2,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 # ============ 通用 ============
@@ -10,9 +10,23 @@ class ORMBase(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+def _text(value: Any) -> str:
+    """去掉首尾空白；空白的不收。请求里的名称类字段都过一遍"""
+    text = str(value if value is not None else "").strip()
+    if not text:
+        raise ValueError("不能为空白")
+    return text
+
+
 class MessageOut(BaseModel):
     """通用消息响应：删除/重置/触发等只回一句话的端点"""
     message: str
+
+
+class ReorderItem(BaseModel):
+    """重排序单项：这一项的 id + 新的 sort_order（项目 / 环境 / 接口 / 用例的排序共用）"""
+    id: int
+    sort_order: int
 
 
 class ReorderResultOut(MessageOut):
@@ -53,10 +67,26 @@ class LoginRequest(BaseModel):
     password: str
 
 
+def _username(value: str) -> str:
+    """登录用户名：首尾空白去掉后 2~50 个字符（列宽）——与「编辑用户」同一个口径。
+    此前自助注册和管理员新建都照收空串 / 空白（账号名叫空白，登录页没法输入）；
+    单个字符的注册得进来，之后却过不了「编辑用户」的 2 个字符"""
+    text = value.strip()
+    if len(text) < 2:
+        raise ValueError("用户名至少 2 个字符")
+    return text
+
+
 class RegisterRequest(BaseModel):
-    username: str
+    """自助注册（受 REGISTER_ENABLED 开关控制）"""
+    username: str = Field(max_length=50)
     password: str
     name: str | None = None
+
+    @field_validator("username")
+    @classmethod
+    def _usable_username(cls, value: str) -> str:
+        return _username(value)
 
 
 class UserOut(ORMBase):
@@ -82,11 +112,17 @@ class LoginResponse(BaseModel):
 
 
 class UserCreateRequest(BaseModel):
-    username: str
+    """管理员新建用户（用户名的规矩与自助注册相同）"""
+    username: str = Field(max_length=50)
     password: str
     name: str | None = None
     role: str = "member"
     department: str | None = Field(default=None, max_length=50)
+
+    @field_validator("username")
+    @classmethod
+    def _usable_username(cls, value: str) -> str:
+        return _username(value)
 
 
 class UserRoleUpdate(BaseModel):
@@ -141,8 +177,8 @@ class ProjectUpdate(BaseModel):
 
 
 class ProjectReorderRequest(BaseModel):
-    """批量重排序项目（拖拽排序）"""
-    items: list[dict[str, Any]]
+    """批量重排序项目（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500"""
+    items: list[ReorderItem]
 
 
 class ProjectOut(ORMBase, AuditMixin):
@@ -187,8 +223,8 @@ class EnvironmentUpdate(BaseModel):
 
 
 class EnvironmentReorderRequest(BaseModel):
-    """批量重排序环境（拖拽排序）"""
-    items: list[dict[str, Any]]
+    """批量重排序环境（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500"""
+    items: list[ReorderItem]
 
 
 class CipherTestRequest(BaseModel):
@@ -230,14 +266,30 @@ class EnvironmentOut(ORMBase, AuditMixin):
 class ApiGroupCreate(BaseModel):
     project_id: int
     parent_id: int | None = None
-    name: str
+    name: str = Field(max_length=100)       # 列宽；空白名称在验证器里拦
     sort_order: int = 0
+
+    @field_validator("name")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError("分组名称不能为空白")
+        return text
 
 
 class ApiGroupUpdate(BaseModel):
-    name: str | None = None
+    name: str | None = Field(default=None, max_length=100)
     parent_id: int | None = None
     sort_order: int | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        text = None if value is None else str(value).strip()
+        if value is not None and not text:
+            raise ValueError("分组名称不能为空白")
+        return text
 
 
 class ApiGroupOut(ORMBase):
@@ -251,9 +303,11 @@ class ApiGroupOut(ORMBase):
 
 # ============ ApiField ============
 class ApiFieldIn(BaseModel):
-    key: str
-    label: str | None = None
-    field_type: str = "string"
+    """接口的一个请求字段。key / label / field_type 的列宽照着 api_fields 的列（200 / 100 / 20）：
+    超了在这里就是 422（此前到 MySQL 严格模式下是 500）"""
+    key: str = Field(max_length=200)
+    label: str | None = Field(default=None, max_length=100)
+    field_type: str = Field(default="string", max_length=20)
     required: bool = False
     default_value: str | None = None
     remark: str | None = None
@@ -274,32 +328,65 @@ class ApiFieldOut(ORMBase):
 
 # ============ ApiDefinition ============
 class ApiCreate(BaseModel):
+    """新建接口。名称 / 编码 / 路径有列宽上限、不能空白（超了到 MySQL 严格模式下是 500）；
+    方法统一存大写——导入的去重按方法比较，库里混着小写时同一个接口会被重复导入"""
     project_id: int
     group_id: int | None = None
-    name: str
-    code: str
+    name: str = Field(max_length=100)
+    code: str = Field(max_length=100)
     category: str | None = None
     method: str = "POST"
-    path: str
+    path: str = Field(max_length=500)
     description: str | None = None
     request_template: Any = {}
     headers_template: dict[str, Any] = {}
     fields: list[ApiFieldIn] = []
     crypto_config: dict[str, Any] | None = None
 
+    @field_validator("name", "code", "path")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        return _text(value)
+
+    @field_validator("method")
+    @classmethod
+    def _upper(cls, value: str) -> str:
+        return _text(value).upper()
+
 
 class ApiUpdate(BaseModel):
+    """更新接口：没带的字段不动。
+
+    name / code / method / path 这几列不允许为空：显式传 null 或空白在这里就是 422。
+    此前一路落到数据库的非空约束上，没被归类，回 500"""
     group_id: int | None = None
-    name: str | None = None
-    code: str | None = None
+    name: str | None = Field(default=None, max_length=100)
+    code: str | None = Field(default=None, max_length=100)
     category: str | None = None
     method: str | None = None
-    path: str | None = None
+    path: str | None = Field(default=None, max_length=500)
     description: str | None = None
     request_template: Any | None = None
     headers_template: dict[str, Any] | None = None
     fields: list[ApiFieldIn] | None = None
     crypto_config: dict[str, Any] | None = None
+
+    @field_validator("name", "code", "path")
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        return None if value is None else _text(value)
+
+    @field_validator("method")
+    @classmethod
+    def _upper(cls, value: str | None) -> str | None:
+        return None if value is None else _text(value).upper()
+
+    @model_validator(mode="after")
+    def _required_columns_cannot_be_null(self) -> "ApiUpdate":
+        for column in ("name", "code", "method", "path"):
+            if column in self.model_fields_set and getattr(self, column) is None:
+                raise ValueError(f"{column} 不能为空")
+        return self
 
 
 class ApiBatchMove(BaseModel):
@@ -308,25 +395,14 @@ class ApiBatchMove(BaseModel):
     group_id: int | None = None
 
 
-class ApiReorderItem(BaseModel):
-    """重排序单项：接口ID + 新的 sort_order"""
-    id: int
-    sort_order: int
-
-
 class ApiReorderRequest(BaseModel):
     """批量重排序接口（组内拖拽排序）"""
-    items: list[ApiReorderItem]
-
-
-class CaseReorderItem(BaseModel):
-    id: int
-    sort_order: int
+    items: list[ReorderItem]
 
 
 class CaseReorderRequest(BaseModel):
     """批量重排序用例（组内拖拽排序）"""
-    items: list[CaseReorderItem]
+    items: list[ReorderItem]
 
 
 class ApiImportRequest(BaseModel):
@@ -381,11 +457,33 @@ class HarPreviewResponse(BaseModel):
     previews: list[HarPreviewItem] = []
 
 
+class ImportPreviewFieldIn(BaseModel):
+    """导入预览项里的一个字段（与 HAR 预览的结构一致）"""
+    model_config = ConfigDict(populate_by_name=True)
+
+    key: str
+    field_type: str = "string"
+    default_value: Any = ""
+    in_: str = Field(default="body", alias="in")     # in 是关键字：字段名换一个，进出都用别名
+    required: bool = False
+
+
+class ImportPreviewIn(BaseModel):
+    """导入的预览项（与 HAR 预览的结构一致）。method / path、字段的 key 必须有：
+    此前类型是裸 dict，缺了一项到解析时才炸，回 500"""
+    method: str
+    path: str
+    name: str | None = None
+    fields: list[ImportPreviewFieldIn] = []
+    is_array_body: bool = False
+    content_type: str = ""
+
+
 class HarImportRequest(BaseModel):
     """HAR 导入请求：用户勾选的接口列表"""
     project_id: int
     group_id: int | None = None
-    previews: list[dict[str, Any]]  # 用户勾选的预览项（含 method/path/name/fields/is_array_body）
+    previews: list[ImportPreviewIn]  # 用户勾选的预览项（含 method/path/name/fields/is_array_body）
 
 
 class CurlPreviewRequest(BaseModel):
@@ -404,7 +502,7 @@ class CurlImportRequest(BaseModel):
     """cURL 导入请求：用户勾选的接口列表"""
     project_id: int
     group_id: int | None = None
-    previews: list[dict[str, Any]]  # 用户勾选的预览项（结构与 HAR 一致）
+    previews: list[ImportPreviewIn]  # 用户勾选的预览项（结构与 HAR 一致）
 
 
 class ApiDebugRequest(BaseModel):
@@ -799,25 +897,50 @@ class TestScheduleOut(ORMBase):
 
 
 # ============ FieldDictionary 字段字典 ============
-class FieldDictItemIn(BaseModel):
+class _KeyAndLabel(BaseModel):
+    """字段名与中文含义的规矩（新增、批量导入、更新共用）。首尾空白去掉——「 order_id 」和
+    「order_id」是同一个字段；空白的不收（此前照收，字典里多出一条永远匹配不上字段的条目）。
+    列宽（200 / 100）按去掉空白之后的长度算，超了是 422（此前到 MySQL 严格模式下是 500）"""
+
+    @field_validator("key", "label", mode="before", check_fields=False)
+    @classmethod
+    def _trim(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("key", "label", check_fields=False)
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        return None if value is None else _text(value)
+
+
+class FieldDictItemIn(_KeyAndLabel):
     """批量导入单行：key=label"""
-    key: str
-    label: str
+    key: str = Field(max_length=200)
+    label: str = Field(max_length=100)
 
 
-class FieldDictionaryCreate(BaseModel):
+class FieldDictionaryCreate(_KeyAndLabel):
+    """新增一条"""
     project_id: int
-    key: str
-    label: str
+    key: str = Field(max_length=200)
+    label: str = Field(max_length=100)
 
 
-class FieldDictionaryUpdate(BaseModel):
-    key: str | None = None
-    label: str | None = None
+class FieldDictionaryUpdate(_KeyAndLabel):
+    """更新一条：带的字段才改。key / label 显式传 null 是 422——此前一路落到数据库的非空约束上"""
+    key: str | None = Field(default=None, max_length=200)
+    label: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def _required_columns_cannot_be_null(self) -> "FieldDictionaryUpdate":
+        for column in ("key", "label"):
+            if column in self.model_fields_set and getattr(self, column) is None:
+                raise ValueError(f"{column} 不能为空")
+        return self
 
 
 class FieldDictionaryBatchIn(BaseModel):
-    """批量导入：覆盖式写入（同 key 更新 label）"""
+    """批量导入：覆盖式写入（同 key 更新 label；一批里同一个 key 出现多次按后者为准）"""
     project_id: int
     items: list[FieldDictItemIn]
 

@@ -213,6 +213,69 @@ class TestApiGroups:
         assert response.status_code == 422
         assert "project_id" in response.json()["detail"]
 
+    def test_a_parent_from_another_project_or_inside_the_own_tree_is_refused(self, backend):
+        """上级必须是同一个项目的分组，不能是自己或自己的后代（否则树就断了）。此前都照收：
+        分组挂到了别的项目的树下面，或者成了自己的子分组"""
+        client = backend.client
+        project_id = _project(client)
+        foreign = _group(client, _project(client, "别的项目"), "别的项目的分组")
+        parent = _group(client, project_id, "订单")
+        child = _group(client, project_id, "下单", parent_id=parent["id"])
+        grandchild = _group(client, project_id, "提交", parent_id=child["id"])
+        before = {g.id: (g.project_id, g.parent_id, g.name)
+                  for g in _all_groups(backend)}
+
+        created = client.post("/api/api-groups", json={"project_id": project_id, "name": "X", "parent_id": foreign["id"]})
+        under_self = client.put(f"/api/api-groups/{parent['id']}", json={"parent_id": parent["id"]})
+        under_own_child = client.put(f"/api/api-groups/{parent['id']}", json={"parent_id": grandchild["id"]})
+        moved_abroad = client.put(f"/api/api-groups/{child['id']}", json={"parent_id": foreign["id"]})
+
+        assert created.status_code == 400
+        assert created.json() == {"code": "bad_request", "detail": "父分组不属于同一个项目"}
+        for response in (under_self, under_own_child):
+            assert response.status_code == 400
+            assert response.json()["detail"] == "不能把分组移到它自己或它的子分组下面"
+        assert moved_abroad.status_code == 400 and moved_abroad.json()["detail"] == "父分组不属于同一个项目"
+        assert {g.id: (g.project_id, g.parent_id, g.name) for g in _all_groups(backend)} == before
+
+    def test_groups_left_pointing_at_each_other_by_the_old_api_can_be_moved_out(self, backend):
+        """改动前分组可以互为上级；存量里留着这种行时，换上级的请求不能一直挂着"""
+        client = backend.client
+        project_id = _project(client)
+        with backend.factory() as db:
+            first = models.ApiGroup(project_id=project_id, name="甲")
+            db.add(first)
+            db.flush()
+            second = models.ApiGroup(project_id=project_id, name="乙", parent_id=first.id)
+            db.add(second)
+            db.flush()
+            first.parent_id = second.id
+            db.commit()
+            first_id = first.id
+        normal = _group(client, project_id, "正常")
+
+        response = client.put(f"/api/api-groups/{first_id}", json={"parent_id": normal["id"]})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["parent_id"] == normal["id"]
+
+    @pytest.mark.parametrize("name", ["", "   ", "长" * 101])
+    def test_a_blank_or_overlong_name_is_refused(self, backend, name):
+        """分组名不能空白、不能超过列宽（100），请求解析时就是 422。空白名称此前照收；超长的到 MySQL
+        严格模式下是 500"""
+        client = backend.client
+        project_id = _project(client)
+
+        created = client.post("/api/api-groups", json={"project_id": project_id, "name": name})
+        group = _group(client, project_id, "订单")
+        renamed = client.put(f"/api/api-groups/{group['id']}", json={"name": name})
+
+        for response in (created, renamed):
+            assert response.status_code == 422 and response.json()["code"] == "validation_error"
+            assert "name" in response.json()["detail"]
+        assert "分组名称不能为空白" in created.json()["detail"] or name.strip()
+        assert [g.name for g in _all_groups(backend)] == ["订单"]
+
     def test_update_renames_reparents_and_reorders(self, backend):
         client = backend.client
         project_id = _project(client)
@@ -298,6 +361,24 @@ class TestApiGroups:
 # ============ 新建接口 ============
 
 class TestCreateApi:
+    @pytest.mark.parametrize("field, fragment", [
+        ({"key": "k" * 201}, "fields.0.key"),
+        ({"key": "ok", "label": "长" * 101}, "fields.0.label"),
+        ({"key": "ok", "field_type": "t" * 21}, "fields.0.field_type"),
+    ], ids=["overlong-key", "overlong-label", "overlong-field-type"])
+    def test_a_field_wider_than_its_column_is_rejected(self, backend, field, fragment):
+        """字段的 key / label / field_type 照着列宽（200 / 100 / 20）：超了是 422。
+        此前内存库里照收，MySQL 严格模式下是 500"""
+        client = backend.client
+        project_id = _project(client)
+        api = _api(client, project_id, "a")
+
+        created = client.post("/api/apis", json=_api_payload(project_id, "b", fields=[field]))
+        updated = client.put(f"/api/apis/{api['id']}", json={"fields": [field]})
+
+        for response in (created, updated):
+            assert response.status_code == 422 and fragment in response.json()["detail"]
+
     def test_creates_the_api_with_its_fields_and_audit_columns(self, backend):
         client = backend.client
         project_id = _project(client)
@@ -373,6 +454,28 @@ class TestCreateApi:
         with backend.factory() as db:
             assert db.query(models.ApiDefinition).count() == 0
 
+    def test_a_group_of_another_project_is_refused_before_it_reaches_the_database(self, backend):
+        """分组存在但属于别的项目：400。外键拦不下它——接口就此挂到了别的项目的分组下，分组树里看不到它"""
+        client = backend.client
+        foreign = _group(client, _project(client, "别的项目"), "别的项目的分组")
+
+        response = client.post("/api/apis", json=_api_payload(_project(client), "a", group_id=foreign["id"]))
+
+        assert response.status_code == 400
+        assert response.json() == {"code": "bad_request", "detail": "分组不属于接口所在的项目"}
+        with backend.factory() as db:
+            assert db.query(models.ApiDefinition).count() == 0
+
+    def test_the_method_is_stored_in_upper_case(self, backend):
+        """方法统一存大写：导入去重按方法比较，库里混着小写的话同一个接口会被重复导入"""
+        client = backend.client
+        project_id = _project(client)
+
+        created = _ok(client.post("/api/apis", json=_api_payload(project_id, "a", method="patch")))
+        renamed = _ok(client.put(f"/api/apis/{created['id']}", json={"method": "delete"}))
+
+        assert (created["method"], renamed["method"]) == ("PATCH", "DELETE")
+
 
 # ============ 接口列表 ============
 
@@ -433,6 +536,11 @@ class TestListApis:
 
         assert response.status_code == 422
         assert response.json()["code"] == "validation_error"
+
+
+def _all_groups(backend):
+    with backend.factory() as db:
+        return db.query(models.ApiGroup).order_by(models.ApiGroup.id).all()
 
 
 def _id_of(client, project_id, code):
@@ -496,7 +604,7 @@ class TestExportApis:
         assert response.status_code == 400
         assert response.json() == {"detail": "当前筛选条件下没有可导出的接口"}
 
-    @pytest.mark.parametrize("ids", ["abc", " , , ", "1a,2b"])
+    @pytest.mark.parametrize("ids", ["abc", " , , ", "1a,2b", "²"])
     def test_ids_without_a_single_number_are_rejected(self, backend, exportable, ids):
         response = backend.client.get(
             f"/api/apis/export?project_id={exportable.orders}&format=json&ids={ids}")
@@ -687,8 +795,52 @@ class TestUpdateApi:
         # 整个请求被拒：同请求里的其它字段也不落库
         assert _ok(client.get(f"/api/apis/{second['id']}"))["name"] == "接口-order_query"
 
+    @pytest.mark.parametrize("column", ["name", "code", "method", "path"])
+    def test_an_explicit_null_for_a_column_that_cannot_be_null_is_rejected(self, backend, column):
+        """这几个列不允许为空：显式传 null 回 422。此前落到数据库才是非空约束——没归类，回 500"""
+        client = backend.client
+        project_id = _project(client)
+        api = _api(client, project_id, "a")
+
+        response = client.put(f"/api/apis/{api['id']}", json={column: None})
+
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error"
+        assert column in response.json()["detail"] and "不能为空" in response.json()["detail"]
+        with backend.factory() as db:
+            assert getattr(db.get(models.ApiDefinition, api["id"]), column) == api[column]
+
+    @pytest.mark.parametrize("column", ["name", "code", "method", "path"])
+    def test_a_blank_value_for_a_column_that_cannot_be_empty_is_rejected(self, backend, column):
+        """空白名称 / 编码 / 方法 / 路径在请求解析时就是 422。只去掉首尾空白的话，存进去的是一个
+        没有名字的接口"""
+        client = backend.client
+        project_id = _project(client)
+        api = _api(client, project_id, "a")
+
+        response = client.put(f"/api/apis/{api['id']}", json={column: "   "})
+
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error"
+        assert column in response.json()["detail"]
+        with backend.factory() as db:
+            assert getattr(db.get(models.ApiDefinition, api["id"]), column) == api[column]
+
+    def test_moving_an_api_into_a_group_of_another_project_is_refused(self, backend):
+        client = backend.client
+        project_id = _project(client)
+        api = _api(client, project_id, "a")
+        foreign = _group(client, _project(client, "别的项目"), "别的项目的分组")
+
+        response = client.put(f"/api/apis/{api['id']}", json={"group_id": foreign["id"]})
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "分组不属于接口所在的项目"
+        with backend.factory() as db:
+            assert _group_ids(db) == {"a": None}
+
     def test_an_unknown_api_is_404(self, backend):
-        response = backend.client.put("/api/apis/999999", json={"name": "改不到"})
+        response = backend.client.get("/api/apis/999999")
 
         assert response.status_code == 404
         assert response.json() == {"detail": "接口不存在"}
@@ -1357,7 +1509,11 @@ class TestBatchMove:
         _api(client, project_id, "a")
         _api(client, project_id, "b")
         _api(client, project_id, "c")
-        a_id, b_id = _id_of(client, project_id, "a"), _id_of(client, project_id, "b")
+        a_id, b_id, c_id = (_id_of(client, project_id, code) for code in ("a", "b", "c"))
+        with backend.factory() as db:
+            for api_id in (a_id, b_id, c_id):
+                db.get(models.ApiDefinition, api_id).updated_by = MEMBER_ID      # 建的人是别人
+            db.commit()
 
         moved = _ok(client.post("/api/apis/batch-move", json={
             "api_ids": [a_id, b_id], "group_id": target["id"]}))
@@ -1367,8 +1523,23 @@ class TestBatchMove:
             assert _group_ids(db) == {"a": target["id"], "b": target["id"], "c": None}
             log = _logs(db, "update", "api")[0]
             assert (log.target_id, log.target_name) == (None, "批量移动2个接口")
-            # 不断言 updated_by：路由调 batch_move_apis 时没传 user_id，移动不盖更新人
-            # （与 reorder 不一致，crud 的文档说应当记录），不在这里钉死，另行上报
+            # 移动是更新：盖更新人（此前路由没把 user_id 传下去，移动过的接口看不出谁动过）；没被移动的不动
+            assert {db.get(models.ApiDefinition, i).updated_by for i in (a_id, b_id)} == {backend.user.id}
+            assert db.get(models.ApiDefinition, c_id).updated_by == MEMBER_ID
+
+    def test_moving_into_a_group_of_another_project_is_refused(self, backend):
+        """目标分组必须属于接口所在的项目。此前照移——接口挂到了别的项目的分组下"""
+        client = backend.client
+        project_id = _project(client)
+        api = _api(client, project_id, "a")
+        foreign = _group(client, _project(client, "别的项目"), "别的项目的分组")
+
+        response = client.post("/api/apis/batch-move", json={"api_ids": [api["id"]], "group_id": foreign["id"]})
+
+        assert response.status_code == 400
+        assert response.json() == {"code": "bad_request", "detail": "目标分组不属于接口所在的项目"}
+        with backend.factory() as db:
+            assert _group_ids(db) == {"a": None}
 
     def test_a_null_group_moves_the_apis_back_to_ungrouped(self, backend):
         client = backend.client

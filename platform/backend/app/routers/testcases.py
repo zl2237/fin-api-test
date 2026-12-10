@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from .. import crud, models, schemas
 from ..auth import get_current_user
+from ..crud.executions import unfinished_executions
 from ..database import get_db
 from ..engine.validation import validate_post_extract_sql
 
@@ -389,6 +390,13 @@ def delete(case_id: int, db: Session = Depends(get_db), user: models.User = Depe
     if not obj:
         raise HTTPException(404, "用例不存在")
     case_id, case_name = obj.id, obj.name
+    # 还在执行（排队中或执行中）的用例不能删：执行线程照常往下跑、发请求，这一条执行的结果和步骤
+    # 却没处记了。先等执行结束，或到执行记录里手动终止
+    going = unfinished_executions(db, case_ids=[case_id])
+    if going:
+        state = "排队中" if going[0].status == "queued" else "执行中"
+        raise HTTPException(409, f"用例「{obj.name}」正在{state}（记录 #{going[0].id}）：删掉用例，"
+                                 "这一条执行的结果和步骤就没处记了。请等执行结束，或到执行记录中手动终止后再删除")
     # 定时任务随用例在同一个事务里删除；调度器 job 不属于事务，提交成功后再移除
     # （job 漏删时下次触发会发现业务行已不存在而自愈移除）
     schedule_ids = crud.delete_testcase(db, obj)

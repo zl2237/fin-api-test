@@ -8,7 +8,7 @@
 Internal Server Error），而测试库默认不开外键约束，所以从来测不出来。
 """
 import hashlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -192,6 +192,22 @@ class TestDeleteProject:
         assert db.query(keep).count() == 0
         assert db.query(models.Project).count() == 0
 
+    @pytest.mark.parametrize("status", ["running", "queued"])
+    def test_project_with_an_execution_still_going_is_refused(self, db, user, status):
+        """项目里有用例正在执行（排队中或执行中）：整笔拒绝，什么都没动。
+        此前项目连同执行记录一起被删掉——执行线程照常往下跑，结果没处记"""
+        seeded = _full_project(db, user)
+        db.add(models.ExecutionRecord(case_id=seeded.case_id, env_id=seeded.env_id, status=status,
+                                      started_at=datetime.now(), summary={}))
+        db.commit()
+        before = _remaining_rows(db)
+
+        with pytest.raises(ResourceInUseError) as exc:
+            deletion_service.delete_project(db, seeded.project)
+
+        assert seeded.case_name in str(exc.value) and "手动终止" in str(exc.value)
+        assert _remaining_rows(db) == before
+
     @pytest.mark.parametrize("ref", ["api", "env", "template"])
     def test_project_referenced_by_other_projects_node_is_refused(self, db, user, ref):
         """跨系统编排：别的项目的用例节点引用了本项目的接口 / 环境 / 契约模板 → 整笔拒绝"""
@@ -321,6 +337,34 @@ class TestDeleteEnvironment:
         assert seeded.case.name in str(exc.value)
         assert _remaining_rows(db) == before
         assert db.query(models.TestSchedule).count() == 1  # 整笔拒绝：定时任务也还在
+
+    @pytest.mark.parametrize("status", ["running", "queued"])
+    def test_environment_an_execution_is_still_going_on_is_refused(self, db, user, status):
+        """用例级绑定的环境上正有执行在跑（排队中或执行中）：整笔拒绝。此前只拦节点级绑定——
+        这样的环境随时能删，正在跑的那一条照快照跑完，结果却记回一个已经不存在的环境"""
+        seeded = _full_project(db, user)
+        db.add(models.ExecutionRecord(case_id=seeded.case.id, env_id=seeded.env.id, status=status,
+                                      started_at=datetime.now(), summary={}))
+        db.commit()
+        before = _remaining_rows(db)
+
+        with pytest.raises(ResourceInUseError) as exc:
+            deletion_service.delete_environment(db, seeded.env)
+
+        assert seeded.case.name in str(exc.value) and "手动终止" in str(exc.value)
+        assert _remaining_rows(db) == before
+        assert db.query(models.TestSchedule).count() == 1      # 整笔拒绝：定时任务也还在
+
+    def test_environment_whose_execution_was_lost_long_ago_is_still_deletable(self, db, user):
+        """线程失联留下的 running（超过僵尸阈值）不能让环境永远删不掉"""
+        seeded = _full_project(db, user)
+        db.add(models.ExecutionRecord(case_id=seeded.case.id, env_id=seeded.env.id, status="running",
+                                      started_at=datetime.now() - timedelta(hours=7), summary={}))
+        db.commit()
+
+        deletion_service.delete_environment(db, seeded.env)
+
+        assert db.query(models.Environment).count() == 0
 
     def test_route_no_longer_loses_schedules_when_environment_cannot_be_deleted(self, db, user, monkeypatch):
         """回归：此前路由先把该环境的定时任务删掉并提交，再去删环境——环境删不掉时任务已经没了"""

@@ -8,6 +8,8 @@
 """
 from types import SimpleNamespace
 
+import pytest
+
 from app.services.contract_sync import (
     apply_node_sync,
     field_param_specs,
@@ -40,6 +42,26 @@ class TestFieldParamSpecs:
         assert field_param_specs(_field("bl_no")) == {"bl_no": _const("")}
         assert field_param_specs(_field("doc", field_type="file")) == {"doc": _const("")}
         assert field_param_specs(_field("teu", field_type="int")) == {"teu": _const(None)}
+
+    def test_int_example_becomes_a_number(self):
+        """int 字段配了示例值：还原成数字。此前 int / bool 一律 None——新建用例时这两个类型的
+        入参默认发 null，示例值形同虚设"""
+        assert field_param_specs(_field("teu", field_type="int", default="5")) == {"teu": _const(5)}
+        assert field_param_specs(_field("amount", field_type="int", default="0")) == {"amount": _const(0)}
+
+    @pytest.mark.parametrize("example, value", [("true", True), ("false", False), ("1", True), ("0", False),
+                                               ("Yes", True), ("no", False)])
+    def test_bool_example_becomes_a_boolean(self, example, value):
+        assert field_param_specs(_field("enabled", field_type="bool", default=example)) == {"enabled": _const(value)}
+
+    @pytest.mark.parametrize("field_type, example", [
+        ("int", "abc"), ("int", "[1, 2]"), ("int", "1.5"), ("int", "true"), ("int", None),
+        ("bool", "是"), ("bool", " "), ("bool", "2"), ("bool", None),
+    ])
+    def test_an_example_this_type_cannot_use_counts_as_no_example(self, field_type, example):
+        """示例值不是这个类型能用的：当没有示例（None），不照搬文本——引擎会把 bool 字段里
+        任何不是 true 的文本悄悄当成 false 发出去"""
+        assert field_param_specs(_field("x", field_type=field_type, default=example)) == {"x": _const(None)}
 
     def test_object_structure_split(self):
         """object 示例值按 JSON 结构拆叶子路径（Q9-B）"""

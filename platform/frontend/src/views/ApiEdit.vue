@@ -206,10 +206,10 @@
         <div class="panel-title">基础信息</div>
         <el-form ref="formRef" label-width="90px" :model="formData" :rules="formRules">
           <el-form-item label="接口名称" prop="name">
-            <el-input v-model="formData.name" placeholder="创建订单" />
+            <el-input v-model="formData.name" placeholder="创建订单" maxlength="100" />
           </el-form-item>
           <el-form-item label="接口编码" prop="code">
-            <el-input v-model="formData.code" placeholder="order_create" />
+            <el-input v-model="formData.code" placeholder="order_create" maxlength="100" />
           </el-form-item>
           <el-form-item label="接口分组">
             <!-- 树形分组选择：同名分组靠层级路径区分（平铺列表无法辨别） -->
@@ -236,7 +236,7 @@
             </el-select>
           </el-form-item>
           <el-form-item label="请求路径" prop="path">
-            <el-input v-model="formData.path" placeholder="/api/order/orderEntrust/orderAdd" />
+            <el-input v-model="formData.path" placeholder="/api/order/orderEntrust/orderAdd" maxlength="500" />
           </el-form-item>
           <el-form-item label="描述">
             <el-input v-model="formData.description" type="textarea" :rows="2" placeholder="可选" />

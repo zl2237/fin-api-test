@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .. import schemas
-from ..services.spec_parser import path_to_code, unique_code
+from ..services.spec_parser import kind_of, path_to_code, unique_code
 
 # 静态资源后缀，导入时跳过
 _STATIC_EXTENSIONS = {
@@ -72,6 +72,13 @@ def _coerce_default_value(value: Any, field_type: str) -> str:
     return str(value)
 
 
+class HarShapeError(ValueError):
+    """HAR 内容不是它该有的形状。调用方（预览 / 导入端点）转成 400。"""
+
+
+API_NAME_MAX = 100     # api_definitions.name 的列宽：HAR 的接口名默认取 URL 路径，真实抓包里超过它的并不少见
+
+
 def parse_har_to_previews(har_data: dict[str, Any]) -> list[dict[str, Any]]:
     """解析 HAR JSON，返回接口预览列表。
 
@@ -95,9 +102,16 @@ def parse_har_to_previews(har_data: dict[str, Any]) -> list[dict[str, Any]]:
         - 跳过非业务方法（OPTIONS/HEAD 等）
         - 同 method+path 去重（保留第一次出现）
     """
-    entries = har_data.get("log", {}).get("entries", [])
+    if not isinstance(har_data, dict):
+        raise HarShapeError(f"HAR 文件格式不对：最外层应是一个对象（log.entries），实际是 {kind_of(har_data)}")
+    log = har_data.get("log")
+    if not isinstance(log, dict):
+        raise HarShapeError(f"HAR 文件格式不对：log 应是一个对象，实际是 {kind_of(log)}")
+    entries = log.get("entries", [])
+    if entries is None:
+        entries = []
     if not isinstance(entries, list):
-        return []
+        raise HarShapeError(f"HAR 文件格式不对：log.entries 应是列表，实际是 {kind_of(entries)}")
 
     previews: list[dict[str, Any]] = []
     seen: set = set()  # (method, path) 去重
@@ -109,13 +123,13 @@ def parse_har_to_previews(har_data: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(request, dict):
             continue
 
-        method = (request.get("method") or "GET").upper()
+        method, url = request.get("method") or "GET", request.get("url")
+        if not isinstance(method, str) or not isinstance(url, str) or not url:
+            continue        # 方法 / 地址不是文本：不是一条可用的条目（此前是 500）
+        method = method.upper()
         if method in _SKIP_METHODS:
             continue
 
-        url = request.get("url", "")
-        if not url:
-            continue
         path = _extract_path(url)
 
         # 跳过静态资源
@@ -135,7 +149,7 @@ def parse_har_to_previews(har_data: dict[str, Any]) -> list[dict[str, Any]]:
             "method": method,
             "path": path,
             "url": url,
-            "name": path,  # 默认用 path 作为名称，前端可编辑
+            "name": path[:API_NAME_MAX],  # 默认用 path 作为名称（截到列宽），前端可编辑
             "field_count": len(fields),
             "fields": fields,
             "is_array_body": is_array_body,
@@ -154,7 +168,7 @@ def _parse_request_fields(request: dict[str, Any]) -> tuple:
     fields: list[dict[str, Any]] = []
     seen_keys: set = set()
     is_array_body = False
-    content_type = ""
+    content_type: str = ""
 
     # ---- 1. query 参数 ----
     for qs in request.get("queryString", []) or []:
@@ -176,8 +190,10 @@ def _parse_request_fields(request: dict[str, Any]) -> tuple:
     # ---- 2. 请求体字段 ----
     post_data = request.get("postData", {})
     if isinstance(post_data, dict):
-        content_type = post_data.get("mimeType", "")
-        text = post_data.get("text", "")
+        # 类型 / 正文不是文本（null、数字）：当没有。此前是 500
+        raw_type, raw_text = post_data.get("mimeType"), post_data.get("text")
+        content_type = raw_type if isinstance(raw_type, str) else ""
+        text: str = raw_text if isinstance(raw_text, str) else ""
 
         # 仅处理 JSON 请求体
         if text and "json" in content_type.lower():
@@ -276,7 +292,7 @@ def previews_to_api_create(
         api_data = schemas.ApiCreate(
             project_id=project_id,
             group_id=group_id,
-            name=preview.get("name") or path,
+            name=preview.get("name") or path[:API_NAME_MAX],       # 名称留空：退到路径（截到列宽）
             code=code,
             method=method,
             path=path,

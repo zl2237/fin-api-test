@@ -743,7 +743,8 @@ export interface paths {
         put?: never;
         /**
          * Import Apis
-         * @description 从 Swagger/OpenAPI JSON 导入接口定义，自动生成字段
+         * @description 从 Swagger/OpenAPI JSON 导入接口定义，自动生成字段。
+         *     文档的形状不对（paths / 操作 / 请求体定义不是对象）回 400，说清是哪里，整批不导入
          */
         post: operations["import_apis_api_apis_import_post"];
         delete?: never;
@@ -1891,7 +1892,7 @@ export interface paths {
         put?: never;
         /**
          * Batch Import
-         * @description 批量导入字段字典（覆盖式：同 key 更新 label，新 key 插入）
+         * @description 批量导入字段字典（覆盖式：同 key 更新 label，新 key 插入；一批里同一个 key 出现多次按后者为准）
          *
          *     请求体示例：
          *     {
@@ -1982,7 +1983,11 @@ export interface paths {
         /** Update File */
         put: operations["update_file_api_files__file_id__put"];
         post?: never;
-        /** Delete File */
+        /**
+         * Delete File
+         * @description 删一份引用。还有副本时只减计数（消息里说还剩几份）；最后一份删掉时记录消失，
+         *     物理文件在没有别的项目再用它时一并删除
+         */
         delete: operations["delete_file_api_files__file_id__delete"];
         options?: never;
         head?: never;
@@ -2041,7 +2046,8 @@ export interface paths {
         /**
          * Batch Delete Files
          * @description 按条件批量删除（AND 组合）。dry_run=True 仅返回命中数与样例（预览）；
-         *     执行删除走与单删相同的引用计数语义（ref_count-1，归零才清物理文件）。
+         *     执行删除走与单删相同的引用计数语义：还有副本的只减一份副本（decremented），
+         *     没有副本的删记录（deleted）。physical_removed 是真正从磁盘删掉的文件数。
          *     至少需要一个过滤条件，防止误清整个项目。
          */
         post: operations["batch_delete_files_api_files_batch_delete_post"];
@@ -2080,7 +2086,10 @@ export interface paths {
         /** Update Category */
         put: operations["update_category_api_file_categories__category_id__put"];
         post?: never;
-        /** Delete Category */
+        /**
+         * Delete Category
+         * @description 删除分类，连同子分类。分类里（含子分类）还有文件时拒绝（409）。
+         */
         delete: operations["delete_category_api_file_categories__category_id__delete"];
         options?: never;
         head?: never;
@@ -2124,7 +2133,11 @@ export interface components {
             /** Created At */
             created_at?: unknown;
         };
-        /** ApiCreate */
+        /**
+         * ApiCreate
+         * @description 新建接口。名称 / 编码 / 路径有列宽上限、不能空白（超了到 MySQL 严格模式下是 500）；
+         *     方法统一存大写——导入的去重按方法比较，库里混着小写时同一个接口会被重复导入
+         */
         ApiCreate: {
             /** Project Id */
             project_id: number;
@@ -2179,7 +2192,11 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
-        /** ApiFieldIn */
+        /**
+         * ApiFieldIn
+         * @description 接口的一个请求字段。key / label / field_type 的列宽照着 api_fields 的列（200 / 100 / 20）：
+         *     超了在这里就是 422（此前到 MySQL 严格模式下是 500）
+         */
         ApiFieldIn: {
             /** Key */
             key: string;
@@ -2441,24 +2458,20 @@ export interface components {
             updated_by_name?: string | null;
         };
         /**
-         * ApiReorderItem
-         * @description 重排序单项：接口ID + 新的 sort_order
-         */
-        ApiReorderItem: {
-            /** Id */
-            id: number;
-            /** Sort Order */
-            sort_order: number;
-        };
-        /**
          * ApiReorderRequest
          * @description 批量重排序接口（组内拖拽排序）
          */
         ApiReorderRequest: {
             /** Items */
-            items: components["schemas"]["ApiReorderItem"][];
+            items: components["schemas"]["ReorderItem"][];
         };
-        /** ApiUpdate */
+        /**
+         * ApiUpdate
+         * @description 更新接口：没带的字段不动。
+         *
+         *     name / code / method / path 这几列不允许为空：显式传 null 或空白在这里就是 422。
+         *     此前一路落到数据库的非空约束上，没被归类，回 500
+         */
         ApiUpdate: {
             /** Group Id */
             group_id?: number | null;
@@ -2695,20 +2708,13 @@ export interface components {
             /** Env Id */
             env_id?: number | null;
         };
-        /** CaseReorderItem */
-        CaseReorderItem: {
-            /** Id */
-            id: number;
-            /** Sort Order */
-            sort_order: number;
-        };
         /**
          * CaseReorderRequest
          * @description 批量重排序用例（组内拖拽排序）
          */
         CaseReorderRequest: {
             /** Items */
-            items: components["schemas"]["CaseReorderItem"][];
+            items: components["schemas"]["ReorderItem"][];
         };
         /**
          * CaseSplitRequest
@@ -2767,9 +2773,7 @@ export interface components {
             /** Group Id */
             group_id?: number | null;
             /** Previews */
-            previews: {
-                [key: string]: unknown;
-            }[];
+            previews: components["schemas"]["ImportPreviewIn"][];
         };
         /**
          * CurlPreviewRequest
@@ -3086,13 +3090,11 @@ export interface components {
         };
         /**
          * EnvironmentReorderRequest
-         * @description 批量重排序环境（拖拽排序）
+         * @description 批量重排序环境（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500
          */
         EnvironmentReorderRequest: {
             /** Items */
-            items: {
-                [key: string]: unknown;
-            }[];
+            items: components["schemas"]["ReorderItem"][];
         };
         /** EnvironmentUpdate */
         EnvironmentUpdate: {
@@ -3369,7 +3371,7 @@ export interface components {
         };
         /**
          * FieldDictionaryBatchIn
-         * @description 批量导入：覆盖式写入（同 key 更新 label）
+         * @description 批量导入：覆盖式写入（同 key 更新 label；一批里同一个 key 出现多次按后者为准）
          */
         FieldDictionaryBatchIn: {
             /** Project Id */
@@ -3377,7 +3379,10 @@ export interface components {
             /** Items */
             items: components["schemas"]["FieldDictItemIn"][];
         };
-        /** FieldDictionaryCreate */
+        /**
+         * FieldDictionaryCreate
+         * @description 新增一条
+         */
         FieldDictionaryCreate: {
             /** Project Id */
             project_id: number;
@@ -3409,7 +3414,10 @@ export interface components {
             /** Updated By Name */
             updated_by_name?: string | null;
         };
-        /** FieldDictionaryUpdate */
+        /**
+         * FieldDictionaryUpdate
+         * @description 更新一条：带的字段才改。key / label 显式传 null 是 422——此前一路落到数据库的非空约束上
+         */
         FieldDictionaryUpdate: {
             /** Key */
             key?: string | null;
@@ -3570,9 +3578,7 @@ export interface components {
             /** Group Id */
             group_id?: number | null;
             /** Previews */
-            previews: {
-                [key: string]: unknown;
-            }[];
+            previews: components["schemas"]["ImportPreviewIn"][];
         };
         /**
          * HomeRecentCaseOut
@@ -3628,6 +3634,62 @@ export interface components {
              * @default []
              */
             recent_cases: components["schemas"]["HomeRecentCaseOut"][];
+        };
+        /**
+         * ImportPreviewFieldIn
+         * @description 导入预览项里的一个字段（与 HAR 预览的结构一致）
+         */
+        ImportPreviewFieldIn: {
+            /** Key */
+            key: string;
+            /**
+             * Field Type
+             * @default string
+             */
+            field_type: string;
+            /**
+             * Default Value
+             * @default
+             */
+            default_value: unknown;
+            /**
+             * In
+             * @default body
+             */
+            in: string;
+            /**
+             * Required
+             * @default false
+             */
+            required: boolean;
+        };
+        /**
+         * ImportPreviewIn
+         * @description 导入的预览项（与 HAR 预览的结构一致）。method / path、字段的 key 必须有：
+         *     此前类型是裸 dict，缺了一项到解析时才炸，回 500
+         */
+        ImportPreviewIn: {
+            /** Method */
+            method: string;
+            /** Path */
+            path: string;
+            /** Name */
+            name?: string | null;
+            /**
+             * Fields
+             * @default []
+             */
+            fields: components["schemas"]["ImportPreviewFieldIn"][];
+            /**
+             * Is Array Body
+             * @default false
+             */
+            is_array_body: boolean;
+            /**
+             * Content Type
+             * @default
+             */
+            content_type: string;
         };
         /** LoginRequest */
         LoginRequest: {
@@ -3844,13 +3906,11 @@ export interface components {
         };
         /**
          * ProjectReorderRequest
-         * @description 批量重排序项目（拖拽排序）
+         * @description 批量重排序项目（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500
          */
         ProjectReorderRequest: {
             /** Items */
-            items: {
-                [key: string]: unknown;
-            }[];
+            items: components["schemas"]["ReorderItem"][];
         };
         /** ProjectUpdate */
         ProjectUpdate: {
@@ -3907,7 +3967,10 @@ export interface components {
             /** Created At */
             created_at?: string | null;
         };
-        /** RegisterRequest */
+        /**
+         * RegisterRequest
+         * @description 自助注册（受 REGISTER_ENABLED 开关控制）
+         */
         RegisterRequest: {
             /** Username */
             username: string;
@@ -3915,6 +3978,16 @@ export interface components {
             password: string;
             /** Name */
             name?: string | null;
+        };
+        /**
+         * ReorderItem
+         * @description 重排序单项：这一项的 id + 新的 sort_order（项目 / 环境 / 接口 / 用例的排序共用）
+         */
+        ReorderItem: {
+            /** Id */
+            id: number;
+            /** Sort Order */
+            sort_order: number;
         };
         /**
          * ReorderResultOut
@@ -4188,7 +4261,10 @@ export interface components {
             /** Enabled */
             enabled?: boolean | null;
         };
-        /** UserCreateRequest */
+        /**
+         * UserCreateRequest
+         * @description 管理员新建用户（用户名的规矩与自助注册相同）
+         */
         UserCreateRequest: {
             /** Username */
             username: string;

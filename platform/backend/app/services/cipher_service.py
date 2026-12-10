@@ -46,13 +46,26 @@ def _b64_no_ws(material: str) -> bytes:
     return base64.b64decode(re.sub(r"\s+", "", material))
 
 
-@lru_cache(maxsize=64)
+def _key_text(material: Any, kind: str) -> str:
+    """密钥材料只能是文本（PEM 或 Base64）。环境配置里存成了别的类型（手工改库、导入的配置不对）
+    时说清楚是哪一把、怎么办，不让它以「int 没有 strip 方法」的原文露出来（回调验签工具里是 500）"""
+    if material is None:
+        return ""
+    if not isinstance(material, str):
+        raise CipherError(f"{kind}不是文本（配置里存的是 {type(material).__name__}），"
+                          "请重新粘贴 PEM 或 Base64 密钥材料")
+    return material
+
+
 def load_public_key(material: str) -> rsa.RSAPublicKey:
     """解析公钥：完整 PEM 优先；PEM 头尾在但换行丢失 / 裸 Base64(X.509 DER) 兜底。
 
-    material 不可 hash 的调用方（理论上只有 str）不受影响；lru_cache 以密钥文本
-    为键，避免每次请求重复解析同一把钥匙。
-    """
+    类型先在这里把关；解析结果按密钥文本缓存，避免每次请求重复解析同一把钥匙。"""
+    return _load_public_key(_key_text(material, "公钥"))
+
+
+@lru_cache(maxsize=64)
+def _load_public_key(material: str) -> rsa.RSAPublicKey:
     mat = (material or "").strip()
     if not mat:
         raise CipherError("公钥内容为空，请粘贴完整 PEM（-----BEGIN PUBLIC KEY-----）或 Base64 密钥材料")
@@ -87,9 +100,13 @@ def load_public_key(material: str) -> rsa.RSAPublicKey:
     return key
 
 
-@lru_cache(maxsize=64)
 def load_private_key(material: str) -> rsa.RSAPrivateKey:
-    """解析私钥：PKCS#8/PKCS#1 PEM 优先，裸 Base64(PKCS#8 DER) 兜底。"""
+    """解析私钥：PKCS#8/PKCS#1 PEM 优先，裸 Base64(PKCS#8 DER) 兜底。类型先在这里把关（同公钥）"""
+    return _load_private_key(_key_text(material, "私钥"))
+
+
+@lru_cache(maxsize=64)
+def _load_private_key(material: str) -> rsa.RSAPrivateKey:
     mat = (material or "").strip()
     if not mat:
         raise CipherError("私钥内容为空，请粘贴完整 PEM（-----BEGIN PRIVATE KEY-----）或 Base64 密钥材料")

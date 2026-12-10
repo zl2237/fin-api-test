@@ -142,7 +142,7 @@ flowchart TB
 | `reports.py` | `/api/reports` | 报告查询、CSV/HTML 导出 |
 | `versions.py` | `/api/versions` | 项目版本快照、对比、回滚 |
 | `field_dictionaries.py` | `/api/field-dictionaries` | 字段字典管理 |
-| `files.py` | `/api/files` | 文件上传下载中心、批量删除(引用计数保护) |
+| `files.py` | `/api/files` | 文件上传下载中心、批量删除(记录按「项目 + 内容」各一条,删除按引用计数;物理文件按内容全局共用,全库没有记录指向它时才删) |
 | `operation_logs.py` | `/api/operation-logs` | 操作日志审计 |
 
 ### 3.3 引擎层(engine/)

@@ -6,6 +6,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
+from .cases import refuse_foreign_group
 
 T = TypeVar("T")
 
@@ -339,14 +340,6 @@ def fill_bound_datasets(db: Session, cases: list) -> None:
 
 
 # ============ ApiGroup ============
-def create_api_group(db: Session, data: schemas.ApiGroupCreate) -> models.ApiGroup:
-    obj = models.ApiGroup(**data.model_dump())
-    db.add(obj)
-    db.commit()
-    db.refresh(obj)
-    return obj
-
-
 def get_api_group(db: Session, group_id: int) -> models.ApiGroup | None:
     return db.query(models.ApiGroup).filter(models.ApiGroup.id == group_id).first()
 
@@ -357,14 +350,6 @@ def list_api_groups(db: Session, project_id: int) -> list[models.ApiGroup]:
     ).order_by(models.ApiGroup.sort_order, models.ApiGroup.id).all()
 
 
-def update_api_group(db: Session, group: models.ApiGroup, data: schemas.ApiGroupUpdate) -> models.ApiGroup:
-    for k, v in data.model_dump(exclude_unset=True).items():
-        setattr(group, k, v)
-    db.commit()
-    db.refresh(group)
-    return group
-
-
 def delete_api_group(db: Session, group: models.ApiGroup):
     # 阻止删除非空分组：有子分组或有接口时拒绝，强制用户先移走
     if group.children:
@@ -373,20 +358,6 @@ def delete_api_group(db: Session, group: models.ApiGroup):
         raise ValueError(f"分组「{group.name}」下还有 {len(group.apis)} 个接口，请先移走后再删除")
     db.delete(group)
     db.commit()
-
-
-def batch_move_apis(db: Session, api_ids: list[int], group_id: int | None, user_id: int | None = None) -> int:
-    """批量更新接口的 group_id，返回受影响行数。移动分组属于接口更新，须记录更新人"""
-    if not api_ids:
-        return 0
-    values: dict = {models.ApiDefinition.group_id: group_id}
-    if user_id is not None:
-        values.update({models.ApiDefinition.updated_by: user_id})
-    updated = db.query(models.ApiDefinition).filter(
-        models.ApiDefinition.id.in_(api_ids)
-    ).update(values, synchronize_session=False)
-    db.commit()
-    return updated
 
 
 def reorder_apis(db: Session, items: list[dict], user_id: int | None = None) -> int:
@@ -447,19 +418,7 @@ def delete_case_group(db: Session, group: models.CaseGroup):
 
 
 # ============ ApiDefinition ============
-def create_api(db: Session, data: schemas.ApiCreate, user_id: int | None = None) -> models.ApiDefinition:
-    payload = data.model_dump()
-    fields = payload.pop("fields", [])
-    payload["created_by"] = user_id
-    payload["updated_by"] = user_id
-    obj = models.ApiDefinition(**payload)
-    db.add(obj)
-    db.commit()
-    db.refresh(obj)
-    _sync_api_fields(db, obj.id, fields)
-    db.refresh(obj)
-    return obj
-
+# create_api / create_apis（接口的写入）在 crud/apis.py：批量导入要整批一次提交
 
 def get_api(db: Session, api_id: int) -> models.ApiDefinition | None:
     return db.query(models.ApiDefinition).filter(models.ApiDefinition.id == api_id).first()
@@ -479,20 +438,6 @@ def list_apis(db: Session, project_id: int | None = None, created_by: int | None
         q = q.filter(models.ApiDefinition.updated_by == updated_by)
     # 组内按 sort_order 排序，未设置的（0/同值）再按 id 倒序保持稳定
     return q.order_by(models.ApiDefinition.sort_order, models.ApiDefinition.id.desc()).all()
-
-
-def update_api(db: Session, api: models.ApiDefinition, data: schemas.ApiUpdate, user_id: int | None = None) -> models.ApiDefinition:
-    payload = data.model_dump(exclude_unset=True)
-    fields = payload.pop("fields", None)
-    for k, v in payload.items():
-        setattr(api, k, v)
-    if user_id is not None:
-        api.updated_by = user_id
-    db.commit()
-    if fields is not None:
-        _sync_api_fields(db, api.id, fields)
-    db.refresh(api)
-    return api
 
 
 def delete_api(db: Session, api: models.ApiDefinition):
@@ -561,24 +506,6 @@ def copy_api(db: Session, api: models.ApiDefinition) -> models.ApiDefinition:
     db.commit()
     db.refresh(obj)
     return obj
-
-
-def _sync_api_fields(db: Session, api_id: int, fields: list[dict]):
-    """全量覆盖接口的请求字段"""
-    db.query(models.ApiField).filter(models.ApiField.api_id == api_id).delete()
-    for idx, f in enumerate(fields):
-        obj = models.ApiField(
-            api_id=api_id,
-            key=f["key"],
-            label=f.get("label"),
-            field_type=f.get("field_type", "string"),
-            required=f.get("required", False),
-            default_value=f.get("default_value"),
-            remark=f.get("remark"),
-            sort_order=f.get("sort_order", idx),
-        )
-        db.add(obj)
-    db.commit()
 
 
 # ============ TestCase + NodeConfig ============
@@ -737,6 +664,8 @@ def batch_move_testcases(db: Session, case_ids: list[int], group_id: int | None,
     if not case_ids:
         return 0
     if project_id is None:
+        if group_id is not None:
+            refuse_foreign_group(db, case_ids, group_id)
         values: dict = {models.TestCase.group_id: group_id}
         if user_id is not None:
             values.update({models.TestCase.updated_by: user_id, models.TestCase.updated_at: datetime.now()})
@@ -967,212 +896,5 @@ def count_executions(db: Session, case_id: int | None = None, project_id: int | 
                                    start_time, end_time, plan_id).count())
 
 
-# ============ FieldDictionary 字段字典 ============
-def create_field_dictionary(db: Session, data: schemas.FieldDictionaryCreate, user_id: int | None = None) -> models.FieldDictionary:
-    payload = data.model_dump()
-    payload["created_by"] = user_id
-    payload["updated_by"] = user_id
-    obj = models.FieldDictionary(**payload)
-    db.add(obj)
-    db.commit()
-    db.refresh(obj)
-    return obj
-
-
-def get_field_dictionary(db: Session, dict_id: int) -> models.FieldDictionary | None:
-    return db.query(models.FieldDictionary).filter(models.FieldDictionary.id == dict_id).first()
-
-
-def get_field_dictionary_by_key(db: Session, project_id: int, key: str) -> models.FieldDictionary | None:
-    return db.query(models.FieldDictionary).filter(
-        models.FieldDictionary.project_id == project_id,
-        models.FieldDictionary.key == key,
-    ).first()
-
-
-def list_field_dictionaries(db: Session, project_id: int, keyword: str | None = None) -> list[models.FieldDictionary]:
-    q = db.query(models.FieldDictionary).filter(models.FieldDictionary.project_id == project_id)
-    if keyword:
-        kw = f"%{keyword}%"
-        q = q.filter(
-            (models.FieldDictionary.key.like(kw)) | (models.FieldDictionary.label.like(kw))
-        )
-    return q.order_by(models.FieldDictionary.key.asc()).all()
-
-
-def update_field_dictionary(db: Session, obj: models.FieldDictionary, data: schemas.FieldDictionaryUpdate, user_id: int | None = None) -> models.FieldDictionary:
-    payload = data.model_dump(exclude_unset=True)
-    for k, v in payload.items():
-        setattr(obj, k, v)
-    if user_id is not None:
-        obj.updated_by = user_id
-    db.commit()
-    db.refresh(obj)
-    return obj
-
-
-def delete_field_dictionary(db: Session, obj: models.FieldDictionary):
-    db.delete(obj)
-    db.commit()
-
-
-def batch_upsert_field_dictionaries(db: Session, project_id: int, items: list[schemas.FieldDictItemIn], user_id: int | None = None) -> int:
-    """批量覆盖式写入：同 key 更新 label，新 key 插入。返回 upsert 条数。"""
-    count = 0
-    for item in items:
-        existing = get_field_dictionary_by_key(db, project_id, item.key)
-        if existing:
-            existing.label = item.label
-            if user_id is not None:
-                existing.updated_by = user_id
-        else:
-            obj = models.FieldDictionary(
-                project_id=project_id,
-                key=item.key,
-                label=item.label,
-                created_by=user_id,
-                updated_by=user_id,
-            )
-            db.add(obj)
-        count += 1
-    db.commit()
-    return count
-
-
-def get_field_dict_map(db: Session, project_id: int) -> dict:
-    """返回 {key: label} 映射，供前端运行时查询"""
-    rows = db.query(models.FieldDictionary.key, models.FieldDictionary.label).filter(
-        models.FieldDictionary.project_id == project_id
-    ).all()
-    return {r[0]: r[1] for r in rows}
-
-
-# ============ FileCategory 文件分类 ============
-def create_file_category(db: Session, data: schemas.FileCategoryCreate, user_id: int | None = None) -> models.FileCategory:
-    obj = models.FileCategory(
-        project_id=data.project_id,
-        parent_id=data.parent_id,
-        name=data.name,
-        sort_order=data.sort_order,
-        created_by=user_id,
-    )
-    db.add(obj)
-    db.commit()
-    db.refresh(obj)
-    return obj
-
-
-def list_file_categories(db: Session, project_id: int) -> list[models.FileCategory]:
-    return db.query(models.FileCategory).filter(
-        models.FileCategory.project_id == project_id
-    ).order_by(models.FileCategory.sort_order, models.FileCategory.id).all()
-
-
-def update_file_category(db: Session, obj: models.FileCategory, data: schemas.FileCategoryUpdate) -> models.FileCategory:
-    payload = data.model_dump(exclude_unset=True)
-    for k, v in payload.items():
-        setattr(obj, k, v)
-    db.commit()
-    db.refresh(obj)
-    return obj
-
-
-def delete_file_category(db: Session, obj: models.FileCategory):
-    """删除分类：子分类和文件由 cascade=all,delete-orphan 级联处理"""
-    db.delete(obj)
-    db.commit()
-
-
-def get_file_category(db: Session, category_id: int) -> models.FileCategory | None:
-    return db.query(models.FileCategory).filter(models.FileCategory.id == category_id).first()
-
-
-# ============ TestFile 测试文件 ============
-def get_file(db: Session, file_id: int) -> models.TestFile | None:
-    return db.query(models.TestFile).filter(models.TestFile.id == file_id).first()
-
-
-def get_file_by_sha256(db: Session, project_id: int, sha256: str) -> models.TestFile | None:
-    """按项目 + sha256 查找文件（项目内去重）"""
-    return db.query(models.TestFile).filter(
-        models.TestFile.project_id == project_id,
-        models.TestFile.sha256 == sha256,
-    ).first()
-
-
-def list_files(
-    db: Session,
-    project_id: int,
-    category_id: int | None = None,
-    keyword: str | None = None,
-) -> list[models.TestFile]:
-    """列出项目下的文件，支持按分类/名称过滤。"""
-    q = db.query(models.TestFile).filter(models.TestFile.project_id == project_id)
-    if category_id is not None:
-        if category_id == 0:
-            # 哨兵值 0 表示"未分类"（category_id IS NULL）
-            q = q.filter(models.TestFile.category_id.is_(None))
-        else:
-            q = q.filter(models.TestFile.category_id == category_id)
-    if keyword:
-        q = q.filter(models.TestFile.name.like(f"%{keyword}%"))
-    return q.order_by(models.TestFile.created_at.desc()).all()
-
-
-def create_file_record(
-    db: Session,
-    project_id: int,
-    name: str,
-    original_name: str,
-    content_type: str,
-    size: int,
-    sha256: str,
-    storage_path: str,
-    category_id: int | None,
-    user_id: int | None,
-) -> models.TestFile:
-    obj = models.TestFile(
-        project_id=project_id,
-        category_id=category_id,
-        name=name,
-        original_name=original_name,
-        content_type=content_type,
-        size=size,
-        sha256=sha256,
-        storage_path=storage_path,
-        ref_count=1,
-        created_by=user_id,
-        updated_by=user_id,
-    )
-    db.add(obj)
-    db.commit()
-    db.refresh(obj)
-    return obj
-
-
-def update_file(db: Session, obj: models.TestFile, data: schemas.FileUpdateRequest, user_id: int | None = None) -> models.TestFile:
-    """更新文件元数据：重命名 / 改分类。
-
-    category_id 通过 model_fields_set 区分两种情况：
-    - 请求未携带该字段 → 跳过更新（保持原分类）
-    - 显式传 null → 更新为未分类（category_id IS NULL）
-    因为 Optional[int]=None 下，未传与传 null 反序列化后都是 None，无法用 is not None 区分。
-    """
-    if data.name is not None:
-        obj.name = data.name
-    if "category_id" in data.model_fields_set:
-        obj.category_id = data.category_id
-    if user_id is not None:
-        obj.updated_by = user_id
-    db.commit()
-    db.refresh(obj)
-    return obj
-
-
-def delete_file(db: Session, obj: models.TestFile) -> bool:
-    """删除文件记录：ref_count - 1，归零时删除物理文件。返回是否删除了物理文件。"""
-    obj.ref_count -= 1
-    delete_physical = obj.ref_count <= 0
-    db.delete(obj)
-    db.commit()
-    return delete_physical
+# 字段字典的读写挪到了 crud/field_dictionaries.py
+# 文件分类 / 测试文件的读写挪到了 crud/files_center.py

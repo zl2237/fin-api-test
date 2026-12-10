@@ -1,5 +1,7 @@
 import json
 import time
+
+import pydantic
 from copy import deepcopy
 from datetime import datetime
 
@@ -10,10 +12,10 @@ from .. import crud, models, schemas
 from ..auth import get_current_user
 from ..database import get_db
 from ..engine.curl_parser import parse_curl_to_previews
-from ..engine.har_parser import parse_har_to_previews, previews_to_api_create
+from ..engine.har_parser import API_NAME_MAX, HarShapeError, parse_har_to_previews, previews_to_api_create
 from ..services.contract_sync import api_contract_impact, sync_api_contract
 from ..services.request_sender import send_request
-from ..services.spec_parser import extract_fields_from_spec, path_to_code, unique_code
+from ..services.spec_parser import SpecShapeError, extract_fields_from_spec, kind_of, path_to_code, unique_code
 
 router = APIRouter(prefix="/api/apis", tags=["接口定义"])
 
@@ -93,7 +95,7 @@ def export_list(
         raise HTTPException(400, "format 仅支持 excel / json / openapi")
 
     if ids:
-        id_list = [int(x) for x in ids.split(",") if x.strip().isdigit()]
+        id_list = [int(x) for x in ids.split(",") if x.strip().isascii() and x.strip().isdigit()]
         if not id_list:
             raise HTTPException(400, "ids 参数无效")
         objs = (db.query(models.ApiDefinition)
@@ -302,7 +304,7 @@ def copy(api_id: int, db: Session = Depends(get_db), user: models.User = Depends
 def batch_move(data: schemas.ApiBatchMove, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """批量移动接口到指定分组"""
     # 注意：此路由需在 /{api_id} 之前注册，否则会被 path 参数拦截
-    updated = crud.batch_move_apis(db, data.api_ids, data.group_id)
+    updated = crud.batch_move_apis(db, data.api_ids, data.group_id, user.id)
     crud.log_operation(db, user, "update", "api", None, f"批量移动{updated}个接口")
     return {"message": f"已移动 {updated} 个接口", "updated": updated}
 
@@ -316,38 +318,72 @@ def reorder(data: schemas.ApiReorderRequest, db: Session = Depends(get_db), user
     return {"message": f"已更新 {updated} 个接口排序", "updated": updated}
 
 
+def _text_of(value) -> str:
+    """文档里的文本项（summary、description）：不是字符串的转成字符串，不让它一路炸到 500"""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def _bad_spec(detail: str) -> HTTPException:
+    return HTTPException(400, f"OpenAPI 文档格式不对：{detail}；没有导入任何接口")
+
+
+def _api_or_400(where: str, **values) -> schemas.ApiCreate:
+    """导入时组装接口数据：名称超长这类校验不过的回 400，说清是哪一个接口（此前是 500）"""
+    try:
+        return schemas.ApiCreate(**values)
+    except pydantic.ValidationError as e:
+        reasons = "；".join(f"{'.'.join(str(p) for p in err['loc'])} {err['msg']}" for err in e.errors())
+        raise HTTPException(400, f"{where} 导入不了：{reasons}；这一批都没有导入")
+
+
 @router.post("/import")
 def import_apis(data: schemas.ApiImportRequest, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
-    """从 Swagger/OpenAPI JSON 导入接口定义，自动生成字段"""
+    """从 Swagger/OpenAPI JSON 导入接口定义，自动生成字段。
+    文档的形状不对（paths / 操作 / 请求体定义不是对象）回 400，说清是哪里，整批不导入"""
     spec = data.spec or {}
     # 兼容 OpenAPI 3.0 和 Swagger 2.0
     is_v3 = "openapi" in spec
-    paths = spec.get("paths", {})
+    paths = spec.get("paths")
+    if paths is None:
+        paths = {}
+    if not isinstance(paths, dict):
+        raise _bad_spec(f"paths 应是对象（路径 → 方法 → 操作），实际是{kind_of(paths)}")
 
-    imported = []
     skipped = []
     used_codes: set[str] = set()  # 本批已用编码（批内两个不同接口编码撞车时逐级改名）
+    # (接口数据, 方法, 路径, 字段数)。先全部解析完，最后整批一次提交：中途有任何一个是坏的，整批都不保存
+    to_create: list[tuple[schemas.ApiCreate, str, str, int]] = []
 
     def _code_taken(code: str) -> bool:
         return code in used_codes or bool(crud.get_api_by_code(db, code))
 
     for path, methods in paths.items():
-        if not isinstance(methods, dict):
+        if str(path).startswith("x-"):        # 规范允许的扩展键（x- 开头，值可以是任意类型），不是路径
             continue
+        if not isinstance(methods, dict):
+            raise _bad_spec(f"路径 {path} 的内容应是对象（方法 → 操作），实际是{kind_of(methods)}")
         for method, info in methods.items():
-            method = method.upper()
+            method = str(method).upper()
             if method not in ("GET", "POST", "PUT", "DELETE", "PATCH"):
                 continue
+            where = f"路径 {path} 的 {method}"
+            if not isinstance(info, dict):
+                raise _bad_spec(f"{where} 应是对象，实际是{kind_of(info)}")
             # 接口名：优先 summary，其次 operationId，最后 path
-            name = info.get("summary") or info.get("operationId") or path
+            # 接口名取自 summary / operationId / 路径：截到列宽（100）。超长时整批拒绝的话，用户改不了文档
+            name = _text_of(info.get("summary") or info.get("operationId") or path)[:API_NAME_MAX]
             # 编码冲突处理：占用者是同一接口（重复导入）→ 跳过；
             # 是不同接口（前缀不同、尾部相同的路径）→ 改名导入：
             # - operationId 生成的编码是显式标识，冲突时加数字后缀
             # - 路径生成的编码逐级向前多取一段（customer_policy_policypage_post）
-            operation_id = info.get("operationId") or ""
+            operation_id = _text_of(info.get("operationId"))
             base_code = operation_id or path_to_code(path, method)
             holder = crud.get_api_by_code(db, base_code)
-            if holder is not None and holder.path == path and holder.method == method:
+            # 按方法比较不分大小写：库里可能存着小写的方法（统一存大写之前的旧数据），
+            # 分大小写的话同一个接口会被当成不同接口再导入一遍
+            if holder is not None and holder.path == path and str(holder.method).upper() == method:
                 skipped.append(f"{method} {path}（已导入过，编码 {base_code}）")
                 continue
             if operation_id:
@@ -361,23 +397,30 @@ def import_apis(data: schemas.ApiImportRequest, db: Session = Depends(get_db), u
             used_codes.add(code)
 
             # 解析请求参数（query/path/header）+ 请求体 schema -> 字段
-            fields, is_array_body = extract_fields_from_spec(info, spec, is_v3)
+            try:
+                fields, is_array_body = extract_fields_from_spec(info, spec, is_v3)
+            except SpecShapeError as e:
+                raise _bad_spec(f"{where}：{e}")
 
-            api_data = schemas.ApiCreate(
+            api_data = _api_or_400(
+                where,
                 project_id=data.project_id,
                 group_id=data.group_id,
                 name=name,
                 code=code,
                 method=method,
                 path=path,
-                description=info.get("description", ""),
+                description=_text_of(info.get("description", "")),
                 # 数组请求体用 [] 标记，build_request_body 据此组装为 [{...}]
                 request_template=[] if is_array_body else {},
                 headers_template={},
                 fields=fields,
             )
-            obj = crud.create_api(db, api_data, user.id)
-            imported.append({"id": obj.id, "name": obj.name, "method": method, "path": path, "fields": len(fields)})
+            to_create.append((api_data, method, path, len(fields)))
+
+    objs = crud.create_apis(db, [api_data for api_data, *_ in to_create], user.id)
+    imported = [{"id": obj.id, "name": obj.name, "method": method, "path": path, "fields": n_fields}
+                for obj, (_, method, path, n_fields) in zip(objs, to_create)]
 
     crud.log_operation(db, user, "create", "api", None, f"批量导入{len(imported)}个接口")
     return {
@@ -385,6 +428,20 @@ def import_apis(data: schemas.ApiImportRequest, db: Session = Depends(get_db), u
         "imported": imported,
         "skipped": skipped,
     }
+
+
+def _previews_to_api_create(data, occupied):
+    """勾选的预览项 → 待创建的接口数据。校验不过的回 400，说清是哪一个接口（此前是 500）"""
+    too_long = next((preview for preview in data.previews if len(preview.name or "") > API_NAME_MAX), None)
+    if too_long is not None:
+        raise HTTPException(400, f"{too_long.method} {too_long.path} 的名称超过 {API_NAME_MAX} 个字符"
+                                 f"（「{too_long.name[:20]}…」），在预览表里改短后再导入；这一批都没有导入")
+    try:
+        return previews_to_api_create([preview.model_dump(by_alias=True) for preview in data.previews],
+                                     data.project_id, data.group_id, occupied)
+    except pydantic.ValidationError as e:
+        reasons = "；".join(f"{'.'.join(str(p) for p in err['loc'])} {err['msg']}" for err in e.errors())
+        raise HTTPException(400, f"导入不了：{reasons}；这一批都没有导入")
 
 
 @router.post("/import-har/preview")
@@ -407,7 +464,10 @@ async def preview_har(
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         raise HTTPException(400, f"HAR 文件解析失败：{e}")
 
-    previews = parse_har_to_previews(har_data)
+    try:
+        previews = parse_har_to_previews(har_data)
+    except HarShapeError as e:
+        raise HTTPException(400, str(e))
     return {"total": len(previews), "previews": previews}
 
 
@@ -426,20 +486,14 @@ def import_har(
     def occupied(code: str):
         return crud.get_api_by_code(db, code)
 
-    to_create, skipped = previews_to_api_create(
-        data.previews, data.project_id, data.group_id, occupied
-    )
+    to_create, skipped = _previews_to_api_create(data, occupied)
 
-    imported = []
-    for api_data, preview in to_create:
-        obj = crud.create_api(db, api_data, user.id)
-        imported.append({
-            "id": obj.id,
-            "name": obj.name,
-            "method": obj.method,
-            "path": obj.path,
-            "fields": len(api_data.fields),
-        })
+    # 整批一次提交：中途有任何一个是坏的，整批都不保存
+    objs = crud.create_apis(db, [api_data for api_data, _ in to_create], user.id)
+    imported = [
+        {"id": obj.id, "name": obj.name, "method": obj.method, "path": obj.path, "fields": len(api_data.fields)}
+        for obj, (api_data, _) in zip(objs, to_create)
+    ]
 
     crud.log_operation(db, user, "create", "api", None, f"HAR 导入{len(imported)}个接口")
     return {
@@ -479,20 +533,14 @@ def import_curl(
     def occupied(code: str):
         return crud.get_api_by_code(db, code)
 
-    to_create, skipped = previews_to_api_create(
-        data.previews, data.project_id, data.group_id, occupied
-    )
+    to_create, skipped = _previews_to_api_create(data, occupied)
 
-    imported = []
-    for api_data, preview in to_create:
-        obj = crud.create_api(db, api_data, user.id)
-        imported.append({
-            "id": obj.id,
-            "name": obj.name,
-            "method": obj.method,
-            "path": obj.path,
-            "fields": len(api_data.fields),
-        })
+    # 整批一次提交：中途有任何一个是坏的，整批都不保存
+    objs = crud.create_apis(db, [api_data for api_data, _ in to_create], user.id)
+    imported = [
+        {"id": obj.id, "name": obj.name, "method": obj.method, "path": obj.path, "fields": len(api_data.fields)}
+        for obj, (api_data, _) in zip(objs, to_create)
+    ]
 
     crud.log_operation(db, user, "create", "api", None, f"cURL 导入{len(imported)}个接口")
     return {
@@ -517,7 +565,9 @@ def import_fields_from_swagger(
 
     spec = data.spec or {}
     is_v3 = "openapi" in spec
-    paths = spec.get("paths", {}) or {}
+    paths = spec.get("paths") or {}
+    if not isinstance(paths, dict):
+        raise _bad_spec(f"paths 应是对象（路径 → 方法 → 操作），实际是{kind_of(paths)}")
 
     # 用 method + path 定位 spec 中的 operation（支持大小写、前导斜杠差异）
     target_method = (data.method or api.method).upper()
@@ -549,8 +599,12 @@ def import_fields_from_swagger(
             fields=[],
         )
 
-    fields, _is_array_body = extract_fields_from_spec(matched_info, spec, is_v3)
-    summary = matched_info.get("summary") or matched_info.get("operationId") or matched_path
+    try:
+        fields, _is_array_body = extract_fields_from_spec(matched_info, spec, is_v3)
+    except SpecShapeError as e:
+        # 和 /import 同口径：说清是哪里不对。此前这里没接住——文档形状不对是 500
+        raise _bad_spec(f"路径 {matched_path} 的 {matched_method}：{e}")
+    summary = _text_of(matched_info.get("summary") or matched_info.get("operationId") or matched_path)
     return schemas.ApiImportFieldsResponse(
         matched=True,
         method=matched_method or "",

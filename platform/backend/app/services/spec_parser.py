@@ -114,6 +114,60 @@ def coerce_default(default_value: Any, field_type: str) -> str:
     return str(default_value)
 
 
+class SpecShapeError(ValueError):
+    """OpenAPI 文档里某一项不是它该有的形状。调用方（导入端点）转成 400，说清是哪里。"""
+
+
+def kind_of(value: Any) -> str:
+    """这个值是什么形状（拼进给用户看的话里）"""
+    if value is None:
+        return "空"
+    if isinstance(value, dict):
+        return "对象"
+    if isinstance(value, list):
+        return "列表"
+    if isinstance(value, str):
+        return "字符串"
+    return type(value).__name__
+
+
+def _mapping(value: Any, what: str) -> dict:
+    """这一项应当是对象（或空）：是就原样返回，不是就报格式不对"""
+    if value is None or value == "":
+        return {}
+    if not isinstance(value, dict):
+        raise SpecShapeError(f"{what} 应是对象，实际是{kind_of(value)}")
+    return value
+
+
+def _type_name(value: Any) -> str:
+    """schema 的 type：OpenAPI 3.1 可以写成列表（可空类型 ["string", "null"]），取第一个"""
+    if isinstance(value, list):
+        value = value[0] if value else "string"
+    return value if isinstance(value, str) else "string"
+
+
+LABEL_MAX = 100      # api_fields.label 的列宽
+
+
+def _text(value: Any) -> str:
+    """文档里的文本项：不是字符串的（数字、对象）转成字符串，不让它一路炸到 500"""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def _label(*candidates: Any) -> str:
+    """字段的中文名：取第一个非空的候选，转成文本、截到列宽。它直接取自文档里的 description，
+    正常的 OpenAPI 里超过 100 字符的很常见——原样入库的话，MySQL 严格模式下整批导入失败，
+    而用户改不了文档（全文留在备注里）"""
+    for candidate in candidates:
+        text = _text(candidate).strip()
+        if text:
+            return text[:LABEL_MAX]
+    return ""
+
+
 def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
     """从 OpenAPI/Swagger 操作定义中提取字段：
     1. parameters（query/path/cookie/formData，跳过 header）→ 有默认值才导入
@@ -130,7 +184,10 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
     is_array_body = False
 
     # ---- 1. 提取 parameters（query/path/cookie/formData，跳过 header）----
-    for param in info.get("parameters", []) or []:
+    parameters = info.get("parameters")
+    if parameters is not None and not isinstance(parameters, list):
+        raise SpecShapeError(f"parameters 应是列表，实际是{kind_of(parameters)}")
+    for param in parameters or []:
         if not isinstance(param, dict):
             continue
         # v3: parameter 可能 $ref 引用 #/components/parameters/{name}
@@ -147,27 +204,27 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
             continue
         # schema 来源：v3 在 param.schema（可能 $ref），v2 直接平铺在 param 上
         if is_v3:
-            pschema = param.get("schema", {}) or {}
+            pschema = _mapping(param.get("schema") or {}, f"参数 {name} 的 schema")
             if "$ref" in pschema:
                 pschema = resolve_ref(pschema["$ref"], spec)
-            swagger_type = pschema.get("type", "string")
+            swagger_type = _type_name(pschema.get("type", "string"))
             # 默认值：优先 parameter 顶层 example/examples，再回退 schema
             default_value = pick_default_value(param)
             if default_value == "":
                 default_value = pick_default_value(pschema)
         else:
             # Swagger 2.0: type/default/example 直接在 param 上
-            swagger_type = param.get("type", "string")
+            swagger_type = _type_name(param.get("type", "string"))
             default_value = pick_default_value(param)
         field_type = swagger_type_to_field_type(swagger_type)
         coerced = coerce_default(default_value, field_type)
         # 只导入有默认值的参数
         if not coerced:
             continue
-        description = param.get("description", "") or ""
+        description = _text(param.get("description"))
         fields.append(schemas.ApiFieldIn(
             key=name,
-            label=description or param.get("title", ""),
+            label=_label(description, param.get("title")),
             field_type=field_type,
             required=bool(param.get("required", False)),
             default_value=coerced,
@@ -181,20 +238,22 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
     schema = None
     json_content = None
     if is_v3:
-        request_body = info.get("requestBody", {}) or {}
-        content = request_body.get("content", {}) or {}
+        request_body = _mapping(info.get("requestBody"), "requestBody")
+        content = _mapping(request_body.get("content"), "requestBody.content")
         # 优先 application/json，回退第一个 media type
         json_content = content.get("application/json")
         if not json_content:
             for _mc in content.values():
                 json_content = _mc
                 break
+        if json_content is not None and not isinstance(json_content, dict):
+            raise SpecShapeError(f"requestBody 的内容定义应是对象，实际是{kind_of(json_content)}")
         if json_content:
-            schema = json_content.get("schema", {}) or {}
+            schema = _mapping(json_content.get("schema"), "requestBody 的 schema")
     else:
-        for param in info.get("parameters", []) or []:
+        for param in parameters or []:
             if isinstance(param, dict) and param.get("in") == "body":
-                schema = param.get("schema", {}) or {}
+                schema = _mapping(param.get("schema"), "请求体的 schema")
                 break
 
     if schema:
@@ -204,12 +263,13 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
         # 例如：POST /api/finance/receiveInvoice/invoiceAdd 的 body 是 [{...}]
         if schema.get("type") == "array" and "items" in schema:
             is_array_body = True
-            items = schema["items"]
+            items = _mapping(schema.get("items"), "请求体数组的 items")
             if "$ref" in items:
                 items = resolve_ref(items["$ref"], spec)
             schema = items
-        properties = schema.get("properties", {}) or {}
-        required_keys = set(schema.get("required", []) or [])
+        properties = _mapping(schema.get("properties"), "schema.properties")
+        required = schema.get("required")
+        required_keys = set(required) if isinstance(required, list) else set()
         # schema 顶层 example（完整请求体示例对象）作为字段默认值回退源
         # body 是数组时，example 也可能是数组，取第一个元素作为回退源
         schema_example = schema.get("example")
@@ -224,9 +284,16 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
         for key, prop in properties.items():
             if key in seen_keys:
                 continue
+            if prop is True:                       # OpenAPI 3.1 的布尔 schema：true 表示什么类型都行
+                prop = {}
+            if prop is False:                      # false 表示这个属性不该出现
+                continue
+            if not isinstance(prop, dict):
+                raise SpecShapeError(f"属性 {key} 应是对象，实际是{kind_of(prop)}")
             if "$ref" in prop:
                 prop = resolve_ref(prop["$ref"], spec)
-            field_type = swagger_type_to_field_type(prop.get("type", "string"))
+            # 3.1 的可空类型写法是列表（["string", "null"]）：和参数一样先取第一个
+            field_type = swagger_type_to_field_type(_type_name(prop.get("type", "string")))
             # 默认值：property 自身 > schema 顶层 example[key] > media type example[key]
             default_value = pick_default_value(prop)
             if default_value == "" and key in schema_example:
@@ -236,14 +303,14 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
             coerced = coerce_default(default_value, field_type)
             # body 字段是请求体核心结构，无论是否有默认值都导入（默认值可空）；
             # query/path 等参数才适用"有默认值才导入"规则
-            description = prop.get("description", "") or prop.get("title", "") or ""
+            description = _text(prop.get("description"))
             fields.append(schemas.ApiFieldIn(
                 key=key,
-                label=description,
+                label=_label(description, prop.get("title")),
                 field_type=field_type,
                 required=key in required_keys,
                 default_value=coerced,
-                remark=prop.get("description", ""),
+                remark=description,
                 sort_order=sort_order,
             ))
             seen_keys.add(key)

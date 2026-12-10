@@ -195,6 +195,30 @@ class TestRegister:
         assert response.json() == {"detail": "用户名已存在"}
         assert _usernames(register_open) == ["root"]
 
+    @pytest.mark.parametrize("username, fragment", [
+        ("", "username: Value error, 用户名至少 2 个字符"),
+        ("   ", "username: Value error, 用户名至少 2 个字符"),
+        ("a", "username: Value error, 用户名至少 2 个字符"),
+        ("长" * 51, "username: String should have at most 50 characters"),
+    ], ids=["empty", "blank", "one-character", "overlong"])
+    def test_refuses_a_username_that_cannot_be_used(self, register_open, username, fragment):
+        """空串 / 空白 / 单个字符 / 超过列宽的用户名此前照收（SEC-16）：账号名叫空白，登录页没法输入；
+        「编辑用户」又要求 2~50 个字符——注册进来就改不了资料"""
+        response = register_open.client.post(
+            "/api/auth/register", json={"username": username, "password": PASSWORD})
+
+        assert response.status_code == 422
+        assert fragment in response.json()["detail"]
+        assert _usernames(register_open) == []
+
+    def test_surrounding_space_of_the_username_is_trimmed(self, register_open):
+        response = register_open.client.post(
+            "/api/auth/register", json={"username": " bob ", "password": PASSWORD})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["user"]["username"] == "bob"
+        assert _usernames(register_open) == ["bob"]
+
     def test_refuses_a_weak_password(self, register_open):
         response = register_open.client.post("/api/auth/register", json={"username": "bob", "password": "123"})
 

@@ -53,7 +53,7 @@ def batch_import(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
-    """批量导入字段字典（覆盖式：同 key 更新 label，新 key 插入）
+    """批量导入字段字典（覆盖式：同 key 更新 label，新 key 插入；一批里同一个 key 出现多次按后者为准）
 
     请求体示例：
     {

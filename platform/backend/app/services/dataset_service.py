@@ -54,14 +54,19 @@ def _ensure_row(db: Session, ds: models.DataSet) -> models.DataSetRow:
 
 # ============ 数据集 CRUD ============
 
-def create_dataset(db: Session, project_id: int | None, name: str,
-                   user_id: int | None, description: str | None = None,
-                   rows_data: list | None = None, case_id: int | None = None) -> models.DataSet:
-    """建数据集；rows_data 可选（复制/克隆即带行数据的原子写入路径）。"""
+def _check_name(name: str) -> None:
+    """数据集名称：不能空白、最多 100 字符（列宽）。新建与改名同一个口径"""
     if not name or not name.strip():
         raise ValueError("数据集名称不能为空")
     if len(name) > 100:
         raise ValueError("名称最多 100 字符")
+
+
+def create_dataset(db: Session, project_id: int | None, name: str,
+                   user_id: int | None, description: str | None = None,
+                   rows_data: list | None = None, case_id: int | None = None) -> models.DataSet:
+    """建数据集；rows_data 可选（复制/克隆即带行数据的原子写入路径）。"""
+    _check_name(name)
     obj = models.DataSet(project_id=project_id, case_id=case_id,
                          name=name, description=description,
                          created_by=user_id, updated_by=user_id)
@@ -88,8 +93,8 @@ def update_dataset(db: Session, dataset_id: int, name: str | None = None,
                    description: str | None = None) -> models.DataSet:
     obj = get_dataset(db, dataset_id)
     if name is not None:
-        if not name.strip():
-            raise ValueError("数据集名称不能为空")
+        # 与新建同口径。改名此前不查长度——内存库里悄悄存下，MySQL 严格模式下是 500
+        _check_name(name)
         obj.name = name
     if description is not None:
         obj.description = description
