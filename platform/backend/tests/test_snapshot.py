@@ -115,7 +115,8 @@ class TestLoading:
     def test_the_run_reads_everything_from_the_snapshot(self, db, engine):
         project = _project(db, "订单系统")
         env = _env(db, project, "test", cipher_config={"key_pairs": [{"name": "cfca", "public_key": "PUB"}]},
-                   login_config={"enabled": True, "login_path": "/login", "login_body": {"u": "tester"}})
+                   login_config={"enabled": True, "login_path": "/login", "login_body": {"u": "tester"}},
+                   notify_config={"wecom_webhook": "https://example.invalid/hook"})
         api = _api(db, project, "创建订单", crypto_config={"request": {"enabled": True, "key": "cfca"}},
                    description="建单")
         case = _case(db, project, env)
@@ -128,7 +129,9 @@ class TestLoading:
         assert (snapshot.case.id, snapshot.case.project_id, snapshot.case.name, snapshot.case.dag_config) == (
             case.id, project.id, "下单链路", DAG)
         assert snapshot.env.id == env.id and snapshot.env is snapshot.env_by_id(env.id)
+        assert snapshot.env.name == "test"                         # 通知里要写环境名
         assert snapshot.env.login_config == {"enabled": True, "login_path": "/login", "login_body": {"u": "tester"}}
+        assert snapshot.env.notify_config == {"wecom_webhook": "https://example.invalid/hook"}
         assert snapshot.env.cipher_config == {"key_pairs": [{"name": "cfca", "public_key": "PUB"}]}
         assert (snapshot.env.db_config, snapshot.env.common_headers) == ({"host": "db", "password": "secret"}, {"X-Env": "test"})
         assert (snapshot.env.timeout, snapshot.env.node_retry_count, snapshot.env.node_retry_interval) == (15, 2, 3)
@@ -142,15 +145,17 @@ class TestLoading:
         loaded = snapshot.api(api.id)
         assert (loaded.id, loaded.project_id, loaded.name, loaded.method, loaded.path, loaded.description) == (
             api.id, project.id, "创建订单", "POST", "/order/create", "建单")
-        assert [(f.key, f.label, f.field_type, f.required, f.default_value, f.sort_order) for f in loaded.fields] == [
-            ("bl_no", "提单号", "string", True, "BL001", 0), ("amount", None, "int", False, None, 1)]
+        # 字段只带执行会用到的三项（组装骨架、类型强转）；label / required 这些不在快照里
+        assert [(f.key, f.field_type, f.default_value) for f in loaded.fields] == [
+            ("bl_no", "string", "BL001"), ("amount", "int", None)]
         assert loaded.request_template == {"order": "${n1.id}"}
         assert loaded.headers_template == {"X-Api": "1"}
         assert loaded.crypto_config == {"request": {"enabled": True, "key": "cfca"}}
         assert snapshot.api(None) is None and snapshot.api(404040) is None
 
     def test_changing_the_rows_afterwards_does_not_touch_the_snapshot(self, db, engine):
-        """REL-12：执行途中改接口定义、环境配置、节点配置、用例编排，这一条执行用的还是开跑时的那份"""
+        """REL-12：执行途中改接口定义、环境配置、节点配置、用例编排，这一条执行用的还是开跑时的那份。
+        整列重新赋值、原地改 dict / list 都试"""
         project = _project(db, "订单系统")
         env = _env(db, project, "test")
         api = _api(db, project, "创建订单")
@@ -158,37 +163,53 @@ class TestLoading:
         node = _node(db, case, "n1", api)
         db.commit()
         snapshot = load_execution_snapshot(db, case.id, env.id)
-        before = (snapshot.api(api.id).path, snapshot.api(api.id).fields[0].default_value,
-                  snapshot.env.base_url, snapshot.env.common_headers, snapshot.env.node_retry_count,
-                  snapshot.node_config("n1").assertions, snapshot.case.dag_config)
 
-        api.path, api.fields[0].default_value = "/order/update", "BL999"
-        env.base_url, env.common_headers, env.node_retry_count = "http://evil", {"X-Env": "prod"}, 9
-        node.assertions = [{"type": "json_path_equals", "path": "$.code", "expected": 500}]
-        case.dag_config = {"nodes": [], "edges": []}
+        def seen():
+            return (snapshot.api(api.id).path, snapshot.api(api.id).fields[0].default_value,
+                    snapshot.api(api.id).request_template, snapshot.env.base_url, snapshot.env.common_headers,
+                    snapshot.env.node_retry_count, snapshot.node_config("n1").assertions, snapshot.case.dag_config)
+
+        before = seen()
+        api.path, api.fields[0].default_value = "/order/update", "BL999"            # 整列重新赋值
+        env.base_url, env.node_retry_count = "http://evil", 9
+        env.common_headers["X-Env"] = "prod"                                          # 原地改：是不是快照里同一个 dict
+        node.assertions.append({"type": "json_path_equals", "path": "$.code", "expected": 500})
+        api.request_template["order"] = "${changed}"
+        case.dag_config["nodes"] = []
         db.commit()
         db.expire_all()                                # 旧做法读的就是重新加载后的值
 
-        assert (snapshot.api(api.id).path, snapshot.api(api.id).fields[0].default_value,
-                snapshot.env.base_url, snapshot.env.common_headers, snapshot.env.node_retry_count,
-                snapshot.node_config("n1").assertions, snapshot.case.dag_config) == before
+        assert seen() == before
 
     def test_nothing_in_the_snapshot_is_the_row_itself(self, db, engine):
-        """JSON 列的值是拷贝，不是同一个 dict：留着同一个对象的话，改它等于改快照"""
+        """11 个 JSON 列的值都是拷贝，不是同一个 dict / list：留着同一个对象的话，改它等于改快照"""
         project = _project(db, "订单系统")
-        env = _env(db, project, "test")
-        api = _api(db, project, "创建订单")
+        env = _env(db, project, "test", cipher_config={"key_pairs": [{"name": "cfca", "private_key": "SECRET"}]},
+                   notify_config={"wecom_webhook": "https://example.invalid/hook"})
+        api = _api(db, project, "创建订单", crypto_config={"request": {"enabled": True, "key": "cfca"}})
         case = _case(db, project, env)
         node = _node(db, case, "n1", api)
         db.commit()
         snapshot = load_execution_snapshot(db, case.id, env.id)
 
-        for copied, original in ((snapshot.case.dag_config, case.dag_config),
-                                 (snapshot.env.login_config, env.login_config),
-                                 (snapshot.env.common_headers, env.common_headers),
-                                 (snapshot.api(api.id).request_template, api.request_template),
-                                 (snapshot.node_config("n1").assertions, node.assertions)):
-            assert copied == original and copied is not original
+        columns = [(snapshot.case.dag_config, case.dag_config),
+                   (snapshot.env.db_config, env.db_config),
+                   (snapshot.env.login_config, env.login_config),
+                   (snapshot.env.notify_config, env.notify_config),
+                   (snapshot.env.common_headers, env.common_headers),
+                   (snapshot.env.cipher_config, env.cipher_config),
+                   (snapshot.api(api.id).request_template, api.request_template),
+                   (snapshot.api(api.id).headers_template, api.headers_template),
+                   (snapshot.api(api.id).crypto_config, api.crypto_config),
+                   (snapshot.node_config("n1").post_extract, node.post_extract),
+                   (snapshot.node_config("n1").assertions, node.assertions)]
+        assert len(columns) == 11
+        for copied, original in columns:
+            assert copied == original, original
+            assert copied is not original and type(copied) is type(original), original
+        # 嵌套的那一层也不共享（密钥就藏在里面）
+        assert (snapshot.env.cipher_config["key_pairs"][0] is not env.cipher_config["key_pairs"][0]
+                and snapshot.api(api.id).crypto_config["request"] is not api.crypto_config["request"])
 
     def test_a_case_without_node_configs_still_loads(self, db, engine):
         project = _project(db, "订单系统")
@@ -260,6 +281,19 @@ class TestCrossProjectEnvironments:
 
         assert snapshot.bound_env_id(world.away.id) == world.env["first"].id
 
+    def test_when_none_is_default_a_tie_in_sort_order_goes_to_the_newer_environment(self, db, engine):
+        """排序值相同的环境里取 id 大的那个（和环境列表的排法一致）"""
+        world = self._world(db, default=False, envs=())
+        older = _env(db, world.away, "older", sort_order=3)
+        newer = _env(db, world.away, "newer", sort_order=3)
+        _node(db, world.case, "n1", world.api)
+        db.commit()
+
+        snapshot = load_execution_snapshot(db, world.case.id, world.case_env.id)
+
+        assert older.id < newer.id
+        assert snapshot.bound_env_id(world.away.id) == newer.id
+
     def test_project_without_environments_resolves_to_nothing(self, db, engine):
         """那个项目一个环境都没有：解析成 None。执行到这个节点时按「项目未配置任何环境」失败，
         不落到用例环境的域名上"""
@@ -330,7 +364,10 @@ class TestTheRunReadsOnlyTheSnapshot:
         return SimpleNamespace(case=case, env=env, api=api, record=record)
 
     def test_changes_made_while_the_case_is_running_do_not_reach_the_later_nodes(self, db, engine, monkeypatch):
+        """第 1 个节点跑完之后改接口路径和环境超时，第 2 个节点发的还是开跑时读到的那个请求。
+        把基线的旧执行器（配置是 ORM 对象）放到这条测试里会红：它第 2 次发出的是 ('/order/update', 60)"""
         world = self._two_node_case(db)
+        case_id, api_id, env_id = world.case.id, world.api.id, world.env.id
         import app.engine.dag_executor as executor_module
         sent = []
         monkeypatch.setattr(executor_module, "build_http_client", lambda env: SimpleNamespace(headers={}, session=None))
@@ -338,7 +375,7 @@ class TestTheRunReadsOnlyTheSnapshot:
         monkeypatch.setattr(executor_module, "login", lambda client, env: None)
         monkeypatch.setattr(executor_module, "send_request", lambda session, client, api, body, **kw: (
             sent.append((api.path, kw["timeout"])) or (200, {"code": 200, "data": {"id": 1}}, None)))
-        snapshot = load_execution_snapshot(db, world.case.id, world.env.id)
+        snapshot = load_execution_snapshot(db, case_id, env_id)
         # 步骤不落库：测试库由 create_all 建表，step_records.pre_process 是 NOT NULL（迁移里可空），
         # 真实的落库在这里插不进（RISK_BACKLOG 的 OPS-18）；这条测试只关心读了哪份配置
         executor = DagExecutor(snapshot, db, execution_record=world.record, suppress_notify=True,
@@ -349,9 +386,13 @@ class TestTheRunReadsOnlyTheSnapshot:
             passed, wait_ms = run_node(execution_id, node_id, node, replay)
             if node_id == "n1":                 # 第 1 个节点跑完：有人改了接口定义和环境超时
                 with sessionmaker(bind=engine)() as other:
-                    other.get(models.ApiDefinition, world.api.id).path = "/order/update"
-                    other.get(models.Environment, world.env.id).timeout = 60
+                    other.get(models.ApiDefinition, api_id).path = "/order/update"
+                    other.get(models.Environment, env_id).timeout = 60
                     other.commit()
+                # 真实的落库是每步一个事务：提交之后执行会话里的对象就过期，下一次读属性又从库里
+                # 重新加载。这里步骤不落库，所以手动让执行会话过期——不这么做的话，旧做法
+                # （配置是 ORM 对象）在这条测试里也是绿的
+                db.expire_all()
             return passed, wait_ms
 
         monkeypatch.setattr(executor, "_execute_node", run_then_someone_edits)
@@ -361,8 +402,8 @@ class TestTheRunReadsOnlyTheSnapshot:
 
         assert sent == [("/order/create", 5), ("/order/create", 5)]     # 第 2 个节点用的还是开跑时的配置
         db.expire_all()
-        assert (db.get(models.ApiDefinition, world.api.id).path,
-                db.get(models.Environment, world.env.id).timeout) == ("/order/update", 60)   # 库里确实改了
+        assert (db.get(models.ApiDefinition, api_id).path,
+                db.get(models.Environment, env_id).timeout) == ("/order/update", 60)   # 库里确实改了
 
     def test_the_next_run_sees_the_new_configuration(self, db, engine):
         """下一次执行重新读快照：改过的配置从那一条起生效"""
@@ -378,8 +419,9 @@ class TestTheRunReadsOnlyTheSnapshot:
 
 
 class TestSameMeaningAsBefore:
-    def test_fingerprint_from_the_snapshot_is_the_one_already_stored_on_reports(self, db, engine):
-        """续跑前要拿现在的配置重算指纹、和报告里存的比。两边必须逐字相同，否则存量报告全部续跑不了"""
+    def test_fingerprint_written_at_run_time_equals_the_one_recomputed_for_resume(self, db, engine):
+        """续跑前拿现在的配置重算指纹、和报告里存的比。执行时写进报告的那份取自快照，两边必须逐字相同，
+        否则新产生的报告全部续跑不了（存量报告那份的字面值由 test_orchestration_fingerprint.py 钉着）"""
         home = _project(db, "订单系统")
         away = _project(db, "资产系统")
         env = _env(db, home, "test")
@@ -392,9 +434,27 @@ class TestSameMeaningAsBefore:
 
         snapshot = load_execution_snapshot(db, case.id, env.id)
 
-        assert sorted(snapshot.node_bindings()) == sorted(collect_node_bindings(db, case.id))
+        assert snapshot.node_bindings() == collect_node_bindings(db, case.id)
         assert compute_structure_fingerprint(snapshot.case.dag_config, snapshot.node_bindings()) == \
             compute_structure_fingerprint(case.dag_config, collect_node_bindings(db, case.id))
+
+    def test_a_node_with_two_config_rows_fingerprints_the_same_on_both_sides(self, db, engine):
+        """同一节点有两行配置（表上没有唯一约束，脏数据）：指纹的输入两边都按行数、不去重，
+        所以仍然对得上。按节点归拢的那张表里只剩后一行——节点用哪一行和以前一样"""
+        home = _project(db, "订单系统")
+        env = _env(db, home, "test")
+        api = _api(db, home, "创建订单")
+        case = _case(db, home, env, dag={"nodes": [{"id": "n1"}], "edges": []})
+        _node(db, case, "n1", api, assertions=[])
+        _node(db, case, "n1", api, assertions=[{"type": "json_path_equals", "path": "$.code", "expected": 0}])
+        db.commit()
+
+        snapshot = load_execution_snapshot(db, case.id, env.id)
+
+        assert snapshot.node_bindings() == [("n1", api.id), ("n1", api.id)] == collect_node_bindings(db, case.id)
+        assert compute_structure_fingerprint(snapshot.case.dag_config, snapshot.node_bindings()) == \
+            compute_structure_fingerprint(case.dag_config, collect_node_bindings(db, case.id))
+        assert snapshot.node_config("n1").assertions[0]["expected"] == 0
 
     def test_query_count_does_not_grow_with_the_case(self, db, engine):
         """固定几条查询。以前每个节点各查两次，节点多的用例光读配置就是几十次往返"""
@@ -416,20 +476,21 @@ class TestSameMeaningAsBefore:
 
 class TestTheContainer:
     def test_lookups_are_read_only_views(self):
-        config = type("Config", (), {"node_id": "n1", "id": 10})()
+        config = type("Config", (), {"node_id": "n1", "id": 10, "api_id": 10})()
         snapshot = snapshot_of(case=object(), env=type("Env", (), {"id": 1})(),
                                nodes=[config], apis=[config], envs=[type("Env", (), {"id": 2})()],
                                project_envs={3: 2}, templates={7: frozenset({"a"})})
 
         assert snapshot.node_config("n1") is config and snapshot.api(10) is config
         assert snapshot.bound_env_id(3) == 2 and snapshot.template_keys(7) == frozenset({"a"})
+        assert snapshot.node_bindings() == [("n1", 10)]      # 不单独给绑定时按节点表推出来
         with pytest.raises(TypeError):
             snapshot.nodes["n2"] = config            # type: ignore[index]
         with pytest.raises(TypeError):
             snapshot.project_envs[4] = 2             # type: ignore[index]
 
     def test_mappings_can_be_given_as_mappings(self):
-        config = type("Config", (), {"node_id": "n1"})()
+        config = type("Config", (), {"node_id": "n1", "api_id": None})()
         snapshot = snapshot_of(case=object(), env=object(), nodes={"x": config})
 
         assert snapshot.node_config("x") is config and snapshot.node_config("n1") is None

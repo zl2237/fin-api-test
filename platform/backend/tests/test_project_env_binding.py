@@ -4,8 +4,9 @@
 背景：环境绑定原来只有用例级单值（原生项目维度），跨系统用例的非原生项目
 节点靠节点级 env_id 隐藏生效——该项目视角下看不到也切不了。本组测试钉住：
 - 引擎解析链：节点显式 env > 项目绑定 > 项目默认环境 > 用例环境（原生节点）；
-  跨项目无任何环境 → 报错（不静默打到用例环境域名）。后两级在加载快照时解析
-  （tests/test_snapshot.py 逐条钉住），这里用真数据走一遍「加载快照 → 执行器解析」
+  跨项目无任何环境 → 报错（不静默打到用例环境域名）。其中「项目绑定 > 项目默认」在加载
+  快照时解析（逐条边界在 tests/test_snapshot.py），显式绑定优先由执行器落实
+  （tests/test_node_env_binding.py）；这里用真数据走一遍「加载快照 → 执行器解析」
 - crud：绑定行写/改/删（幂等）+ 串写防护（env 不属该项目 / 原生项目 / 不可见）
 - 列表/端点：按项目视角回填生效环境（env_source 标注 binding/default）
 """
@@ -108,8 +109,9 @@ class _CollectingSink:
 
 
 class TestEngineResolution:
-    """「节点显式 env > 项目绑定 > 项目默认环境 > 用例环境」里的后两级在加载快照时定下来
-    （runtime/snapshot.py）。这里用真数据走一遍「加载快照 → 执行器解析」。"""
+    """「节点显式 env > 项目绑定 > 项目默认环境 > 用例环境」里的「项目绑定 > 项目默认」在加载
+    快照时定下来（runtime/snapshot.py）。这里用真数据走一遍「加载快照 → 执行器解析」；
+    逐条的边界在 tests/test_snapshot.py，显式绑定优先在 tests/test_node_env_binding.py"""
 
     def _builders(self, monkeypatch):
         import app.engine.dag_executor as de
@@ -130,18 +132,22 @@ class TestEngineResolution:
 
         assert rt[0].id == s.env_b1.id and [e.id for e in built] == [s.env_b1.id]
 
-    def test_binding_wins_once_written_and_an_already_loaded_snapshot_stays(self, db):
-        """写了绑定：之后加载的快照用绑定的环境；已经加载的那份不变——执行途中改绑定，
-        不影响正在跑的这一条（审计 REL-12）"""
+    def test_binding_wins_once_written(self, db, monkeypatch):
+        """写了绑定：之后加载的快照用绑定的环境（优先于项目默认），绑定的环境也在快照里，执行器照它解析"""
         s = _seed(db)
         before = load_execution_snapshot(db, s.cross.id, s.env_a.id)
         crud.set_project_env_binding(db, s.cross, s.pb.id, s.env_b2.id)
         db.commit()
 
         after = load_execution_snapshot(db, s.cross.id, s.env_a.id)
+        built = self._builders(monkeypatch)
+        rt = DagExecutor(after, db, sink=_CollectingSink())._resolve_node_runtime(
+            after.node_config("n2"), after.api(s.api_b.id))
 
-        assert before.bound_env_id(s.pb.id) == s.env_b1.id
+        assert before.bound_env_id(s.pb.id) == s.env_b1.id            # 写绑定之前加载的那份：项目默认环境
         assert after.bound_env_id(s.pb.id) == s.env_b2.id
+        assert after.env_by_id(s.env_b2.id) is not None
+        assert rt[0].id == s.env_b2.id and [e.id for e in built] == [s.env_b2.id]
 
     def test_native_node_falls_back_to_case_runtime(self, db):
         """原生项目节点没显式 env → 用例运行时（不看项目绑定）"""

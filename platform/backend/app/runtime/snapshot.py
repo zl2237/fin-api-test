@@ -3,9 +3,13 @@
 开跑前调一次 load_execution_snapshot：只读、一个事务、固定几条查询。读完之后调用方的会话里
 不留任何被快照引用的东西——JSON 列的值都深拷贝过，之后库里怎么改都不影响这一条执行。
 
-跨项目节点的环境在这里就解析定：节点显式绑定 > 用例在该项目上的环境绑定（case_project_envs）
-> 该项目默认环境；都没有就是 None，执行到那个节点时按「项目未配置任何环境」失败——
-不能静默落到用例环境的域名上打偏请求。
+跨项目节点（接口属于别的项目）用哪个环境：节点显式绑定的优先——这一条由执行器落实；
+没显式绑定时用哪个环境在这里解析定——用例在该项目上的环境绑定（case_project_envs）优先，
+没有绑定就用该项目的默认环境；都没有就是 None，执行到那个节点时按「项目未配置任何环境」
+失败——不能静默落到用例环境的域名上打偏请求。
+
+不在快照里的：文件中心的记录。带文件字段的请求在发请求时才按文件 id 去库里取
+（services/request_sender.py），所以文件中心的改动对正在跑的执行也是即时生效的。
 """
 from copy import deepcopy
 from typing import Any
@@ -49,10 +53,8 @@ def _env(row) -> EnvSnapshot:
 
 
 def _api(row) -> ApiSnapshot:
-    fields = tuple(
-        ApiFieldSnapshot(key=f.key, label=f.label, field_type=f.field_type, required=bool(f.required),
-                         default_value=f.default_value, remark=f.remark, sort_order=f.sort_order)
-        for f in (row.fields or []))
+    fields = tuple(ApiFieldSnapshot(key=f.key, field_type=f.field_type, default_value=f.default_value)
+                   for f in (row.fields or []))
     return ApiSnapshot(
         id=row.id, project_id=row.project_id, name=row.name, method=row.method, path=row.path,
         description=row.description, fields=fields,
@@ -113,8 +115,8 @@ def load_execution_snapshot(db: Session, case_id: int, env_id: int | None) -> Ex
     if case is None or environment is None:
         return None
 
-    nodes = [_node_config(row) for row in db.query(models.CaseNodeConfig)
-             .filter(models.CaseNodeConfig.case_id == case_id).all()]
+    node_rows = db.query(models.CaseNodeConfig).filter(models.CaseNodeConfig.case_id == case_id).all()
+    nodes = [_node_config(row) for row in node_rows]
     api_ids = sorted({node.api_id for node in nodes if node.api_id is not None})
     apis = []
     if api_ids:
@@ -131,4 +133,7 @@ def load_execution_snapshot(db: Session, case_id: int, env_id: int | None) -> Ex
     envs = [case_env] + [_env(row) for row in _rows_by_id(db, models.Environment, env_ids)
                          if row.id != environment.id]
     return snapshot_of(case=_case(case), env=case_env, nodes=nodes, apis=apis, envs=envs,
-                       project_envs=project_envs, templates=templates)
+                       project_envs=project_envs, templates=templates,
+                       # 按行、不去重：同一节点有两行配置时 nodes 里只剩后一行，指纹的输入要和
+                       # 续跑前重算的逐字一致（那边也是按行数）
+                       bindings=[(row.node_id, row.api_id) for row in node_rows])

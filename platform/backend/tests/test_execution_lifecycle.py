@@ -160,8 +160,8 @@ class TestRunExecutionBackground:
         assert record.status == "running"           # 已提交：列表页立刻从「排队中」变成「执行中」
 
     def test_the_executor_is_given_a_snapshot_taken_right_before_the_run(self, wired, db, monkeypatch):
-        """执行器拿到的是开跑前读出的快照（纯数据，不是 ORM 对象）：之后改接口定义、环境配置，
-        进不了这一条执行（审计 REL-12）"""
+        """开跑前读出快照，交给执行器的是它（纯数据，不是 ORM 对象），用例的节点配置和接口定义都在里面。
+        「之后改配置进不了这一条执行」本身由 tests/test_snapshot.py 的端到端用例验证"""
         record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
         api = models.ApiDefinition(project_id=db.get(models.TestCase, wired.case_id).project_id, name="下单",
                                    code="order_create", method="POST", path="/order/create",

@@ -5,8 +5,10 @@ A. 引擎接缝：_resolve_node_runtime 解析/缓存/缺失报错 + _execute_no
 B. 路由校验：_validate_node_envs（环境不存在 / 项目不匹配 → 400）；
 C. 派生归属：list_testcases 跨项目 EXISTS 过滤 + fill_involved_projects 回填。
 
-配置都放在执行快照里（engine/snapshot.py）：节点配置、接口定义、环境按 id 查；
-「跨项目节点用哪个环境」在加载快照时解析定，这里只验证执行器按快照取。
+配置都放在执行快照里（engine/snapshot.py）：节点配置、接口定义、环境按 id 查。
+跨项目节点用哪个环境：显式绑定优先由执行器落实；「项目绑定 > 项目默认环境」在加载快照时
+解析定（逐条见 tests/test_snapshot.py；用真数据走「加载快照 → 执行器解析」见
+tests/test_project_env_binding.py），这里用手工拼的快照验证执行器怎么取。
 """
 from types import SimpleNamespace
 
@@ -21,16 +23,6 @@ from app.engine.snapshot import snapshot_of
 
 
 # ---------- 公共替身（沿用 test_execute_node.py 风格） ----------
-
-class FakeDbGet:
-    """最小 Session 替身：节点级测试不落库，构造执行器时只是要一个会话"""
-
-    def query(self, *_a, **_kw):
-        return self
-
-    def first(self):
-        return None
-
 
 class MemorySink:
     def __init__(self):
@@ -71,12 +63,13 @@ def _config(**over):
 
 def _executor(envs=(), nodes=(), apis=(), env=None, sink=None, project_envs=None,
               project_id=None) -> DagExecutor:
-    """节点配置、接口定义、可能用到的环境都放进快照；落库会话用 FakeDbGet。
+    """节点配置、接口定义、可能用到的环境都放进快照。这里不给落库会话（None）：节点级路径上
+    只有带文件字段的请求会用到它，这些节点都不带。
     envs：环境 id → 环境；project_envs：跨项目节点未显式绑环境时「接口所属项目 → 环境」"""
     env = env or SimpleNamespace(id=1, variables={}, timeout=5)
     case = SimpleNamespace(id=1, project_id=project_id, dag_config={"nodes": [], "edges": []})
     snapshot = snapshot_of(case=case, env=env, envs=envs, nodes=nodes, apis=apis, project_envs=project_envs)
-    return DagExecutor(snapshot, FakeDbGet(), sink=sink)
+    return DagExecutor(snapshot, None, sink=sink)
 
 
 # ---------- A. 引擎：运行时解析 ----------

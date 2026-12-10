@@ -470,19 +470,15 @@ class TestHttpClientDecoder:
 # ============ DAG 集成：cipher_snapshot 落事件 ============
 
 class FakeDb:
-    def __init__(self, first_results=None):
-        self._firsts = list(first_results or [])
+    """最小 Session 替身：DbSink 落库、DagExecutor 的落库会话都用它（节点配置与接口定义在快照里）"""
+
+    def __init__(self):
         self.added = []
 
     def query(self, *_a, **_kw):
-        db = self
-
         class _Q:
             def filter(self, *a, **kw):
                 return self
-
-            def first(self):
-                return db._firsts.pop(0) if db._firsts else None
 
         return _Q()
 

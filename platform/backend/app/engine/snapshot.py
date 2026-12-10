@@ -10,6 +10,8 @@
 - JSON 列的值在构建时深拷贝过，和 ORM 对象不再共享任何一个 dict / list。
   里面的 dict / list 本身仍可被改，约定不改。
 
+只放执行会用到的字段；执行要用到新的配置字段，先加进这里。
+
 这里只有数据类型，不认识数据库。从库里读出快照的是 runtime/snapshot.py。
 """
 from collections.abc import Iterable, Mapping
@@ -47,13 +49,10 @@ class EnvSnapshot:
 
 @dataclass(frozen=True)
 class ApiFieldSnapshot:
+    """接口字段里执行会用到的三项（组装请求的骨架与类型强转读它们）"""
     key: str
-    label: str | None
     field_type: str
-    required: bool
     default_value: str | None
-    remark: str | None
-    sort_order: int
 
 
 @dataclass(frozen=True)
@@ -84,7 +83,7 @@ class NodeConfigSnapshot:
 @dataclass(frozen=True)
 class ExecutionSnapshot:
     """一条执行的完整配置。envs 里是它可能用到的全部环境：用例环境、节点显式绑定的、
-    跨项目节点按项目绑定或项目默认解析出来的。"""
+    跨项目节点按项目绑定或项目默认解析出来的（显式绑定优先于后两者，这一条由执行器落实）。"""
     case: CaseSnapshot
     env: EnvSnapshot
     nodes: Mapping[str, NodeConfigSnapshot]
@@ -92,6 +91,10 @@ class ExecutionSnapshot:
     envs: Mapping[int, EnvSnapshot]
     project_envs: Mapping[int, int | None]          # 跨项目节点未显式绑环境时：接口所属项目 → 环境
     templates: Mapping[int, frozenset[str] | None]  # 契约模板 id → 字段 key 集（查不到或为空 → None）
+    # 各节点配置行的结构级绑定 (node_id, api_id)，按查询顺序、不去重。编排结构指纹的输入：
+    # 必须和续跑前按当前配置重算的（orchestration.collect_node_bindings）逐字一致，
+    # 否则报告里存的指纹对不上、续跑被拒。同一节点有两行配置时 nodes 里只剩后一行，这里两行都在
+    bindings: tuple[tuple[str, Any], ...]
 
     def node_config(self, node_id: str) -> NodeConfigSnapshot | None:
         return self.nodes.get(node_id)
@@ -110,8 +113,8 @@ class ExecutionSnapshot:
         return self.templates.get(template_id) if template_id is not None else None
 
     def node_bindings(self) -> list[tuple[str, Any]]:
-        """各节点的结构级绑定 (node_id, api_id)，编排结构指纹的输入"""
-        return [(node_id, node.api_id) for node_id, node in self.nodes.items()]
+        """编排结构指纹的输入，原样给出加载时的绑定行"""
+        return list(self.bindings)
 
 
 def _frozen_map(items: Mapping | Iterable, key_of) -> Mapping:
@@ -120,15 +123,21 @@ def _frozen_map(items: Mapping | Iterable, key_of) -> Mapping:
     return MappingProxyType(dict(pairs))
 
 
-def snapshot_of(*, case, env, nodes=(), apis=(), envs=(), project_envs=None, templates=None) -> ExecutionSnapshot:
+def snapshot_of(*, case, env, nodes=(), apis=(), envs=(), project_envs=None, templates=None,
+                bindings=None) -> ExecutionSnapshot:
     """把现成的对象归拢成一份快照。nodes / apis / envs 既可以给映射（键是 node_id / id / id），
     也可以给可迭代对象（按各自的 id 归拢）。测试里直接拿属性齐全的替身对象来建；
-    生产环境由 runtime/snapshot.py 从库里读出来再调它。"""
+    生产环境由 runtime/snapshot.py 从库里读出来再调它。
+
+    bindings 不给就按 nodes 推出来（每个节点一条）；生产环境要给——那是按行、不去重的原始绑定。"""
+    node_map = _frozen_map(nodes, lambda node: node.node_id)
     return ExecutionSnapshot(
         case=case, env=env,
-        nodes=_frozen_map(nodes, lambda node: node.node_id),
+        nodes=node_map,
         apis=_frozen_map(apis, lambda api: api.id),
         envs=_frozen_map(envs, lambda environment: environment.id),
         project_envs=MappingProxyType(dict(project_envs or {})),
         templates=MappingProxyType(dict(templates or {})),
+        bindings=tuple(bindings) if bindings is not None
+        else tuple((node_id, node.api_id) for node_id, node in node_map.items()),
     )

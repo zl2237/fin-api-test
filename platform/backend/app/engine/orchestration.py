@@ -34,10 +34,10 @@ def compute_structure_fingerprint(dag_config: dict[str, Any] | None,
 
 
 def collect_node_bindings(db, case_id: int) -> list[tuple[str, Any]]:
-    """收集用例各节点的结构级绑定（node_id, api_id）；无配置节点 api_id=None。
+    """收集用例各节点的结构级绑定（node_id, api_id）；无配置节点 api_id=None。按行、不去重。
 
-    与执行器 _resolve_node_config 同源（CaseNodeConfig 为编排唯一来源），
-    供执行时算指纹与续跑前重算共用。
+    续跑前重算指纹用（和报告里存的比）。执行时写进报告的指纹取自快照里的绑定行
+    （ExecutionSnapshot.bindings），两边必须逐字同口径——改这里就要同步改那边。
     """
     from .. import models
 

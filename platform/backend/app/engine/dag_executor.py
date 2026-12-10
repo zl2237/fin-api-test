@@ -7,9 +7,10 @@ DAG 拓扑执行引擎。
 - engine/functions.py            （单号 / 唯一 ID 生成器，通过内置函数调用）
 
 执行流程：
-0. 配置全部来自执行快照（engine/snapshot.py，开跑前由 runtime/snapshot.py 读出）：
-   用例、节点配置、接口定义、环境、契约模板。执行期不查库读配置——执行途中改接口定义、
-   环境配置，从下一条执行起生效
+0. 配置来自执行快照（engine/snapshot.py，开跑前由 runtime/snapshot.py 读出）：用例、节点配置、
+   接口定义、环境、契约模板。执行期不查库读这些——执行途中改接口定义、环境配置，从下一条执行
+   起生效。例外是文件中心的记录：带文件字段的请求在发请求时才按文件 id 去库里取
+   （services/request_sender.py），这一处仍用执行器手里的会话
 1. 按 env 构建 HttpClient，按 variables 登录并注册 token 刷新回调
 2. 按 env.db_config 构建 DBClient（可选）
 3. 对 DAG 做拓扑排序，逐节点执行：
@@ -44,7 +45,7 @@ from .extractor import Extractor, is_extract_error, soften_optional_extracts
 from .prepare_request import prepare_request
 from .orchestration import compute_structure_fingerprint
 from .report_context import iter_replay_paths
-from .snapshot import ExecutionSnapshot
+from .snapshot import ApiSnapshot, ExecutionSnapshot
 from .topo import topo_order
 from . import waits
 from .waits import Cancellation
@@ -91,7 +92,8 @@ class DagExecutor:
         self.snapshot = snapshot
         self.case = snapshot.case
         self.env = snapshot.env
-        # 落库用的会话。只用于步骤落库、续跑前清理、收尾回写和通知——读配置不走它
+        # 落库用的会话：步骤落库、续跑前清理、收尾回写、通知；带文件字段的请求也用它去文件中心取文件。
+        # 接口定义、环境、节点配置这些不走它——读快照
         self.db = db
         # 参数模型 v2：节点命名空间注册表。数据集行数据（各节点入参配置）由
         # context.dataset_vars 承载（不进注册表）；断点续跑 seed 注入各节点命名空间
@@ -140,7 +142,7 @@ class DagExecutor:
                       msg)
 
     # ---------- 请求发送 ----------
-    def _send_request(self, api: models.ApiDefinition, body: Any, headers: dict,
+    def _send_request(self, api: ApiSnapshot, body: Any, headers: dict,
                       file_fields: list[tuple[str, str]] | None = None, *,
                       client: HttpClient | None = None,
                       env: Any = None,

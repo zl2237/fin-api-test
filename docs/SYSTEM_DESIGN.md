@@ -151,7 +151,7 @@ flowchart TB
 
 | 模块 | 职责 |
 |---|---|
-| [dag_executor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/dag_executor.py) | DAG 执行主流程:拓扑排序、逐节点执行(配置全部读执行快照)、统计、写记录、通知 |
+| [dag_executor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/dag_executor.py) | DAG 执行主流程:拓扑排序、逐节点执行(配置读执行快照,文件中心的记录除外)、统计、写记录、通知 |
 | [runner.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/runner.py) | 用例执行入口:排队结束置「执行中」、加载执行快照、交给 DagExecutor |
 | [snapshot.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/snapshot.py) | 执行快照:开跑前把用例、节点配置、接口定义、环境、契约模板读成不再变化的纯数据;引擎只读它,不持有 ORM 对象 |
 | [topo.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/topo.py) | DAG 拓扑排序:入度法,按节点 ID 字典序稳定执行 |
@@ -295,10 +295,11 @@ platform/frontend/src/
 flowchart TB
     START([执行触发]) --> LAUNCHER[execution_launcher<br/>数据集行展开]
     LAUNCHER --> SPEC[组装 ExecutionSpec]
-    SPEC --> POOL[ThreadPoolExecutor<br/>并发 1-16 默认 4]
-    POOL --> RUNNER[runner.run_execution_background]
-    RUNNER --> DAG[dag_executor.execute]
-    DAG --> TOPO[topo.topological_sort<br/>拓扑排序]
+    SPEC --> POOL[执行主管<br/>有界线程池 + 等待队列]
+    POOL --> RUNNER[runner.run_execution_background<br/>排队结束,置「执行中」]
+    RUNNER --> SNAP[runtime/snapshot.py<br/>加载执行快照]
+    SNAP --> DAG[dag_executor.execute]
+    DAG --> TOPO[topo.topo_order<br/>拓扑排序]
     TOPO --> LOOP{遍历节点}
     LOOP --> LOGIN[初始化 HTTP/DB client<br/>共享登录 token]
     LOGIN --> NODE[单节点执行]
@@ -317,7 +318,7 @@ flowchart TB
 - 拓扑排序按节点 ID 字典序稳定执行
 - 失败节点后续节点标记为"未执行"
 - 每节点写一条 StepRecord,含请求/响应、耗时、前置/后置、提取变量、断言结果
-- 开跑前 `runtime/snapshot.py` 把配置读成一份执行快照,执行全程只读它:执行途中改接口定义、环境配置,从下一条执行起生效,不影响正在跑的这一条
+- 开跑前 `runtime/snapshot.py` 把配置读成一份执行快照,执行全程只读它:执行途中改接口定义、环境配置,从下一条执行起生效,不影响正在跑的这一条。例外是文件中心的记录——带文件字段的请求在发请求时才去库里取
 
 ### 5.2 请求组装(四来源参数模型)
 

@@ -15,23 +15,17 @@ from app.engine.snapshot import ExecutionSnapshot, snapshot_of
 
 
 class FakeDb:
-    """最小 Session 替身：支持 query().filter().first() / .scalar() 链式调用（scalar 恒 None）"""
+    """最小 Session 替身：跑 execute() 时当落库会话用。query().filter().scalar() 恒 None（没被终止），
+    查询对象上的 update() 返回 1（收尾的条件更新写进去了）。节点配置、接口定义不从这里取——在快照里"""
 
-    def __init__(self, first_results: list[Any] | None = None):
-        # first_results 按查询顺序依次弹出；空则返回 None
-        self._firsts = list(first_results or [])
+    def __init__(self):
         self.added: list[Any] = []
         self.commits = 0
 
     def query(self, *_a, **_kw):
-        db = self
-
         class _Q:
             def filter(self, *a, **kw):
                 return self
-
-            def first(self):
-                return db._firsts.pop(0) if db._firsts else None
 
             def scalar(self):
                 return None
@@ -66,7 +60,9 @@ class MemorySink:
 
 def _executor(nodes=(), apis=(), env=None, sink=None, db=None, **more) -> DagExecutor:
     """构造不触发网络/DB 的 DagExecutor。nodes / apis 是快照里的节点配置与接口定义
-    （映射：节点 id → 配置、接口 id → 定义）"""
+    （映射：节点 id → 配置、接口 id → 定义）。
+    db 默认给 None：节点级路径上只有「带文件字段的请求去文件中心取文件」会用到会话，
+    这里的节点都不带文件字段——真用到了会当场报错，不会悄悄过"""
     env = env or SimpleNamespace(id=1, variables={}, timeout=5)
     case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
     return DagExecutor(snapshot_of(case=case, env=env, nodes=nodes, apis=apis, **more), db, sink=sink)
