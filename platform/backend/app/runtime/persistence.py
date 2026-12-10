@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from .. import models
+from ..crud.executions import prune_steps_from_first_unfinished
 from ..engine.events import StepResult
 
 logger = logging.getLogger(__name__)
@@ -19,7 +20,7 @@ SessionFactory = Callable[[], Any]
 
 
 class DbSink:
-    """生产 sink：一条步骤事件落 StepRecord / AssertionRecord，一个短事务。
+    """生产出口：一条步骤事件落 StepRecord / AssertionRecord，一个短事务。
     session_factory 每次调用给一个新会话（app.database.SessionLocal），用完即关"""
 
     def __init__(self, session_factory: SessionFactory):
@@ -27,32 +28,35 @@ class DbSink:
 
     def record_step(self, result: StepResult) -> None:
         with self._session_factory() as db:
-            step = models.StepRecord(
-                execution_id=result.execution_id, node_id=result.node_id,
-                api_name=result.api_name, api_path=result.api_path, api_method=result.api_method,
-                request_headers=result.request_headers, request_body=result.request_body,
-                response_status=result.response_status,
-                response_body=result.response_body if isinstance(result.response_body, (dict, list)) else {"text": str(result.response_body)},
-                response_time_ms=result.response_time_ms,
-                retry_count=result.retry_count,
-                retry_history=result.retry_history,
-                resumed=result.resumed,
-                cipher_snapshot=result.cipher_snapshot,
-                started_at=result.started_at, ended_at=result.ended_at,
-                status=result.status,
-                post_extract=result.post_extract,
-                extracted_vars=result.extracted_vars,
-            )
-            db.add(step)
-            # flush 取 step.id 供断言关联（不提前提交）；步骤 + 全部断言合并为一次提交
-            db.flush()
-            for ar in result.assertions:
-                db.add(models.AssertionRecord(
-                    step_id=step.id, rule_type=ar.type, rule_config=ar.rule_config,
-                    result=ar.passed, actual_value=str(ar.actual),
-                    expected_value=str(ar.expected), message=ar.message,
-                ))
-            db.commit()
+            self._write_step(db, result)
+
+    def _write_step(self, db: Any, result: StepResult) -> None:
+        step = models.StepRecord(
+            execution_id=result.execution_id, node_id=result.node_id,
+            api_name=result.api_name, api_path=result.api_path, api_method=result.api_method,
+            request_headers=result.request_headers, request_body=result.request_body,
+            response_status=result.response_status,
+            response_body=result.response_body if isinstance(result.response_body, (dict, list)) else {"text": str(result.response_body)},
+            response_time_ms=result.response_time_ms,
+            retry_count=result.retry_count,
+            retry_history=result.retry_history,
+            resumed=result.resumed,
+            cipher_snapshot=result.cipher_snapshot,
+            started_at=result.started_at, ended_at=result.ended_at,
+            status=result.status,
+            post_extract=result.post_extract,
+            extracted_vars=result.extracted_vars,
+        )
+        db.add(step)
+        # flush 取 step.id 供断言关联（不提前提交）；步骤 + 全部断言合并为一次提交
+        db.flush()
+        for ar in result.assertions:
+            db.add(models.AssertionRecord(
+                step_id=step.id, rule_type=ar.type, rule_config=ar.rule_config,
+                result=ar.passed, actual_value=str(ar.actual),
+                expected_value=str(ar.expected), message=ar.message,
+            ))
+        db.commit()
 
 
 class ExecutionStore(DbSink):
@@ -78,3 +82,24 @@ class ExecutionStore(DbSink):
             if row is None:
                 return None
             return SimpleNamespace(name=row.name, storage_path=row.storage_path, content_type=row.content_type)
+
+
+class ResumingStore(ExecutionStore):
+    """续跑用的出口：这一轮的第一步落库时，才清掉旧的失败步骤。
+
+    清早了会出事：续跑没能跑起来（登录失败、开跑前出异常）时，旧的失败步骤已经没了、
+    又没有新步骤顶替——报告里再找不到续跑的起点，这份报告就再也续不了。
+    一步都没落库就结束的（比如一开跑就被终止）同样不清，下一次还能从原起点续跑"""
+
+    def __init__(self, session_factory: SessionFactory, execution_id: int):
+        super().__init__(session_factory, execution_id)
+        self._cleared = False
+
+    def record_step(self, result: StepResult) -> None:
+        if self._cleared:
+            super().record_step(result)
+            return
+        self._cleared = True
+        with self._session_factory() as db:      # 清旧步骤和落这一步是同一个事务：不会只发生一半
+            prune_steps_from_first_unfinished(db, self.execution_id)
+            self._write_step(db, result)

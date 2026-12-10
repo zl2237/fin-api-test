@@ -451,7 +451,8 @@ class TestTheGuardItselfCanFail:
             "import sqlalchemy\n"                             # 算
             "from ..services.request_sender import send_request\n"  # 引擎现在还依赖的服务：不算（另有棘轮）
             "from .snapshot import ExecutionSnapshot\n"
+            "def f():\n    from ..runtime import cancel\n"                     # 函数内 import 也算
         )
         assert database_imports(code, "app/engine/dag_executor.py") == [
-            "app.database.SessionLocal", "app.models", "app.runtime.persistence.ExecutionStore",
-            "sqlalchemy", "sqlalchemy.orm.Session"]
+            "app.database.SessionLocal", "app.models", "app.runtime.cancel",
+            "app.runtime.persistence.ExecutionStore", "sqlalchemy", "sqlalchemy.orm.Session"]

@@ -3,7 +3,8 @@
 
 - 引擎：拿到 ResumePlan（从第几个节点起、起点有没有可重放的响应快照）照着跑。
   接缝沿用 test_execute_node.py（出口是内存替身、http 是替身）
-- 准备：旧步骤的清理、重放快照的取材，在真 SQLite 上验
+- 准备：重放快照的取材，在真 SQLite 上验；旧步骤的清理跟着续跑的第一步走
+  （tests/test_execution_store.py 的 TestResumingStore）
 """
 from datetime import datetime
 from types import SimpleNamespace
@@ -231,24 +232,56 @@ class TestPickingTheReplaySnapshot:
 
 
 class TestThePlanIsMadeBeforeTheRun:
-    def test_points_at_the_start_node_and_clears_what_comes_after_it(self, db):
+    def test_points_at_the_start_node_and_leaves_the_old_steps_for_later(self, db):
+        """定下从第几个节点起、重放哪份快照。旧的失败步骤不在这里清——清早了，续跑没能跑起来的时候
+        报告就再也续不了；清理和这一轮的第一步在同一个事务里落库（tests/test_execution_store.py 的 TestResumingStore）"""
         _step(db, "n1")
         _step(db, "n2", "failed", response_status=200, response_body={"code": 200, "data": {"id": 7}})
 
-        plan = runner._prepare_resume(db, 1, "n2", DAG)
+        prepared = runner._prepare_resume(db, 1, "n2", DAG)
 
-        assert plan.start_index == 1                           # 拓扑序 n1、n2、n3 的第 1 个
-        assert plan.replay.response_body == {"code": 200, "data": {"id": 7}}
-        assert _left(db) == [("n1", "success")]                # 旧失败记录已清掉
+        assert prepared.plan.start_index == 1                  # 拓扑序 n1、n2、n3 的第 1 个
+        assert prepared.plan.replay.response_body == {"code": 200, "data": {"id": 7}}
+        assert prepared.replace_old_steps is True
+        assert _left(db) == [("n1", "success"), ("n2", "failed")]   # 旧步骤原样保留
 
     def test_a_fresh_execution_has_no_plan(self, db):
-        assert runner._prepare_resume(db, 1, None, DAG) is None
+        assert runner._prepare_resume(db, 1, None, DAG) == runner._PreparedResume(None, False)
 
-    def test_a_start_node_that_left_the_dag_means_a_full_run_and_nothing_is_cleared(self, db):
-        """入口会拦下结构变了的报告，这里是兜底：起点不在编排里就从头跑，旧步骤不动"""
+    def test_a_start_node_that_left_the_dag_means_a_full_run(self, db):
+        """入口会拦下结构变了的报告，这里是兜底：起点不在编排里就从头跑，旧步骤一个都不会被顶替"""
         _step(db, "n2", "failed")
 
-        plan = runner._prepare_resume(db, 1, "n9", DAG)
+        prepared = runner._prepare_resume(db, 1, "n9", DAG)
 
-        assert plan == ResumePlan(start_index=0, replay=None)
+        assert prepared == runner._PreparedResume(ResumePlan(start_index=0, replay=None), False)
         assert _left(db) == [("n2", "failed")]
+
+
+class TestCommittingIsUpToTheCaller:
+    """清理自己不提交：续跑把它和落这一轮的第一步放在同一个事务里
+    （见 tests/test_execution_store.py 的 TestResumingStore）"""
+
+    def test_nothing_is_gone_until_the_caller_commits(self, db):
+        _step(db, "n1")
+        _step(db, "n2", "failed")
+        db.commit()
+
+        assert exec_domain.prune_steps_from_first_unfinished(db, 1) == 1
+        assert _left(db) == [("n1", "success")]
+
+        db.rollback()                                            # 调用方回滚：旧步骤都还在
+        assert _left(db) == [("n1", "success"), ("n2", "failed")]
+
+    def test_the_assertions_of_a_deleted_step_go_with_it(self, db):
+        """删步骤时它的断言跟着走（真库上验级联）"""
+        from app import models
+        _step(db, "n2", "failed")
+        db.add(models.AssertionRecord(step_id=db.query(StepRecord).one().id, rule_type="json_path_equals",
+                                     rule_config={"path": "$.code"}, result=False, actual_value="500",
+                                     expected_value="200", message="code 不等"))
+        db.commit()
+
+        assert exec_domain.prune_steps_from_first_unfinished(db, 1) == 1
+
+        assert db.query(StepRecord).count() == 0 and db.query(models.AssertionRecord).count() == 0

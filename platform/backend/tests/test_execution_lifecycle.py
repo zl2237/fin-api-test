@@ -21,7 +21,8 @@ from app import main as app_main
 from app import models
 from app.crud import executions as exec_domain
 from app.engine import dag_executor as dag_module
-from app.engine.dag_executor import DagExecutor, ExecutionOutcome
+from app.crud.executions import node_bindings_of
+from app.engine.dag_executor import DagExecutor, ExecutionOutcome, ResumePlan
 from app.engine.orchestration import compute_structure_fingerprint
 from app.engine.snapshot import ExecutionSnapshot
 from app.runtime import execution as runner
@@ -31,7 +32,9 @@ from app.core.settings import ConfigError, Settings
 from app.runtime import launch
 from app.services import execution_launcher as launcher
 from app.services import plan_executor
+from app.services import replay_service
 from app.services.scheduler import scheduler_service
+from tests.test_execute_node import StubHttpClient
 
 MINIMAL = {"JWT_SECRET_KEY": "k" * 32, "DB_PASSWORD": "secret"}
 
@@ -124,6 +127,20 @@ def _outcome(status="success", **summary):
     values = {"total": 0, "passed": 0, "failed": 0, "leftover": []}
     values.update(summary)
     return ExecutionOutcome(status=status, summary=values, ended_at=datetime.now())
+
+
+def _resumable_report(db, case_id, env_id, *, status, summary):
+    """一条可以续跑的记录：带编排指纹、绑了有行的数据集（续跑入口的两项前置）"""
+    case = db.get(models.TestCase, case_id)
+    dataset = models.DataSet(project_id=case.project_id, case_id=case_id, name="下单-数据", bound=True)
+    db.add(dataset)
+    db.flush()
+    db.add(models.DataSetRow(dataset_id=dataset.id, row_index=1, data={"nodes": {}}))
+    record = _record(db, case_id=case_id, env_id=env_id)
+    record.status, record.summary, record.dataset_id = status, summary, dataset.id
+    record.orchestration_fingerprint = compute_structure_fingerprint(case.dag_config, node_bindings_of(db, case_id))
+    db.commit()
+    return record
 
 
 class TestRunExecutionBackground:
@@ -229,17 +246,26 @@ class TestRunExecutionBackground:
         排队等待不计入；编排结构指纹从开跑起就在记录上——第一步还没落库就被停机打断的，续跑也找得到依据
         （此前两者都要等收尾才落库）"""
         record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        api = models.ApiDefinition(project_id=wired.project_id, name="下单", code="order_create", method="POST",
+                                   path="/order/create", request_template={}, headers_template={})
+        db.add(api)
+        db.flush()
+        db.add(models.CaseNodeConfig(case_id=wired.case_id, node_id="n1", api_id=api.id))
+        db.commit()
         submitted_at = datetime.now() - timedelta(hours=1)      # 排队等了一小时
         record.started_at, record.orchestration_fingerprint = submitted_at, None
         db.commit()
-        seen = self._engine_stand_in(monkeypatch, lambda execution_id: _outcome())
+        self._engine_stand_in(monkeypatch, lambda execution_id: _outcome())
 
         runner.run_execution_background(record.id, wired.case_id, wired.env_id)
 
         db.expire_all()
         assert record.started_at > submitted_at + timedelta(minutes=59)
+        # 和续跑入口重算用的是同一批绑定行（ crud 的 node_bindings_of）：两边对不上的话，
+        # 这条执行产生的报告每次续跑都会被「编排结构已变更」拒掉
         assert record.orchestration_fingerprint == compute_structure_fingerprint(
-            seen[0].snapshot.case.dag_config, [])
+            db.get(models.TestCase, wired.case_id).dag_config, node_bindings_of(db, wired.case_id))
+        assert node_bindings_of(db, wired.case_id) == [("n1", api.id)]
 
     def test_a_crash_inside_the_engine_fails_the_record_instead_of_leaving_it_running(self, wired, db, monkeypatch):
         record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
@@ -273,6 +299,81 @@ class TestRunExecutionBackground:
         assert db.get(models.TestCase, wired.case_id).last_exec_status == "failed"
         assert "执行 #%s 开跑前出异常" % record.id in caplog.text
 
+    def test_a_crash_while_resuming_an_interrupted_report_keeps_it_resumable(self, wired, db, engine, monkeypatch):
+        """被打断的报告没有失败的步骤，续跑的起点靠摘要里「没跑的节点」。续跑时开跑前出了异常：
+        原因叠加到原摘要上，不整个换掉——换掉之后这份报告再也续不了（审查抓到的回归）"""
+        db.get(models.TestCase, wired.case_id).dag_config = {
+            "nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
+        db.commit()
+        record = _resumable_report(db, wired.case_id, wired.env_id, status="interrupted",
+                                  summary={"total": 2, "passed": 1, "failed": 1, "leftover": ["n2"]})
+        _success_step(db, record.id, "n1")                  # 一步都没失败过：n2 只是没跑
+        record.status = "queued"                             # 续跑接口受理后的样子（入口只接排队中的）
+        db.commit()
+
+        def cannot_read(*_args, **_kwargs):
+            raise RuntimeError("Lost connection to MySQL server")
+
+        with monkeypatch.context() as crashed:
+            crashed.setattr(runner, "load_execution_snapshot", cannot_read)
+            runner.run_execution_background(record.id, wired.case_id, wired.env_id, resume={"start_node": "n2"})
+
+        db.expire_all()
+        assert record.status == "failed"
+        assert record.summary == {"total": 2, "passed": 1, "failed": 1, "leftover": ["n2"],
+                                 "error": "Lost connection to MySQL server"}     # 没跑的节点还在
+        launches = []
+        monkeypatch.setattr(replay_service, "submit_batch_execution",
+                           lambda specs, concurrency=4: launches.append(list(specs)))
+        replay_service.resume_execution_async(db, SimpleNamespace(id=1, username="tester"), record.id)
+        assert [spec.resume["start_node"] for (spec,) in launches] == ["n2"]       # 还能再续跑
+
+    def test_the_engine_gets_the_resume_plan_and_the_context_of_the_prefix(self, wired, db, monkeypatch):
+        """续跑：引擎拿到运行时定好的计划（从拓扑序第几个起、有没有可重放的快照）和前缀步骤的上下文"""
+        db.get(models.TestCase, wired.case_id).dag_config = {
+            "nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
+        db.commit()
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        seen = self._engine_stand_in(monkeypatch, lambda execution_id: _outcome())
+        seed = {"n1": {"bl_no": "BL1"}}
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id,
+                                       resume={"start_node": "n2", "context_seed": seed, "suppress_notify": True})
+
+        (handed,) = seen
+        assert handed.kwargs["resume"] == ResumePlan(start_index=1, replay=None)   # 没有可重放的快照；起点是第 1 个
+        assert handed.kwargs["context_seed"] == seed
+
+    def test_a_resume_that_runs_replaces_the_old_failed_steps(self, wired, db, engine, monkeypatch):
+        """续跑真的跑起来了（真实的引擎、真实的落库出口）：这一轮的第一步落库时顶替旧的失败步骤，
+        报告时间线收敛为「成功前缀 + 续跑段」"""
+        db.get(models.TestCase, wired.case_id).dag_config = {
+            "nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
+        api = models.ApiDefinition(project_id=wired.project_id, name="下单", code="order_create", method="POST",
+                                   path="/order/create", request_template={}, headers_template={})
+        db.add(api)
+        db.flush()
+        db.add(models.CaseNodeConfig(case_id=wired.case_id, node_id="n2", api_id=api.id))
+        db.commit()
+        record = _resumable_report(db, wired.case_id, wired.env_id, status="queued",
+                                  summary={"total": 2, "passed": 1, "failed": 1, "leftover": []})
+        _success_step(db, record.id, "n1")
+        _failed_step(db, record.id, "n2")
+        db.commit()
+        monkeypatch.setattr(dag_module, "build_http_client", lambda env: StubHttpClient(response={"code": 200}))
+        monkeypatch.setattr(dag_module, "build_db_client", lambda env: None)
+        monkeypatch.setattr(dag_module, "login", lambda client, env: None)
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id, {"nodes": {}},
+                                       resume={"start_node": "n2", "suppress_notify": True})
+
+        db.expire_all()
+        assert (record.status, record.summary) == (
+            "success", {"total": 2, "passed": 2, "failed": 0, "leftover": []})
+        steps = db.query(models.StepRecord).filter_by(execution_id=record.id).order_by(models.StepRecord.id)
+        assert [(s.node_id, s.status, s.resumed) for s in steps] == [
+            ("n1", "success", False), ("n2", "success", True)]      # 旧的失败步骤被这一轮的顶替
+
     def test_what_the_engine_returns_is_what_lands_in_the_record(self, wired, db, engine, monkeypatch):
         """走真实的引擎、真实的落库出口：执行途中看到了终止接口写的标志，交回来的结果写进记录——
         状态是 terminated，「执行到哪」的统计补上了（审计 REL-10）"""
@@ -301,6 +402,36 @@ class TestRunExecutionBackground:
         assert ran == ["n1"]
         assert record.status == "terminated"
         assert record.summary == {"total": 2, "passed": 1, "failed": 1, "leftover": ["n2"], "error": "手动终止"}
+
+    def test_the_reason_the_terminate_api_wrote_is_kept(self, wired, db, engine, monkeypatch):
+        """没有取消信号、引擎只是在节点边界看到库里的终止标志时，它给的原因是笼统的「手动终止」。
+        终止接口已经写明了是谁终止的——收尾只补统计，不把这句话换掉"""
+        db.get(models.TestCase, wired.case_id).dag_config = {
+            "nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
+        db.commit()
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        monkeypatch.setattr(dag_module, "build_http_client", lambda env: SimpleNamespace(session=None))
+        monkeypatch.setattr(dag_module, "build_db_client", lambda env: None)
+        monkeypatch.setattr(dag_module, "login", lambda client, env: None)
+        monkeypatch.setattr(runner, "send_notify", lambda *args: None)
+
+        def node_ran_then_the_user_terminated(self, execution_id, node_id, node, replay=None):
+            with sessionmaker(bind=engine)() as other:      # 另一个会话（终止接口）：写了状态，也写了原因
+                other.execute(models.ExecutionRecord.__table__.update()
+                              .where(models.ExecutionRecord.id == execution_id)
+                              .values(status="terminated", ended_at=datetime.now(),
+                                      summary={"error": "用户 tester 手动终止"}))
+                other.commit()
+            return True, 0
+
+        monkeypatch.setattr(DagExecutor, "_execute_node", node_ran_then_the_user_terminated)
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+
+        db.expire_all()
+        assert (record.status, record.summary) == ("terminated", {
+            "total": 2, "passed": 1, "failed": 1, "leftover": ["n2"],         # 「执行到哪」的统计补上了
+            "error": "用户 tester 手动终止"})                                   # 原因还是接口写的那句
 
     def test_no_session_is_held_while_the_case_is_running(self, wired, db, monkeypatch):
         """执行线程不再一直占着一个会话：开跑前的准备用一个、收尾用一个，引擎跑的时候它们都已经关了。
@@ -359,6 +490,47 @@ class TestRunExecutionBackground:
         assert sent_record.id == record.id and sent_record.status == "success"
         assert (env.name, case.name) == ("test", "提单用例")       # 环境名、用例名取自快照
 
+    def test_the_case_and_the_notification_see_the_final_state_even_if_the_session_keeps_its_objects(
+            self, wired, db, engine, monkeypatch, notified):
+        """收尾的后两步要的是记录的最终状态。读回它不能靠「提交之后对象过期」这个默认行为：
+        会话工厂一旦关掉它（expire_on_commit=False），手里的记录就还是写入前的「执行中」——
+        用例的最近执行不回写，通知里说的是一条还在执行的记录"""
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        self._engine_stand_in(monkeypatch, lambda execution_id: _outcome())
+        monkeypatch.setattr(runner, "SessionLocal", sessionmaker(bind=engine, expire_on_commit=False))
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+
+        ((_, _, sent_record),) = notified
+        assert sent_record.status == "success"                    # 通知说的是收尾之后的状态
+        db.expire_all()
+        assert db.get(models.TestCase, wired.case_id).last_exec_status == "success"
+
+    def test_a_record_deleted_right_after_the_result_lands_is_left_alone(
+            self, wired, db, engine, monkeypatch, notified, caplog):
+        """结果已经落库、记录随即被删：收尾的后两步（回写用例、通知）发现记录没了就停。
+        不抛错——也不是被外层的兜底吞掉的"""
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        self._engine_stand_in(monkeypatch, lambda execution_id: _outcome())
+        real_write = runner.write_outcome
+
+        def write_then_someone_deletes_the_record(db, execution_id, *args):
+            written = real_write(db, execution_id, *args)
+            with sessionmaker(bind=engine)() as other:          # 另一个会话：用户删了这条记录
+                other.execute(models.ExecutionRecord.__table__.delete()
+                              .where(models.ExecutionRecord.id == execution_id))
+                other.commit()
+            return written
+
+        monkeypatch.setattr(runner, "write_outcome", write_then_someone_deletes_the_record)
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+
+        assert notified == []
+        assert "[执行收尾]" not in caplog.text                    # 收尾没有半路出错
+        db.expire_all()
+        assert db.query(models.ExecutionRecord).count() == 0
+
     def test_a_plan_member_does_not_notify_one_by_one(self, wired, db, monkeypatch, notified):
         """方案成员不逐条通知：方案收尾发一条聚合通知"""
         record = _record(db, case_id=wired.case_id, env_id=wired.env_id, plan_id=9)
@@ -404,6 +576,14 @@ def _success_step(db, execution_id, node_id):
     db.add(models.StepRecord(execution_id=execution_id, node_id=node_id, status="success", request_headers={},
                              request_body={}, response_body={}, pre_process=[], post_extract=[], extracted_vars={},
                              started_at=now, ended_at=now))
+    db.flush()
+
+
+def _failed_step(db, execution_id, node_id):
+    now = datetime.now()
+    db.add(models.StepRecord(execution_id=execution_id, node_id=node_id, status="failed", request_headers={},
+                             request_body={}, response_status=500, response_body={"error": "HTTP 500"},
+                             pre_process=[], post_extract=[], extracted_vars={}, started_at=now, ended_at=now))
     db.flush()
 
 
@@ -518,9 +698,10 @@ class TestMarkingTheStart:
 
         exec_domain.mark_execution_started(db, record.id, "fp-1")
 
-        db.expire_all()
-        assert record.started_at > submitted_at + timedelta(minutes=59)            # 耗时从真正开跑算
-        assert record.orchestration_fingerprint == "fp-1"
+        with sessionmaker(bind=db.get_bind())() as other:      # 另一个会话读回：真的提交了，不只是内存里的
+            saved = other.get(models.ExecutionRecord, record.id)
+            assert saved.started_at > submitted_at + timedelta(minutes=59)       # 耗时从真正开跑算
+            assert saved.orchestration_fingerprint == "fp-1"
 
     @pytest.mark.parametrize("status", ["terminated", "interrupted", "success"])
     def test_a_record_that_stopped_meanwhile_is_left_alone(self, db, status):

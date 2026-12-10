@@ -13,7 +13,7 @@ from app import models
 from app.engine import dag_executor as dag_module
 from app.engine.dag_executor import DagExecutor
 from app.engine.events import AssertionResult, StepResult
-from app.runtime.persistence import DbSink, ExecutionStore
+from app.runtime.persistence import DbSink, ExecutionStore, ResumingStore
 from app.runtime.snapshot import load_execution_snapshot
 
 
@@ -110,12 +110,16 @@ class TestRecordingSteps:
         DbSink(sessionmaker(bind=engine)).record_step(_result(_record(db).id, response_body="plain text"))
 
         db.expire_all()
-        assert db.query(models.StepRecord).one().response_body == {"text": "plain text"}
+        saved = db.query(models.StepRecord).one()
+        assert saved.response_body == {"text": "plain text"}
+        assert saved.resumed is False                        # 普通执行的步骤不带「续跑」标记
 
 
 class TestTheTerminationFlag:
     def test_it_turns_true_once_another_session_commits_a_termination(self, db, engine):
-        """终止接口在别的会话里提交：这里每次新开会话去读，所以看得到"""
+        """终止接口在别的会话里提交之后，这里读得到。（「每次新开会话去读」这个性质本身由下一条守着：
+        内存 SQLite 是单连接、没有快照隔离，在它上面「沿用旧会话也看得到」，证明不了为什么要新开——
+        那是 MySQL 可重复读下才成立的事）"""
         record = _record(db)
         store = ExecutionStore(sessionmaker(bind=engine), record.id)
         assert store.terminated_in_db() is False
@@ -217,6 +221,64 @@ class TestUploadRecords:
 
         assert outcome.status == "success", outcome.summary
         assert client.uploads == [("/upload", {}, [("doc", "报关单.pdf", b"%PDF-1.4 fake", "application/pdf")])]
-        assert len(opened) >= 3 and len(closed) == len(opened)      # 看终止标志、取文件记录、落步骤：各一个，都还回去了
+        assert len(opened) == 3 and len(closed) == 3          # 看终止标志、取文件记录、落步骤：各一个，都还回去了
         db.expire_all()
         assert [(s.node_id, s.status) for s in db.query(models.StepRecord)] == [("n1", "success")]
+
+
+def _old_steps(db, execution_id):
+    """一份失败报告的旧步骤：n1 成功、n2 失败（后面还跟着上次续跑段残留的僵尸成功步骤）"""
+    now = datetime.now()
+    for node_id, status in (("n1", "success"), ("n2", "failed"), ("n3", "success")):
+        db.add(models.StepRecord(execution_id=execution_id, node_id=node_id, status=status, request_headers={},
+                                request_body={}, response_body={"code": 500 if status == "failed" else 200},
+                                pre_process=[], post_extract=[], extracted_vars={}, started_at=now, ended_at=now))
+    db.commit()
+
+
+class TestResumingStore:
+    def test_old_steps_stay_until_the_first_new_step_lands(self, db, engine):
+        """续跑：引擎开跑后先看了一眼终止标志——这时候旧步骤还在；这一轮的第一步落库时才清掉旧的失败步骤"""
+        record = _record(db)
+        _old_steps(db, record.id)
+        store = ResumingStore(sessionmaker(bind=engine), record.id)
+
+        assert store.terminated_in_db() is False
+        db.expire_all()
+        assert [s.node_id for s in db.query(models.StepRecord).order_by(models.StepRecord.id)] == ["n1", "n2", "n3"]
+
+        store.record_step(_result(record.id, "n2", status="success"))
+
+        db.expire_all()
+        assert [(s.node_id, s.status) for s in db.query(models.StepRecord).order_by(models.StepRecord.id)] == [
+            ("n1", "success"), ("n2", "success")]        # 失败的 n2 和它后面的僵尸 n3 被新步骤顶替
+        store.record_step(_result(record.id, "n3"))
+        db.expire_all()
+        assert [s.node_id for s in db.query(models.StepRecord).order_by(models.StepRecord.id)] == ["n1", "n2", "n3"]   # 只清第一次
+
+    def test_when_no_step_lands_nothing_is_cleared(self, db, engine):
+        """续跑没能跑起来（登录失败、一开跑就被终止）：一步都没落库，旧步骤原样保留——
+        报告里还找得到续跑的起点，下一次还能续跑"""
+        record = _record(db)
+        _old_steps(db, record.id)
+
+        ResumingStore(sessionmaker(bind=engine), record.id).terminated_in_db()
+
+        db.expire_all()
+        assert [s.node_id for s in db.query(models.StepRecord).order_by(models.StepRecord.id)] == ["n1", "n2", "n3"]
+
+    def test_old_steps_survive_a_first_step_that_fails_to_land(self, db, engine, monkeypatch):
+        """清旧步骤和落这一轮的第一步是同一个事务：这一步没落成（写入时数据库出错），
+        旧的失败步骤原样保留——报告仍找得到续跑的起点"""
+        record = _record(db)
+        _old_steps(db, record.id)
+
+        def cannot_write(self, db, result):
+            raise RuntimeError("Lost connection to MySQL server")
+        monkeypatch.setattr(ExecutionStore, "_write_step", cannot_write)
+
+        with pytest.raises(RuntimeError, match="Lost connection"):
+            ResumingStore(sessionmaker(bind=engine), record.id).record_step(_result(record.id, "n2"))
+
+        db.expire_all()
+        assert [s.node_id for s in db.query(models.StepRecord).order_by(models.StepRecord.id)] == ["n1", "n2", "n3"]

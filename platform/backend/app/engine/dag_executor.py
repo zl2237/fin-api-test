@@ -201,17 +201,20 @@ class DagExecutor:
         # extractor / assertion_engine 共享 db_client，供 source=db 提取与 db_* 断言使用
         self.extractor.db_client = self.db_client
 
-        # 断点续跑：首个未成功节点之前的步骤都已成功——跳过不发请求，计入 passed。
-        # 旧失败记录的清理、起点响应快照的取材在开跑前由运行时做完（ResumePlan）
-        start_idx = self.resume.start_index if self.resume is not None else 0
-        resume_replay = self.resume.replay if self.resume is not None else None
-        total_passed = start_idx
+        total_passed = 0
         total_failed = 0
         try:
             # 登录在 try 内，失败时记为执行失败
             login(self.http_client, self.env)
             dag = self.case.dag_config or {"nodes": [], "edges": []}
             order, leftover = topo_order(dag)
+            # 断点续跑：首个未成功节点之前的步骤都已成功——跳过不发请求，计入 passed。
+            # 起点响应快照的取材在开跑前由运行时做完（ResumePlan）；旧的失败步骤更晚才清——
+            # 和这一轮的第一步在同一个事务里落库（runtime/persistence.py 的 ResumingStore），
+            # 没能跑起来的续跑不会把报告的续跑起点抹掉
+            start_idx = self.resume.start_index if self.resume is not None else 0
+            resume_replay = self.resume.replay if self.resume is not None else None
+            total_passed = start_idx
             nodes_map = {n["id"]: n for n in dag.get("nodes", [])}
 
             terminated = False
@@ -560,7 +563,7 @@ class DagExecutor:
             step_passed = (err is None) and tail_passed
             break
 
-        # 5. 产出步骤事件（落库/收集交给 sink）
+        # 5. 产出步骤事件（落库 / 收集交给出口）
         self.io.record_step(self._step_event(
             execution_id, node_id, api.name, api.path, api.method, started_at, config,
             request_headers=headers, request_body=body,

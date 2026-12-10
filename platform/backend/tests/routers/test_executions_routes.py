@@ -1077,6 +1077,7 @@ class TestResumeExecution:
         spec = _only_launch(resume_launches)
         assert (spec.execution_id, spec.case_id, spec.env_id) == (refs.record_id, refs.case_id, refs.env_id)
         assert spec.dataset_row == ROW and spec.resume["start_node"] == "n2"
+        assert spec.resume["suppress_notify"] is True          # 续跑是调试动作，不发企微通知
         assert _op_logs(app_client, "execute", "case") == [
             (refs.case_id, f"resume execution#{refs.record_id} from node n2", "tester")]
 
@@ -1089,6 +1090,28 @@ class TestResumeExecution:
         assert executor[0]["execution_id"] == refs.record_id
         with app_client.factory() as db:
             assert db.get(models.ExecutionRecord, refs.record_id).status == "success"   # 真正跑完了
+
+    def test_a_resume_that_fails_before_its_first_step_can_be_resumed_again(self, app_client, resume_launches, monkeypatch):
+        """续跑的线程在第一步落库之前就失败了（这里是登录失败）：旧的失败步骤还在，报告还能再续跑。
+        旧的失败步骤清早了的话，这一步失败之后报告里再没有失败节点——再也续不了（审查抓到的回归）"""
+        from app.engine import dag_executor as engine_module
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+        assert app_client.client.post(RESUME.format(refs.record_id)).status_code == 200
+        spec = _only_launch(resume_launches)
+        monkeypatch.setattr(engine_module, "build_http_client", lambda env: SimpleNamespace(session=None))
+        monkeypatch.setattr(engine_module, "build_db_client", lambda env: None)
+        monkeypatch.setattr(engine_module, "login",
+                           lambda client, env: (_ for _ in ()).throw(RuntimeError("登录失败：连接超时")))
+
+        _run_thread(spec)               # 走真实的引擎
+
+        with app_client.factory() as db:
+            steps = [(s.node_id, s.status) for s in db.query(models.StepRecord).filter_by(execution_id=refs.record_id)]
+            assert steps == [("n1", "success"), ("n2", "failed")]       # 旧的失败步骤和它的请求 / 响应证据都还在
+            assert db.get(models.ExecutionRecord, refs.record_id).summary["error"] == "登录失败：连接超时"
+        assert app_client.client.post(RESUME.format(refs.record_id)).status_code == 200
+        assert len(resume_launches) == 2
 
     def test_an_interrupted_report_resumes_from_the_first_node_that_never_ran(
             self, app_client, resume_launches, executor, monkeypatch):

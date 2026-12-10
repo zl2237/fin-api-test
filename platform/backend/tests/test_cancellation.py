@@ -311,7 +311,7 @@ class TestSignalDelivery:
         release = threading.Event()
 
         class WaitingExecutor:
-            def __init__(self, snapshot, session, **kwargs):
+            def __init__(self, snapshot, store, **kwargs):
                 self.cancellation = kwargs["cancellation"]
 
             def execute(self, execution_id):

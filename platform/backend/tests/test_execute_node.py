@@ -92,6 +92,7 @@ class TestExecuteNodeSuccess:
         assert wait_ms == 0
         ev = sink.steps[0]
         assert ev.status == "success"
+        assert ev.resumed is False              # 普通执行的步骤不带「续跑」标记
         assert ev.api_name == "下单"
         assert ev.api_path == "/order/create"
         assert ev.response_status == 200
@@ -333,3 +334,16 @@ class TestClosingResources:
         executor._close_resources()                 # 不抛错：结果已经算出来了，不能因为关不动连接丢掉
 
         assert closed == ["db"]
+
+    def test_a_run_closes_what_it_opened(self, monkeypatch):
+        """跑完 execute()：它开过的连接都关了——连接是 execute() 自己建的，收尾也归它"""
+        import app.engine.dag_executor as de
+        closed = []
+        Closable, Client = self._closables(closed)
+        monkeypatch.setattr(de, "build_http_client", lambda env: Client("http"))
+        monkeypatch.setattr(de, "build_db_client", lambda env: Closable("db"))
+        monkeypatch.setattr(de, "login", lambda client, env: None)
+
+        outcome = _executor().execute(1)
+
+        assert outcome.status == "success" and closed == ["db", "http"]

@@ -292,7 +292,10 @@ def node_bindings_of(db: Session, case_id: int) -> list[tuple[str, Any]]:
 
 
 def prune_steps_from_first_unfinished(db: Session, execution_id: int) -> int:
-    """断点续跑前清理旧记录：首个非成功步骤起的所有步骤（含其断言）删除，返回删除条数。
+    """断点续跑清理旧步骤：首个非成功步骤起的所有步骤（含其断言）删除，返回删除条数。不提交。
+
+    调用方是 runtime/persistence.py 的 ResumingStore：清旧步骤和落这一轮的第一步在同一个事务里——
+    新步骤没落成，旧步骤就还在，报告仍找得到续跑的起点。
 
     失败即停语义下通常只有一条失败记录；多次续跑 / 人工标记失败场景下，首个非成功之后
     可能残留上次续跑段的 success 步骤（僵尸步骤与新重跑步骤并存致报告重复）——
@@ -309,8 +312,7 @@ def prune_steps_from_first_unfinished(db: Session, execution_id: int) -> int:
         if stale:
             db.delete(step)
             removed += 1
-    if removed:
-        db.commit()
+    db.flush()
     return removed
 
 
