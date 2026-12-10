@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from .. import crud, models, schemas
 from ..auth import get_current_user
 from ..database import get_db
+from ..engine.topo import topo_order
 from ..engine.validation import validate_case_configs
 from ..services import dataset_service as svc
 
@@ -150,12 +151,29 @@ def delete(dataset_id: int, db: Session = Depends(get_db), user: models.User = D
     return {"message": "已删除"}
 
 
+def _nodes_in_execution_order(dag: dict | None) -> list[dict]:
+    """画布节点，按用例实际执行的顺序排（数据集页的节点页签）。
+
+    执行顺序由连线决定，拓扑序只有一份实现（engine/topo.py）——页签顺序和执行、报告里的
+    步骤顺序是同一个，不会因为画布上节点摆得零散而对不上。此前按画布位置排（从上到下、
+    从左到右）：节点摆得零散时页签顺序和实际执行顺序不一致，编辑数据集时有歧义。
+    没有连线的并行节点按引擎启动它们的顺序（节点 id 字典序）；排不进拓扑序的节点
+    （成环、入边指向已删除的节点）引擎不执行，排在最后——它们仍可能配过入参，得看得见。"""
+    nodes = _dag_nodes(dag)
+    # 坏数据（不是字典的连线）在这里直接忽略：数据集页不能因为编排里有脏数据就打不开
+    edges = [e for e in (dag or {}).get("edges", []) if isinstance(e, dict)]
+    ordered, unordered = topo_order({"nodes": nodes, "edges": edges})
+    by_id = {n["id"]: n for n in nodes}
+    return [by_id[node_id] for node_id in ordered + unordered if node_id in by_id]
+
+
 @router.get("/{dataset_id}/params-view", response_model=schemas.DatasetParamsViewOut)
 def params_view(dataset_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """参数视图：按归属用例 DAG 节点组织（数据集页节点 tab 数据源）。
 
     - nodes：画布节点 × 接口字段定义（fields）× 行内现值（params）
-      × 静态产出（productions：参数路径 ∪ 末段别名 ∪ 提取名——引用下拉数据源）
+      × 静态产出（productions：参数路径 ∪ 末段别名 ∪ 提取名——引用下拉数据源）；
+      顺序 = 用例实际执行的顺序（由连线决定）
     - edges：画布连线（前端计算各节点上游引用分组）
     - orphan_node_ids：行内已配置但画布已删的节点（提示清理）
     """
@@ -163,15 +181,7 @@ def params_view(dataset_id: int, db: Session = Depends(get_db), user: models.Use
 
     ds = _get_or_404(db, dataset_id)
     case = _owner_case(db, ds)
-    # 节点 tab 顺序 = 画布阅读序（从上到下、同行从左到右）：dag_config.nodes 数组序是
-    # 创建序，与画布视觉不一致（用例 177 实测），数据集页按 y 主序 x 次序展示
-    def _read_pos(n: dict) -> tuple[float, float]:
-        p = n.get("position")
-        if not isinstance(p, dict):
-            return (0.0, 0.0)
-        return (float(p.get("y") or 0), float(p.get("x") or 0))
-
-    dag_nodes = sorted(_dag_nodes(case.dag_config), key=_read_pos)
+    dag_nodes = _nodes_in_execution_order(case.dag_config)
     dag_node_ids = {n["id"] for n in dag_nodes}
 
     struct = {c.node_id: c for c in db.query(models.CaseNodeConfig)

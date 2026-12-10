@@ -416,8 +416,10 @@ class TestParamsView:
             "orphan_node_ids": ["ghost"],  # 行内配了、画布上已没有的节点
         }
 
-    def test_node_tabs_follow_canvas_reading_order(self, app_client, world):
-        """按 y 主序、x 次序（画布从上到下、同行从左到右）；没有坐标或坐标不成形的排在最前，保持编排顺序"""
+    def test_node_tabs_follow_the_execution_order_and_tolerate_bad_shapes(self, app_client, world):
+        """页签按用例实际执行的顺序：有连线的按连线（a_top → b_left），其余按引擎启动它们的顺序
+        （节点 id 字典序）。此前按画布位置排（y 主序、x 次序）——节点摆得零散时和执行顺序对不上。
+        编排里的坏数据（不是字典的节点 / 连线、空 id、坏坐标）不影响：照旧被忽略，页面不会打不开"""
         client = app_client.client
         nodes = [
             _node("z_bottom", "底", x=10, y=900),
@@ -443,8 +445,10 @@ class TestParamsView:
         assert response.status_code == 200, response.text
         body = response.json()
         assert [n["node_id"] for n in body["nodes"]] == [
-            "m_unplaced", "q_none", "n_bad", "p_zero", "a_top", "b_left", "c_right", "z_bottom"]
-        assert [n["label"] for n in body["nodes"]][:4] == ["无坐标", "空坐标", "坏坐标", "p_zero"]  # 没有中文名就回退为节点 id
+            "a_top", "b_left", "c_right", "m_unplaced", "n_bad", "p_zero", "q_none", "z_bottom"]
+        # label：有中文名用中文名，没有就回退为节点 id
+        assert [n["label"] for n in body["nodes"]] == [
+            "顶", "左", "右", "无坐标", "坏坐标", "p_zero", "空坐标", "底"]
         assert all(n["params"] == {} and n["productions"] == [] for n in body["nodes"])  # 没有行：现值为空
         assert body["edges"] == [{"source": "a_top", "target": "b_left"}, {"source": "a_top", "target": None}]
         assert body["orphan_node_ids"] == []
@@ -661,3 +665,48 @@ class TestRemoveNodeConfig:
         assert response.json() == {"detail": f"用例正在执行中#{execution_id}，为避免运行与编辑串版本，清理节点入参配置已被阻止；"
                                              "请等执行结束，或到执行记录中手动终止后再保存"}
         assert _rows(app_client, world.dataset_id) == [(world.row_id, 1, ROW)]
+
+
+class TestParamsViewNodeOrder:
+    """节点页签的顺序 = 用例实际执行的顺序（由连线决定）。"""
+
+    def _tab_order(self, app_client, nodes, edges=()):
+        with app_client.factory() as db:
+            project = models.Project(name="订单系统")
+            db.add(project)
+            db.flush()
+            case_id = _add_case(db, project.id, "订舱链路", nodes, edges)
+            dataset = models.DataSet(project_id=project.id, case_id=case_id, name="场景A", bound=True)
+            db.add(dataset)
+            db.commit()
+            dataset_id = dataset.id
+        view = app_client.client.get(f"{BASE}/{dataset_id}/params-view").json()
+        return [node["node_id"] for node in view["nodes"]]
+
+    def test_node_tabs_follow_the_execution_order_not_where_the_nodes_sit_on_the_canvas(self, app_client):
+        """提交订单 → 保存订舱费用 → 发起资产推送审批 → 审核：画布上四个节点摆得零散。
+        此前页签按画布位置排（从上到下、从左到右），和实际执行的顺序对不上，编辑数据集时有歧义
+        （线上反馈：显示成了 发起资产推送审批、保存订舱费用、提交订单、审核）"""
+        order = self._tab_order(app_client, [
+            _node("submit", "提交订单", x=600, y=900),
+            _node("fee", "保存订舱费用", x=100, y=500),
+            _node("approve", "发起资产推送审批", x=50, y=100),
+            _node("audit", "审核", x=900, y=300),
+        ], [{"source": "submit", "target": "fee"}, {"source": "fee", "target": "approve"},
+            {"source": "approve", "target": "audit"}])
+
+        assert order == ["submit", "fee", "approve", "audit"]
+
+    def test_independent_nodes_follow_the_order_the_engine_runs_them_in(self, app_client):
+        """没有连线的并行节点：按执行引擎启动它们的顺序（节点 id 字典序）排，和报告里的步骤顺序一致"""
+        order = self._tab_order(app_client, [_node("c"), _node("a"), _node("b")])
+
+        assert order == ["a", "b", "c"]
+
+    def test_nodes_the_engine_would_skip_still_show_up_at_the_end(self, app_client):
+        """成环的节点引擎不执行，但配置过入参：排在最后，不至于从页签里消失、没法清理"""
+        order = self._tab_order(app_client, [_node("a"), _node("x"), _node("b"), _node("y")],
+                                [{"source": "a", "target": "b"}, {"source": "x", "target": "y"},
+                                 {"source": "y", "target": "x"}])
+
+        assert order == ["a", "b", "x", "y"]

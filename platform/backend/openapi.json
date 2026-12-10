@@ -6956,7 +6956,7 @@
           "数据集"
         ],
         "summary": "Params View",
-        "description": "参数视图：按归属用例 DAG 节点组织（数据集页节点 tab 数据源）。\n\n- nodes：画布节点 × 接口字段定义（fields）× 行内现值（params）\n  × 静态产出（productions：参数路径 ∪ 末段别名 ∪ 提取名——引用下拉数据源）\n- edges：画布连线（前端计算各节点上游引用分组）\n- orphan_node_ids：行内已配置但画布已删的节点（提示清理）",
+        "description": "参数视图：按归属用例 DAG 节点组织（数据集页节点 tab 数据源）。\n\n- nodes：画布节点 × 接口字段定义（fields）× 行内现值（params）\n  × 静态产出（productions：参数路径 ∪ 末段别名 ∪ 提取名——引用下拉数据源）；\n  顺序 = 用例实际执行的顺序（由连线决定）\n- edges：画布连线（前端计算各节点上游引用分组）\n- orphan_node_ids：行内已配置但画布已删的节点（提示清理）",
         "operationId": "params_view_api_datasets__dataset_id__params_view_get",
         "security": [
           {
