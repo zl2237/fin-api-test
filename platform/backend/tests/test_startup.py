@@ -180,3 +180,23 @@ class TestRequestsThroughTheRealStack:
 
 def test_health_state_is_reset_between_tests():
     assert health_module.last_schema_check["ok"] is True
+
+
+def test_startup_and_shutdown_run_through_lifespan_not_the_deprecated_on_event(monkeypatch):
+    """启动 / 停机走 lifespan（FastAPI 推荐的写法）；on_event 已弃用，框架一升级就会出警告甚至失效"""
+    import asyncio
+
+    from app import main as app_main
+    from app.main import app
+
+    assert app.router.on_startup == [] and app.router.on_shutdown == []
+    calls = []
+    monkeypatch.setattr(app_main, "on_startup", lambda: calls.append("start"))
+    monkeypatch.setattr(app_main, "on_shutdown", lambda: calls.append("stop"))
+
+    async def serve():
+        async with app.router.lifespan_context(app):
+            calls.append("serving")
+
+    asyncio.run(serve())
+    assert calls == ["start", "serving", "stop"]      # 启动在前、停机在后，中间是服务期
