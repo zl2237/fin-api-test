@@ -48,6 +48,9 @@ class HttpClient:
         # build_http_client 按环境 cipher_config 挂载；懒校验——发送时用到哪把
         # 才解析哪把，无加密接口的环境不被坏密钥拖垮）
         self.cipher_keys: Dict[str, Dict[str, Optional[str]]] = {}
+        # 最近一次收到的 HTTP 响应的状态码（没发过请求是 None）。调用方据此报告真实的状态码：
+        # PUT 常回 201、DELETE 常回 204，都是成功
+        self.last_status_code: Optional[int] = None
 
     def set_success_codes(self, codes) -> None:
         """配置业务成功码集合，兼容 '200,1' 字符串 / list / 单值；空值忽略保持现值"""
@@ -98,6 +101,12 @@ class HttpClient:
     def post(self, url: str, json: Optional[Dict] = None, timeout=10) -> Dict:
         return self._request("POST", url, json=json, timeout=timeout)
 
+    def request(self, method: str, url: str, params: Optional[Dict] = None, json: Optional[Dict] = None,
+                data: Optional[Dict] = None, files: Optional[list] = None, timeout=10) -> Dict:
+        """按给定的 HTTP 方法发一次请求（PUT / PATCH / DELETE 等）。
+        GET / POST 有上面的专用方法；这里给别的方法用，鉴权失效重登、业务码校验都一样"""
+        return self._request(method.upper(), url, params=params, json=json, data=data, files=files, timeout=timeout)
+
     def post_form(self, url: str, data: Optional[Dict] = None, timeout=10) -> Dict:
         """发送 application/x-www-form-urlencoded 请求（data 会被 requests 表单编码）。
 
@@ -141,6 +150,8 @@ class HttpClient:
             )
         except Timeout:
             raise HttpTimeoutError(full_url, timeout)
+
+        self.last_status_code = resp.status_code
 
         resp_text = resp.text[:2000] if len(resp.text) > 2000 else resp.text
         logger.info(f"【HTTP响应】status={resp.status_code} body={resp_text}")
@@ -195,8 +206,9 @@ class HttpClient:
             )
         # =================================
 
-        # 非200状态码异常
-        if resp.status_code not in (200,):
+        # 非 2xx 状态码异常。2xx 都算成功：PUT / POST 常回 201，DELETE 常回 204（没有响应体），
+        # 此前只认 200，这些都被当成请求失败
+        if not 200 <= resp.status_code < 300:
             raise HttpStatusError(resp.status_code, full_url, resp_text)
 
         # JSON解析失败 / 非对象 JSON（如 ThinkPHP 裸标量响应 "-404"、JSON 数组）

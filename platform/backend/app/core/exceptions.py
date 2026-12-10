@@ -1,6 +1,6 @@
 # 平台自己的异常体系（批次 2 收进 app/core；不依赖仓库外的任何本地模块）
 class HttpStatusError(Exception):
-    """HTTP响应状态码异常（非200）"""
+    """HTTP响应状态码异常（非 2xx）"""
     def __init__(self, status_code: int, url: str, resp_text: str):
         self.status_code = status_code
         self.url = url

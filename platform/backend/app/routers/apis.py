@@ -569,7 +569,7 @@ def debug_api(
 ):
     """
     单接口调试：指定环境执行一次接口，返回请求/响应详情。
-    仅支持 GET/POST（与 DAG 执行引擎一致）；PUT/DELETE 给出明确提示。
+    按接口自己的 HTTP 方法发（GET / POST / PUT / DELETE / PATCH 等），与执行引擎一致。
     登录、请求逻辑复用 runtime_service / body_builder，保证调试与实际执行行为一致。
     """
     api = crud.get_api(db, api_id)
@@ -580,8 +580,6 @@ def debug_api(
         raise HTTPException(404, "环境不存在")
 
     method = (api.method or "GET").upper()
-    if method not in ("GET", "POST"):
-        raise HTTPException(400, f"调试暂不支持 {method} 方法，仅支持 GET/POST")
 
     started_at = datetime.now()
     start_ts = time.time()

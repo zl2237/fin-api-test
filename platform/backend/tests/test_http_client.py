@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import requests
 
 import pytest
-from app.core.exceptions import AuthError, BusinessError, JsonParseError
+from app.core.exceptions import AuthError, BusinessError, HttpStatusError, JsonParseError
 from app.core.http_client import HttpClient
 
 
@@ -293,3 +293,49 @@ class TestMultipartRetryFidelity:
         }
         assert self.FILE_BYTES in session.bodies[0]  # 首发：句柄读到内容
         assert self.FILE_BYTES not in session.bodies[1]  # 重试：句柄已在 EOF
+
+
+class TestOtherMethodsAndSuccessStatuses:
+    """按接口自己的方法发、2xx 都算成功。PUT / PATCH / DELETE 常回 201、204；此前只认 200，
+    调用方拿到手的状态码也一律是写死的 200"""
+
+    @pytest.mark.parametrize("status", [200, 201, 202, 204, 299])
+    def test_every_2xx_is_a_success(self, status):
+        client = _client(FakeRawResponse(json_value={"id": 1}, status_code=status))
+
+        assert client.request("PUT", "/x", json={"a": 1}) == {"id": 1}
+
+    @pytest.mark.parametrize("status", [199, 300, 301, 400, 404, 500])
+    def test_anything_else_is_still_an_error(self, status):
+        with pytest.raises(HttpStatusError) as raised:
+            _client(FakeRawResponse(json_value={"id": 1}, status_code=status)).request("PATCH", "/x", json={})
+
+        assert raised.value.status_code == status
+
+    def test_the_status_of_the_last_response_is_kept(self):
+        client = _client(FakeRawResponse(json_value={"id": 1}, status_code=201))
+        assert client.last_status_code is None                     # 还没发过请求
+
+        client.request("DELETE", "/x", params={"id": 1})
+
+        assert client.last_status_code == 201
+        client.session = FakeSession(FakeRawResponse(json_value={"msg": "boom"}, status_code=500))
+        with pytest.raises(HttpStatusError):
+            client.post("/y")
+        assert client.last_status_code == 500                      # 失败的也记着
+
+    def test_request_sends_the_method_in_upper_case(self):
+        sent = []
+
+        class RecordingSession:
+            def request(self, **kwargs):
+                sent.append(kwargs)
+                return FakeRawResponse(json_value={"ok": 1})
+
+        client = HttpClient(base_url="http://t")
+        client.session = RecordingSession()
+
+        client.request("patch", "/x", json={"a": 1}, timeout=3)
+
+        assert (sent[0]["method"], sent[0]["url"], sent[0]["json"], sent[0]["timeout"]) == (
+            "PATCH", "http://t/x", {"a": 1}, 3)

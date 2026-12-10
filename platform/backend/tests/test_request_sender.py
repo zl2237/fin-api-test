@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import json
 
 import pytest
-from app.core.exceptions import AuthError, BusinessError, HttpStatusError, HttpTimeoutError
+from app.core.exceptions import AuthError, BusinessError, HttpStatusError, HttpTimeoutError, JsonParseError
 
 from app.services.request_sender import send_request
 
@@ -342,3 +342,117 @@ class TestNoParallelImplementations:
         src = inspect.getsource(dag_executor)
         assert "from ..services.request_sender import send_request" in src
         assert "_build_multipart_files" not in src, "DagExecutor 仍持有私有 multipart 组装，应删除并委托"
+
+
+class MethodClient(StubClient):
+    """在 StubClient 之上补通用入口 request（PUT / DELETE / PATCH 等走它），并像真的 HttpClient
+    那样记着最近一次响应的状态码"""
+
+    def __init__(self, resp=None, status=200, exc=None):
+        super().__init__(resp=resp, exc=exc)
+        self.last_status_code = status
+
+    def request(self, method, path, params=None, json=None, data=None, files=None, timeout=None):
+        self.calls.append(("request", method, path, params, json, data, [f[0] for f in files] if files else None, timeout))
+        if self._exc:
+            raise self._exc
+        return self._resp
+
+
+class TestOtherMethods:
+    """PUT / PATCH / DELETE 等按接口自己的方法发。此前非 GET 一律按 POST 发：接口编辑里选了 PUT、
+    或从 Swagger / HAR / cURL 导入了 PUT / DELETE / PATCH，执行、调试、重放时方法都是错的"""
+
+    @pytest.mark.parametrize("method", ["PUT", "PATCH", "put", "patch"])
+    def test_put_and_patch_send_the_json_body_with_their_own_method(self, method):
+        c = MethodClient()
+
+        code, data, err = send_request(None, c, _api(method), {"a": 1}, timeout=7)
+
+        assert (code, data, err) == (200, {"code": 200}, None)
+        assert c.calls == [("request", method.upper(), "/order", None, {"a": 1}, None, None, 7)]
+
+    def test_delete_sends_its_parameters_in_the_url_like_get(self):
+        """DELETE 的入参和 GET 一样走查询串（Swagger 里 DELETE 的参数就在查询串上，平台的
+        OpenAPI 导出也这么写）"""
+        c = MethodClient()
+
+        code, _, err = send_request(None, c, _api("delete"), {"id": 7}, timeout=7)
+
+        assert (code, err) == (200, None)
+        assert c.calls == [("request", "DELETE", "/order", {"id": 7}, None, None, None, 7)]
+
+    def test_an_array_body_on_delete_takes_the_first_element(self):
+        c = MethodClient()
+
+        send_request(None, c, _api("DELETE"), [{"id": 7, "n": 1}], timeout=7)
+
+        assert c.calls[0][3] == {"id": 7, "n": 1}
+
+    def test_a_form_encoded_put_keeps_its_method(self):
+        c = MethodClient()
+        c.headers["Content-Type"] = "application/x-www-form-urlencoded"
+
+        send_request(None, c, _api("PUT"), {"a": "1"}, timeout=7)
+
+        assert c.calls == [("request", "PUT", "/order", None, None, {"a": "1"}, None, 7)]
+
+    def test_the_status_reported_is_the_one_that_came_back(self):
+        """201 / 204 也是成功，报告里记真实的状态码，不再一律写 200"""
+        c = MethodClient(status=204)
+
+        code, _, err = send_request(None, c, _api("DELETE"), {"id": 7}, timeout=7)
+
+        assert (code, err) == (204, None)
+
+    def test_a_success_without_a_json_body_keeps_its_real_status(self):
+        c = MethodClient(status=204, exc=JsonParseError("/order", ""))
+
+        code, data, err = send_request(None, c, _api("DELETE"), {"id": 7}, timeout=7)
+
+        assert (code, data, err) == (204, {"text": ""}, None)
+
+    def test_a_client_without_a_status_memory_still_reports_200(self):
+        """GET / POST 走的还是 HttpClient 原来的专用方法：不带状态记忆的替身和调用方照旧拿到 200"""
+        c = StubClient()
+
+        code, _, err = send_request(None, c, _api("POST"), {"a": 1}, timeout=7)
+
+        assert (code, err) == (200, None) and c.calls[0][0] == "post"
+
+    def test_encryption_is_refused_for_delete_as_it_is_for_get(self):
+        """加密 / 签名要放进请求体，DELETE 的入参在 URL 上，放不下：和 GET 一样不发请求、直接说清"""
+        api = SimpleNamespace(method="DELETE", path="/order", name="删单",
+                              crypto_config={"request": {"enabled": True}})
+        c = MethodClient()
+
+        code, _, err = send_request(None, c, api, {"id": 7}, timeout=7)
+
+        assert code == 0 and c.calls == [] and "DELETE 请求的参数" in err and "无法承载" in err
+
+    def test_a_file_upload_on_a_put_request_is_put(self, tmp_path, monkeypatch):
+        """带文件字段的请求也按接口自己的方法发（文件上传接口基本都是 POST，此前写死 POST）"""
+        import app.services.request_sender as rs
+        physical = tmp_path / "upload.bin"
+        physical.write_bytes(b"file-content")
+        monkeypatch.setattr(rs, "resolve_physical_path", lambda p: physical)
+
+        class _Db:
+            def query(self, *_a):
+                class _Q:
+                    def filter(self, *a):
+                        return self
+
+                    def first(self):
+                        return SimpleNamespace(storage_path="files/ab/abc", name="f.bin",
+                                               content_type="application/octet-stream")
+
+                return _Q()
+
+        c = MethodClient()
+
+        code, _, err = send_request(_Db(), c, _api("PUT"), {"k": "v"}, file_fields=[("file1", "3")], timeout=7)
+
+        assert (code, err) == (200, None)
+        assert c.calls == [("request", "PUT", "/order", None, None, {"k": "v"}, ["file1"], 7)]
+        assert c.headers["Content-Type"] == "application/json"        # 请求后恢复

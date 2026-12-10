@@ -347,3 +347,62 @@ class TestClosingResources:
         outcome = _executor().execute(1)
 
         assert outcome.status == "success" and closed == ["db", "http"]
+
+
+class TestOtherHttpMethods:
+    """接口是什么方法就发什么方法。此前非 GET 一律按 POST 发：接口编辑里选了 PUT、
+    或从 Swagger / HAR / cURL 导入了 PUT / DELETE / PATCH，执行出来的方法是错的"""
+
+    @staticmethod
+    def _run(monkeypatch, client, api, **more):
+        """一个节点的用例走真实的执行入口和真实的发送器，只有 http 是替身"""
+        import app.engine.dag_executor as de
+        sink = MemorySink()
+        snapshot = snapshot_of(case=SimpleNamespace(id=1, project_id=None,
+                                                    dag_config={"nodes": [{"id": "n1"}], "edges": []}),
+                               env=SimpleNamespace(id=2, variables={}, timeout=5, node_retry_count=0, node_retry_interval=1),
+                               apis={10: api}, nodes={"n1": _config(api_id=10)})
+        monkeypatch.setattr(de, "build_http_client", lambda env: client)
+        monkeypatch.setattr(de, "build_db_client", lambda env: None)
+        monkeypatch.setattr(de, "login", lambda client, env: None)
+        return DagExecutor(snapshot, sink, **more).execute(1), sink
+
+    def test_a_put_node_sends_put_and_records_the_status_that_came_back(self, monkeypatch):
+        class Client(StubHttpClient):
+            def __init__(self):
+                super().__init__(response={"id": 9})
+                self.sent = []
+                self.last_status_code = None          # 真的 HttpClient 记着最近一次响应的状态码
+
+            def request(self, method, url, params=None, json=None, data=None, files=None, timeout=None):
+                self.sent.append((method, url, params, json))
+                self.last_status_code = 201
+                return self.response
+
+        client = Client()
+        outcome, sink = self._run(monkeypatch, client, _api(method="PUT"))
+
+        assert outcome.status == "success", outcome.summary
+        assert (client.sent[0][0], client.sent[0][2]) == ("PUT", None)      # 方法是 PUT，入参不在查询串上
+        assert sink.steps[0].response_status == 201        # 201 也是成功，记的是真实状态码
+
+    def test_a_delete_node_sends_its_parameters_in_the_url(self, monkeypatch):
+        class Client(StubHttpClient):
+            last_status_code = 204
+
+            def __init__(self):
+                super().__init__(response={})
+                self.sent = []
+
+            def request(self, method, url, params=None, json=None, data=None, files=None, timeout=None):
+                self.sent.append((method, url, params, json))
+                return self.response
+
+        client = Client()
+        outcome, sink = self._run(monkeypatch, client, _api(method="DELETE"),
+                                  dataset_row={"nodes": {"n1": {"params": {"body": {
+                                      "id": {"source": "constant", "value": "7"}}}}}})
+
+        assert outcome.status == "success", outcome.summary
+        assert client.sent[0][1:3] == ("/order/create", {"id": "7"})
+        assert (sink.steps[0].response_status, sink.steps[0].response_body) == (204, {})

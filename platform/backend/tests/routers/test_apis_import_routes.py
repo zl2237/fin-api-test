@@ -943,16 +943,51 @@ class TestDebug:
         assert response.status_code == 404
         assert response.json() == {"detail": "环境不存在"}
 
-    @pytest.mark.parametrize("method", ["PUT", "delete", "patch"])
-    def test_only_get_and_post_can_be_debugged(self, app_client, method):
+    @pytest.mark.parametrize("method, wire", [
+        ("PUT", {"json": {"bl_no": "BL001"}}),
+        ("patch", {"json": {"bl_no": "BL001"}}),
+        ("delete", {"params": {"bl_no": "BL001"}}),          # DELETE 的入参走查询串，和 GET 一样
+    ])
+    def test_other_methods_are_sent_as_defined(self, app_client, sut, method, wire):
+        """接口编辑里选的、Swagger / HAR / cURL 导入进来的 PUT / DELETE / PATCH：按它自己的方法发。
+        此前调试直接拒绝（执行时则一律按 POST 发）"""
         project_id = _add_project(app_client)
         api_id = _add_api(app_client, project_id, method=method)
         env_id = _add_environment(app_client, project_id)
+        sut.replies = [_WireResponse({"code": 200, "data": {"id": 9}})]
 
         response = _debug(app_client.client, api_id, env_id)
 
-        assert response.status_code == 400
-        assert response.json() == {"detail": f"调试暂不支持 {method.upper()} 方法，仅支持 GET/POST"}
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["method"], body["ok"]) == (method.upper(), True)
+        assert sut.calls == [{"method": method.upper(), "url": f"{SUT}/api/order/create",
+                              "headers": {"Content-Type": "application/json"}, "timeout": 15, **wire}]
+
+    def test_a_201_is_a_success_and_is_reported_as_201(self, app_client, sut):
+        """此前只认 HTTP 200：PUT / POST 常回的 201 被当成请求失败，拿到手的状态码还一律写成 200"""
+        project_id = _add_project(app_client)
+        api_id = _add_api(app_client, project_id, method="PUT")
+        env_id = _add_environment(app_client, project_id)
+        sut.replies = [_WireResponse({"id": 9}, status_code=201)]
+
+        body = _debug(app_client.client, api_id, env_id).json()
+
+        assert (body["response_status"], body["response_body"], body["ok"], body["error"]) == (
+            201, {"id": 9}, True, None)
+
+    def test_an_empty_204_is_a_success(self, app_client, sut):
+        """DELETE 常回 204、没有响应体：也算成功，原文放 text"""
+        project_id = _add_project(app_client)
+        api_id = _add_api(app_client, project_id, method="DELETE")
+        env_id = _add_environment(app_client, project_id)
+        reply = _WireResponse(None, status_code=204)
+        reply.text = ""
+        sut.replies = [reply]
+
+        body = _debug(app_client.client, api_id, env_id).json()
+
+        assert (body["response_status"], body["response_body"], body["ok"]) == (204, {"text": ""}, True)
 
     def test_env_id_is_required(self, app_client):
         response = app_client.client.post("/api/apis/1/debug", json={})

@@ -178,7 +178,7 @@ flowchart TB
 |---|---|
 | [execution.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/execution.py) | 一条执行的编排:排队结束、读快照、续跑准备 → 引擎 → 收尾、通知;每个阶段一个短会话 |
 | [snapshot.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/snapshot.py) | 开跑前把配置读成执行快照 |
-| [persistence.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/persistence.py) | 引擎的数据库出口(ExecutionStore):落步骤、看终止标志、取上传文件记录,各开各的短会话 |
+| [persistence.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/persistence.py) | 引擎的数据库出口(ExecutionStore):落步骤、看终止标志、取上传文件记录,各开各的短会话;JSON 字段落库前过上限(请求体 / 响应体 1 MiB,其余 256 KiB) |
 | [supervisor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/supervisor.py) / [launch.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/launch.py) | 进程内唯一的有界线程池与等待队列;提交入口 |
 | [cancel.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/cancel.py) | 取消信号的登记表(进程内):终止接口往里记,执行线程读 |
 
@@ -196,7 +196,8 @@ flowchart TB
 | [token_cache.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/token_cache.py) | 共享 token 缓存:线程安全 login_shared/refresh_shared/invalidate |
 | [runtime_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/runtime_service.py) | 运行时服务:登录流程、token_share_mode、验证码登录、刷新回调 |
 | [body_builder.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/body_builder.py) | 请求体骨架组装:按 ApiField 生成空骨架、模板回退、嵌套路径、file 字段剥离 |
-| [request_sender.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/request_sender.py) | 实际 HTTP 调用:GET/POST/multipart/form-urlencoded、异常分类、响应处理 |
+| [request_sender.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/request_sender.py) | 实际 HTTP 调用:按接口自己的方法发(GET/DELETE 入参走查询串,其余走请求体)、multipart/form-urlencoded、异常分类、2xx 成功并交回真实状态码 |
+| [json_budget.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/json_budget.py) | 把超大的 JSON 值压到落库上限以内:保留结构和前面的内容,截断处留标记 |
 | [dataset_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/dataset_service.py) | 数据集服务:展开、行值合并预览 |
 | [replay_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/replay_service.py) | 报告页重放(replay_step_once:快照定位接口重发 + 同口径提取/断言)与断点续跑(resume_execution_async:指纹校验后交给执行主管续跑) |
 | [report_export.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/report_export.py) | 报告导出:CSV/HTML 格式 |

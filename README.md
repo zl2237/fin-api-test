@@ -96,7 +96,7 @@ npm install && npm run dev
 **分层规约**（由测试守卫）：
 
 - 路由层不内联 ORM，业务不变量下沉 `crud/` 域模块（如登录锁定策略在 `crud/auth.py`）
-- 单次 HTTP 请求（GET/POST/multipart + 异常四分类）只有一份实现 `services/request_sender.py`，
+- 单次 HTTP 请求（按接口自己的方法发、multipart、异常四分类）只有一份实现 `services/request_sender.py`，
   执行引擎与单接口调试共用
 - 执行编排（数据集展开→建记录→提交→聚合通知）只有一份实现 `services/execution_launcher.py`，
   单次/批量/定时三入口共用。建记录只有 `build_launch_plans` 一个入口（整批一个事务，队列放得下才提交）；提交交给进程内唯一的执行主管 `runtime/`（线程数与队列长度有上限，放不下回 429；`EXECUTION_SUPERVISOR=false` 退回「每批一个线程池」）
