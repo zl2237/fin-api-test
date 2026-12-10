@@ -9,6 +9,7 @@
 - `app` 内不许改 `sys.path`：平台不依赖仓库根目录的任何模块，不需要把谁加进搜索路径
 - `app` 与 `tests` 不得 import 不属于本仓库的本地模块（名单里的模块名历史上曾放在仓库根，批次 2 起不属于这里）
 - 测试不得自己建 SQLite 引擎：一律走 conftest 的 `make_sqlite_engine`（外键约束默认打开）
+- 执行引擎不直接碰配置表（用例、环境、接口定义、节点配置、契约模板）：配置只来自执行快照
 - 分层里现在已经是 0 的方向不许回潮：`models` / `schemas` 不依赖业务层；除 `main.py` 外
   谁都不 import `routers`；`crud` 不依赖 `engine`
 
@@ -32,7 +33,7 @@ OUTSIDE_REPO_MODULES = frozenset({"api", "config", "data", "db", "flows", "run",
 # ---- 棘轮基线（2026-12-08 立，批次 2 时下调）----
 PRINT_BASELINE = {
     "app/crud/executions.py": 1,
-    "app/engine/dag_executor.py": 10,
+    "app/engine/dag_executor.py": 7,
     "app/main.py": 2,  # 只剩初始管理员口令那两行：有意直接打印，不进日志
     "app/routers/files.py": 2,
     "app/services/dataset_service.py": 1,
@@ -45,7 +46,6 @@ DELAYED_IMPORT_BASELINE = {
     "app/crud/legacy.py": 1,
     "app/database.py": 5,
     "app/engine/assertion_engine.py": 1,
-    "app/engine/dag_executor.py": 1,
     "app/engine/events.py": 1,
     "app/engine/orchestration.py": 1,
     "app/engine/param_resolver.py": 1,
@@ -215,6 +215,20 @@ def _reaches(names: tuple[str, ...], packages) -> bool:
                for name in names for package in packages)
 
 
+# 配置表的模型：用例、环境、接口定义与字段、节点配置、契约模板、按项目的环境绑定。
+# 执行引擎的配置只来自快照（engine/snapshot.py），不许在执行期直接读这些表
+CONFIG_MODELS = frozenset({"TestCase", "Environment", "ApiDefinition", "ApiField", "CaseNodeConfig",
+                           "ApiContractTemplate", "CaseProjectEnv"})
+EXECUTOR = "app/engine/dag_executor.py"
+
+
+def config_model_reads(source: str) -> list[str]:
+    """源码里直接碰配置表模型的地方（models.TestCase / models.Environment / …）"""
+    return [f"{node.value.id}.{node.attr}" for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Attribute) and node.attr in CONFIG_MODELS
+            and isinstance(node.value, ast.Name) and node.value.id == "models"]
+
+
 def upward_imports(source: str, file: str = "") -> int:
     """违反分层方向的 import 语句数（见 FORBIDDEN_FROM）。不在清单里的文件一律是 0"""
     packages = next((p for prefix, p in FORBIDDEN_FROM.items() if file.startswith(prefix + "/")), ())
@@ -308,6 +322,15 @@ class TestHardRules:
         assert offenders == [], (
             f"测试建库请用 conftest 的 make_sqlite_engine 夹具（外键约束默认打开）: {offenders}")
 
+    def test_the_executor_reads_no_config_tables(self):
+        """执行引擎的配置只来自快照：dag_executor.py 里不许出现配置表的模型（用例、环境、接口定义
+        与字段、节点配置、契约模板）。绕过快照去读库，审计 REL-12 就回来了——而节点级的单元测试
+        用的是替身数据库，执行器偷偷去查库也发现不了"""
+        offenders = config_model_reads((BACKEND / EXECUTOR).read_text(encoding="utf-8"))
+        assert offenders == [], (
+            f"{EXECUTOR} 直接引用了配置表 {offenders}：配置读快照（engine/snapshot.py），"
+            f"要用新的字段先加进快照")
+
 
 class TestRatchets:
     @pytest.mark.parametrize("counter, baseline", [
@@ -379,3 +402,14 @@ class TestTheGuardItselfCanFail:
         assert upward_imports("from ..services import x\n", "app/routers/plans.py") == 0  # 路由依赖服务是正向
         assert upward_imports("from ..services.dataset_service import x\n", "app/crud/legacy.py") == 1
         assert upward_imports("from . import models\n", "app/engine/runner.py") == 0
+
+    def test_config_table_detection(self):
+        code = (
+            "db.get(models.Environment, env_id)\n"           # 读环境表：算
+            "db.query(models.ApiDefinition).filter_by(id=1).first()\n"   # 读接口表：算
+            "models.ExecutionRecord(id=1)\n"                 # 执行记录不是配置：不算
+            "snapshot.env_by_id(env_id)\n"                   # 读快照：不算
+            "row.models.Environment.id\n"                    # 不叫 models 的对象：不算
+        )
+        assert config_model_reads(code) == ["models.Environment", "models.ApiDefinition"]
+        assert config_model_reads("x = 1\n") == []

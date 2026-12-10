@@ -21,7 +21,7 @@ array→[]、其余→None）。
 record.summary.contract_gaps 供报告黄条展示。
 """
 import json
-from typing import Any
+from typing import AbstractSet, Any
 
 from sqlalchemy.orm import Session
 
@@ -124,7 +124,7 @@ def _covers_field(params: dict, field_key: str) -> bool:
 
 
 def node_contract_gaps(api_fields: Any, params_body: dict | None,
-                       template_keys: set[str] | None = None) -> dict:
+                       template_keys: AbstractSet[str] | None = None) -> dict:
     """单节点契约出入（执行黄条与同步预览/套用共用口径）。
 
     template_keys（节点绑定的契约模板 key 集）非空时按模板判：模板内字段

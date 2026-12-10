@@ -432,7 +432,7 @@ class TestBatchExecute:
         ran = []
 
         class BlockingExecutor:
-            def __init__(self, db, case, env, **kwargs):
+            def __init__(self, snapshot, session, **kwargs):
                 self.record_id = kwargs["execution_record"].id
 
             def execute(self):
@@ -947,7 +947,7 @@ def executor(monkeypatch):
     """执行器替身：只记下拿到的参数（后台线程的会话随即关闭，这里只留标量）"""
     seen = []
 
-    def fake_executor(_db, _case, _env, **kwargs):
+    def fake_executor(_snapshot, _session, **kwargs):
         seen.append({**kwargs, "execution_id": kwargs["execution_record"].id})
         return SimpleNamespace(execute=lambda: None)     # 不收尾：记录停在执行中
 

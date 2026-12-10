@@ -21,6 +21,7 @@ from app.crud import executions as exec_domain
 from app.engine import dag_executor as dag_module
 from app.engine import runner
 from app.engine.dag_executor import DagExecutor
+from app.engine.snapshot import ExecutionSnapshot, snapshot_of
 from app.engine.runner import ExecutionSpec
 from app.core.settings import ConfigError, Settings
 from app.runtime import launch
@@ -157,6 +158,31 @@ class TestRunExecutionBackground:
         assert seen == ["running"]
         db.expire_all()
         assert record.status == "running"           # 已提交：列表页立刻从「排队中」变成「执行中」
+
+    def test_the_executor_is_given_a_snapshot_taken_right_before_the_run(self, wired, db, monkeypatch):
+        """开跑前读出快照，交给执行器的是它（纯数据，不是 ORM 对象），用例的节点配置和接口定义都在里面。
+        「之后改配置进不了这一条执行」本身由 tests/test_snapshot.py 的端到端用例验证"""
+        record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
+        api = models.ApiDefinition(project_id=db.get(models.TestCase, wired.case_id).project_id, name="下单",
+                                   code="order_create", method="POST", path="/order/create",
+                                   request_template={}, headers_template={})
+        db.add(api)
+        db.flush()
+        db.add(models.CaseNodeConfig(case_id=wired.case_id, node_id="n1", api_id=api.id))
+        db.commit()
+        seen = []
+
+        def capture(snapshot, session, **kwargs):
+            seen.append(snapshot)
+            return SimpleNamespace(execute=lambda: None)
+
+        monkeypatch.setattr(runner, "DagExecutor", capture)
+
+        runner.run_execution_background(record.id, wired.case_id, wired.env_id)
+
+        assert isinstance(seen[0], ExecutionSnapshot)
+        assert (seen[0].case.id, seen[0].env.id) == (wired.case_id, wired.env_id)
+        assert seen[0].api(seen[0].node_config("n1").api_id).path == "/order/create"   # 节点配置、接口定义都在
 
     def test_a_crash_inside_the_executor_fails_the_record_instead_of_leaving_it_running(self, wired, db, monkeypatch):
         record = _record(db, case_id=wired.case_id, env_id=wired.env_id)
@@ -331,7 +357,7 @@ class TestFinalizeGuard:
         monkeypatch.setattr(dag_module, "build_http_client", lambda env: SimpleNamespace(session=None))
         monkeypatch.setattr(dag_module, "build_db_client", lambda env: None)
         monkeypatch.setattr(dag_module, "login", lambda client, env: None)
-        executor = DagExecutor(db, case, fake_env, execution_record=record)
+        executor = DagExecutor(snapshot_of(case=case, env=fake_env), db, execution_record=record)
 
         def node_ran_then_user_terminated(execution_id, node_id, node, replay=None):
             # 另一个会话（终止接口）在第 1 个节点跑完时写入了 terminated
@@ -368,7 +394,7 @@ def _park_executions(app_client, monkeypatch, count, gate=None, nodes=(), done=0
     gate, started = gate or threading.Event(), []
 
     class ParkedExecutor:
-        def __init__(self, db, case, env, **kwargs):
+        def __init__(self, snapshot, session, **kwargs):
             self.execution_id = kwargs["execution_record"].id
 
         def execute(self):

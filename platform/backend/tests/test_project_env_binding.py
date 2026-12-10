@@ -4,7 +4,9 @@
 背景：环境绑定原来只有用例级单值（原生项目维度），跨系统用例的非原生项目
 节点靠节点级 env_id 隐藏生效——该项目视角下看不到也切不了。本组测试钉住：
 - 引擎解析链：节点显式 env > 项目绑定 > 项目默认环境 > 用例环境（原生节点）；
-  跨项目无任何环境 → 报错（不静默打到用例环境域名）
+  跨项目无任何环境 → 报错（不静默打到用例环境域名）。其中「项目绑定 > 项目默认」在加载
+  快照时解析（逐条边界在 tests/test_snapshot.py），显式绑定优先由执行器落实
+  （tests/test_node_env_binding.py）；这里用真数据走一遍「加载快照 → 执行器解析」
 - crud：绑定行写/改/删（幂等）+ 串写防护（env 不属该项目 / 原生项目 / 不可见）
 - 列表/端点：按项目视角回填生效环境（env_source 标注 binding/default）
 """
@@ -15,6 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import crud, models, schemas
 from app.engine.dag_executor import DagExecutor
+from app.runtime.snapshot import load_execution_snapshot
 
 
 # ---------- 真 SQLite 夹具（沿用 test_cross_group_view 风格） ----------
@@ -95,105 +98,68 @@ class TestSetProjectEnvBinding:
             crud.set_project_env_binding(db, s.cross, pc.id, None)
 
 
-# ---------- B. 引擎：解析链 ----------
+# ---------- B. 引擎：解析链（加载快照时解析，执行器按快照取环境） ----------
 
-class FakeDb:
-    """支持 .get / .query(CaseProjectEnv列).filter().all() / .query(Environment).filter().order_by().all()"""
+class _CollectingSink:
+    def __init__(self):
+        self.steps = []
 
-    def __init__(self, envs=None, bindings=None, case_id=1):
-        self.envs = envs or {}                 # id -> env obj
-        self.env_list = list(envs.values()) if envs else []
-        self.bindings = bindings or {}         # project_id -> env_id
-        self.case_id = case_id
-
-    def get(self, model, pk):
-        return self.envs.get(pk)
-
-    def query(self, *target):
-        db = self
-
-        class _Q:
-            def filter(self, *a, **k):
-                return self
-
-            def order_by(self, *a, **k):
-                return self
-
-            def all(self):
-                if any(t is models.CaseProjectEnv.case_id for t in target):
-                    return [(db.case_id, p, e) for p, e in db.bindings.items()]
-                if target and target[0] is models.Environment:
-                    return db.env_list
-                return []
-
-        return _Q()
-
-
-def _exec(db, case_project=1):
-    env = SimpleNamespace(id=1, variables={}, timeout=5)
-    case = SimpleNamespace(id=1, project_id=case_project, dag_config={"nodes": [], "edges": []})
-    ex = DagExecutor(db, case, env, sink=None)
-    ex.http_client = object()
-    ex.db_client = object()
-    return ex
-
-
-def _env(i, project_id, is_default=False):
-    return SimpleNamespace(id=i, project_id=project_id, is_default=is_default,
-                           variables={}, timeout=5)
+    def record_step(self, result):
+        self.steps.append(result)
 
 
 class TestEngineResolution:
-    def _patch_builders(self, monkeypatch):
+    """「节点显式 env > 项目绑定 > 项目默认环境 > 用例环境」里的「项目绑定 > 项目默认」在加载
+    快照时定下来（runtime/snapshot.py）。这里用真数据走一遍「加载快照 → 执行器解析」；
+    逐条的边界在 tests/test_snapshot.py，显式绑定优先在 tests/test_node_env_binding.py"""
+
+    def _builders(self, monkeypatch):
         import app.engine.dag_executor as de
-        built = {"envs": []}
-        monkeypatch.setattr(de, "build_http_client", lambda e: built["envs"].append(e) or object())
+        built = []
+        monkeypatch.setattr(de, "build_http_client", lambda e: built.append(e) or object())
         monkeypatch.setattr(de, "build_db_client", lambda e: object())
         monkeypatch.setattr(de, "login", lambda c, e: None)
         return built
 
-    def test_binding_env_used_for_cross_node(self, monkeypatch):
-        """跨项目节点无显式 env、有项目绑定 → 用绑定环境"""
-        built = self._patch_builders(monkeypatch)
-        env_b = _env(23, project_id=3)
-        db = FakeDb(envs={23: env_b}, bindings={3: 23})
-        ex = _exec(db, case_project=1)
-        rt = ex._resolve_node_runtime(SimpleNamespace(env_id=None), SimpleNamespace(project_id=3))
-        assert rt[0] is env_b and built["envs"] == [env_b]
+    def test_project_default_is_used_while_there_is_no_binding(self, db, monkeypatch):
+        """跨系统节点没绑环境、用例在那个项目上也没有绑定 → 那个项目的默认环境"""
+        s = _seed(db)
+        built = self._builders(monkeypatch)
+        snapshot = load_execution_snapshot(db, s.cross.id, s.env_a.id)
+        ex = DagExecutor(snapshot, db, sink=_CollectingSink())
 
-    def test_default_env_used_when_no_binding(self, monkeypatch):
-        """无绑定 → 项目默认环境（is_default）"""
-        self._patch_builders(monkeypatch)
-        e1 = _env(31, project_id=3)
-        e2 = _env(32, project_id=3, is_default=True)
-        db = FakeDb(envs={31: e1, 32: e2})
-        ex = _exec(db, case_project=1)
-        rt = ex._resolve_node_runtime(SimpleNamespace(env_id=None), SimpleNamespace(project_id=3))
-        assert rt[0] is e2
+        rt = ex._resolve_node_runtime(snapshot.node_config("n2"), snapshot.api(s.api_b.id))
 
-    def test_project_without_env_raises(self):
-        """项目一个环境都没有 → 明确报错（不能静默落到用例环境域名打偏请求）"""
-        db = FakeDb()
-        ex = _exec(db, case_project=1)
-        with pytest.raises(RuntimeError, match="未配置任何环境"):
-            ex._resolve_node_runtime(SimpleNamespace(env_id=None), SimpleNamespace(project_id=3))
+        assert rt[0].id == s.env_b1.id and [e.id for e in built] == [s.env_b1.id]
 
-    def test_explicit_node_env_wins_over_binding(self, monkeypatch):
-        """节点显式 env 优先于项目绑定（显式例外语义）"""
-        built = self._patch_builders(monkeypatch)
-        e_bind = _env(23, project_id=3)
-        e_explicit = _env(24, project_id=3)
-        db = FakeDb(envs={23: e_bind, 24: e_explicit}, bindings={3: 23})
-        ex = _exec(db, case_project=1)
-        rt = ex._resolve_node_runtime(SimpleNamespace(env_id=24), SimpleNamespace(project_id=3))
-        assert rt[0] is e_explicit and built["envs"] == [e_explicit]
+    def test_binding_wins_once_written(self, db, monkeypatch):
+        """写了绑定：之后加载的快照用绑定的环境（优先于项目默认），绑定的环境也在快照里，执行器照它解析"""
+        s = _seed(db)
+        before = load_execution_snapshot(db, s.cross.id, s.env_a.id)
+        crud.set_project_env_binding(db, s.cross, s.pb.id, s.env_b2.id)
+        db.commit()
 
-    def test_native_node_falls_back_to_case_runtime(self):
-        """原生项目节点无显式 env → 用例运行时（不查绑定）"""
-        db = FakeDb()
-        ex = _exec(db, case_project=1)
-        env, client, dbcl = ex._resolve_node_runtime(SimpleNamespace(env_id=None), SimpleNamespace(project_id=1))
-        assert env is ex.env and client is ex.http_client and dbcl is ex.db_client
+        after = load_execution_snapshot(db, s.cross.id, s.env_a.id)
+        built = self._builders(monkeypatch)
+        rt = DagExecutor(after, db, sink=_CollectingSink())._resolve_node_runtime(
+            after.node_config("n2"), after.api(s.api_b.id))
+
+        assert before.bound_env_id(s.pb.id) == s.env_b1.id            # 写绑定之前加载的那份：项目默认环境
+        assert after.bound_env_id(s.pb.id) == s.env_b2.id
+        assert after.env_by_id(s.env_b2.id) is not None
+        assert rt[0].id == s.env_b2.id and [e.id for e in built] == [s.env_b2.id]
+
+    def test_native_node_falls_back_to_case_runtime(self, db):
+        """原生项目节点没显式 env → 用例运行时（不看项目绑定）"""
+        s = _seed(db)
+        snapshot = load_execution_snapshot(db, s.cross.id, s.env_a.id)
+        ex = DagExecutor(snapshot, db, sink=_CollectingSink())
+        ex.http_client = object()
+        ex.db_client = object()
+
+        env, client, dbcl = ex._resolve_node_runtime(snapshot.node_config("n1"), snapshot.api(s.api_a.id))
+
+        assert env is snapshot.env and client is ex.http_client and dbcl is ex.db_client
 
 
 # ---------- C. 列表视角回填 + 端点 ----------

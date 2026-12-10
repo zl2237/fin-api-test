@@ -45,3 +45,9 @@ class TestStructureFingerprint:
         """空编排也有确定指纹（空用例执行写指纹，续跑无意义但不崩溃）"""
         fp = compute_structure_fingerprint(None, [])
         assert isinstance(fp, str) and len(fp) == 32
+
+    def test_the_values_are_pinned(self):
+        """指纹的字面值钉死：报告里存的就是按这个算法算出来的。改了载荷格式，新报告和存量报告
+        就对不上（存量报告全部续跑不了），所以不能悄悄改——要换算法得连存量数据一起迁"""
+        assert compute_structure_fingerprint(DAG, BINDINGS) == "29784e8a00fc09acb89fa8c610330385"
+        assert compute_structure_fingerprint(None, []) == "8fe6e7db33813bdf539d09db4ecab7d9"
