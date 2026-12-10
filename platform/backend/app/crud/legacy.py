@@ -6,6 +6,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
+from .apis import set_api_fields
 
 T = TypeVar("T")
 
@@ -447,19 +448,7 @@ def delete_case_group(db: Session, group: models.CaseGroup):
 
 
 # ============ ApiDefinition ============
-def create_api(db: Session, data: schemas.ApiCreate, user_id: int | None = None) -> models.ApiDefinition:
-    payload = data.model_dump()
-    fields = payload.pop("fields", [])
-    payload["created_by"] = user_id
-    payload["updated_by"] = user_id
-    obj = models.ApiDefinition(**payload)
-    db.add(obj)
-    db.commit()
-    db.refresh(obj)
-    _sync_api_fields(db, obj.id, fields)
-    db.refresh(obj)
-    return obj
-
+# create_api / create_apis（接口的写入）在 crud/apis.py：批量导入要整批一次提交
 
 def get_api(db: Session, api_id: int) -> models.ApiDefinition | None:
     return db.query(models.ApiDefinition).filter(models.ApiDefinition.id == api_id).first()
@@ -490,7 +479,8 @@ def update_api(db: Session, api: models.ApiDefinition, data: schemas.ApiUpdate, 
         api.updated_by = user_id
     db.commit()
     if fields is not None:
-        _sync_api_fields(db, api.id, fields)
+        set_api_fields(db, api.id, fields)
+        db.commit()
     db.refresh(api)
     return api
 
@@ -561,24 +551,6 @@ def copy_api(db: Session, api: models.ApiDefinition) -> models.ApiDefinition:
     db.commit()
     db.refresh(obj)
     return obj
-
-
-def _sync_api_fields(db: Session, api_id: int, fields: list[dict]):
-    """全量覆盖接口的请求字段"""
-    db.query(models.ApiField).filter(models.ApiField.api_id == api_id).delete()
-    for idx, f in enumerate(fields):
-        obj = models.ApiField(
-            api_id=api_id,
-            key=f["key"],
-            label=f.get("label"),
-            field_type=f.get("field_type", "string"),
-            required=f.get("required", False),
-            default_value=f.get("default_value"),
-            remark=f.get("remark"),
-            sort_order=f.get("sort_order", idx),
-        )
-        db.add(obj)
-    db.commit()
 
 
 # ============ TestCase + NodeConfig ============

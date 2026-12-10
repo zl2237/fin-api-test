@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app import crud, models, schemas
+from app.crud import apis as crud_apis
 from app.services import request_sender
 from app.services.cipher_service import decrypt_from_base64
 from app.services.token_cache import EnvTokenCache
@@ -232,6 +233,27 @@ class TestImportSpec:
             ]
             assert {api.group_id for api in rows.values()} == {group_id}
         assert _audit_trail(app_client) == [("create", "api", None, "批量导入3个接口", "tester")]
+
+    def test_the_batch_is_saved_whole_or_not_at_all(self, app_client, monkeypatch):
+        """整批一次提交：第 2 个接口写库出错，第 1 个也不留下。此前逐个提交——第 2 个出错时
+        第 1 个已经入库，接口导入了一半，还不告诉用户"""
+        project_id = _add_project(app_client)
+        real = crud_apis.add_api
+        written = []
+
+        def flaky(db, data, user_id=None):
+            if written:                                    # 第 2 个接口写库时数据库出错
+                raise RuntimeError("Lost connection to MySQL server")
+            written.append(data.code)
+            return real(db, data, user_id)
+
+        monkeypatch.setattr(crud_apis, "add_api", flaky)
+
+        response = self._import(app_client.client, project_id)
+
+        assert response.status_code == 500 and written == ["createOrder"]
+        with app_client.factory() as db:
+            assert db.query(models.ApiDefinition).count() == 0 and db.query(models.ApiField).count() == 0
 
     def test_swagger_2_definitions_are_imported_the_same_way(self, app_client):
         project_id = _add_project(app_client)
@@ -530,6 +552,19 @@ class TestHarImport:
             assert {api.id for api in group.apis} == {api.id for api in rows.values()}
         assert _audit_trail(app_client) == [("create", "api", None, "HAR 导入3个接口", "tester")]
 
+    def test_the_checked_previews_are_written_in_one_batch(self, app_client, monkeypatch):
+        """勾选的几条整批一次提交，不是一条提交一次：中途出错时不会只导入一半"""
+        project_id = _add_project(app_client)
+        client = app_client.client
+        previews = _upload(client, json.dumps(CAPTURE).encode("utf-8")).json()["previews"]
+        batches, real = [], crud.create_apis
+        monkeypatch.setattr(crud, "create_apis",
+                            lambda db, datas, user_id=None: (batches.append(len(datas)), real(db, datas, user_id))[1])
+
+        response = client.post("/api/apis/import-har", json={"project_id": project_id, "previews": previews})
+
+        assert (response.status_code, batches) == (200, [3])
+
     def test_reimporting_the_same_endpoints_skips_them_regardless_of_method_case(self, app_client):
         project_id = _add_project(app_client)
         client = app_client.client
@@ -709,6 +744,18 @@ class TestCurlImport:
             assert {(api.project_id, api.group_id, api.created_by) for api in rows.values()} == {
                 (project_id, group_id, app_client.user.id)}
         assert _audit_trail(app_client) == [("create", "api", None, "cURL 导入4个接口", "tester")]
+
+    def test_the_checked_previews_are_written_in_one_batch(self, app_client, monkeypatch):
+        project_id = _add_project(app_client)
+        client = app_client.client
+        previews = client.post("/api/apis/import-curl/preview", json={"text": CURL_TEXT}).json()["previews"]
+        batches, real = [], crud.create_apis
+        monkeypatch.setattr(crud, "create_apis",
+                            lambda db, datas, user_id=None: (batches.append(len(datas)), real(db, datas, user_id))[1])
+
+        response = client.post("/api/apis/import-curl", json={"project_id": project_id, "previews": previews})
+
+        assert (response.status_code, batches) == (200, [len(previews)])
 
     def test_selecting_the_same_preview_twice_imports_it_once(self, app_client):
         project_id = _add_project(app_client)

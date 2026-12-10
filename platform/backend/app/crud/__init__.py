@@ -16,6 +16,11 @@ from .files_center import (  # noqa: F401  文件中心域（批量删除，自 
     batch_delete_files,
     query_files_for_batch,
 )
+from .apis import (  # noqa: F401  接口定义域（写入：单个新增、批量新增整批一次提交）
+    add_api,
+    create_api,
+    create_apis,
+)
 from .plans import (  # noqa: F401  方案域（执行方案）
     get_plan,
     list_plans,

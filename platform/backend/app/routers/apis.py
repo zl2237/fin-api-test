@@ -324,9 +324,10 @@ def import_apis(data: schemas.ApiImportRequest, db: Session = Depends(get_db), u
     is_v3 = "openapi" in spec
     paths = spec.get("paths", {})
 
-    imported = []
     skipped = []
     used_codes: set[str] = set()  # 本批已用编码（批内两个不同接口编码撞车时逐级改名）
+    # (接口数据, 方法, 路径, 字段数)。先全部解析完，最后整批一次提交：中途有任何一个是坏的，整批都不保存
+    to_create: list[tuple[schemas.ApiCreate, str, str, int]] = []
 
     def _code_taken(code: str) -> bool:
         return code in used_codes or bool(crud.get_api_by_code(db, code))
@@ -376,8 +377,11 @@ def import_apis(data: schemas.ApiImportRequest, db: Session = Depends(get_db), u
                 headers_template={},
                 fields=fields,
             )
-            obj = crud.create_api(db, api_data, user.id)
-            imported.append({"id": obj.id, "name": obj.name, "method": method, "path": path, "fields": len(fields)})
+            to_create.append((api_data, method, path, len(fields)))
+
+    objs = crud.create_apis(db, [api_data for api_data, *_ in to_create], user.id)
+    imported = [{"id": obj.id, "name": obj.name, "method": method, "path": path, "fields": n_fields}
+                for obj, (_, method, path, n_fields) in zip(objs, to_create)]
 
     crud.log_operation(db, user, "create", "api", None, f"批量导入{len(imported)}个接口")
     return {
@@ -430,16 +434,12 @@ def import_har(
         data.previews, data.project_id, data.group_id, occupied
     )
 
-    imported = []
-    for api_data, preview in to_create:
-        obj = crud.create_api(db, api_data, user.id)
-        imported.append({
-            "id": obj.id,
-            "name": obj.name,
-            "method": obj.method,
-            "path": obj.path,
-            "fields": len(api_data.fields),
-        })
+    # 整批一次提交：中途有任何一个是坏的，整批都不保存
+    objs = crud.create_apis(db, [api_data for api_data, _ in to_create], user.id)
+    imported = [
+        {"id": obj.id, "name": obj.name, "method": obj.method, "path": obj.path, "fields": len(api_data.fields)}
+        for obj, (api_data, _) in zip(objs, to_create)
+    ]
 
     crud.log_operation(db, user, "create", "api", None, f"HAR 导入{len(imported)}个接口")
     return {
@@ -483,16 +483,12 @@ def import_curl(
         data.previews, data.project_id, data.group_id, occupied
     )
 
-    imported = []
-    for api_data, preview in to_create:
-        obj = crud.create_api(db, api_data, user.id)
-        imported.append({
-            "id": obj.id,
-            "name": obj.name,
-            "method": obj.method,
-            "path": obj.path,
-            "fields": len(api_data.fields),
-        })
+    # 整批一次提交：中途有任何一个是坏的，整批都不保存
+    objs = crud.create_apis(db, [api_data for api_data, _ in to_create], user.id)
+    imported = [
+        {"id": obj.id, "name": obj.name, "method": obj.method, "path": obj.path, "fields": len(api_data.fields)}
+        for obj, (api_data, _) in zip(objs, to_create)
+    ]
 
     crud.log_operation(db, user, "create", "api", None, f"cURL 导入{len(imported)}个接口")
     return {
