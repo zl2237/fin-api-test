@@ -95,9 +95,12 @@ def classify_integrity_error(error: BaseException | None) -> tuple[int, str, str
 # 一律是 500「服务器内部错误」。入口校验（字段上的列宽约束）管得到的列在入口就拦了；
 # 这里是兜底：还没加约束的文本列、数值列，超长 / 越界时点名列名。只认开头的「(号,」形态。
 # 1406 超长；1264 / 1265 / 1366 / 1367 / 1441 越界或格式不对；1263 给非空列传了空值
-_DATA_TOO_LONG = re.compile(r"\(\s*1406\s*,")
-_DATA_OUT_OF_RANGE = re.compile(r"\(\s*(?:1264|1265|1366|1367|1441)\s*,")
-_DATA_NULL = re.compile(r"\(\s*1263\s*,")
+# 错误号只认报文开头的形态「(号,」——值里恰好出现的「(1406,」不算数；前面允许带一层驱动的类名
+#（整个异常对象转成字符串时是「(pymysql.err.DataError) (1406, …」）
+_DATA_ERROR_START = r"^\s*(?:\(\s*[\w.]+\s*\)\s*)?\(\s*"
+_DATA_TOO_LONG = re.compile(_DATA_ERROR_START + r"1406\s*,")
+_DATA_OUT_OF_RANGE = re.compile(_DATA_ERROR_START + r"(?:1264|1265|1366|1367|1441)\s*,")
+_DATA_NULL = re.compile(_DATA_ERROR_START + r"1263\s*,")
 _COLUMN = re.compile(r"column '([^']+)'", re.IGNORECASE)
 
 

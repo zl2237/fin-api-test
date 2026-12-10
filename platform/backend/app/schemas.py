@@ -303,9 +303,11 @@ class ApiGroupOut(ORMBase):
 
 # ============ ApiField ============
 class ApiFieldIn(BaseModel):
-    key: str
-    label: str | None = None
-    field_type: str = "string"
+    """接口的一个请求字段。key / label / field_type 的列宽照着 api_fields 的列（200 / 100 / 20）：
+    超了在这里就是 422（此前到 MySQL 严格模式下是 500）"""
+    key: str = Field(max_length=200)
+    label: str | None = Field(default=None, max_length=100)
+    field_type: str = Field(default="string", max_length=20)
     required: bool = False
     default_value: str | None = None
     remark: str | None = None

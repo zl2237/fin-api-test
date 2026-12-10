@@ -238,6 +238,27 @@ class TestApiGroups:
         assert moved_abroad.status_code == 400 and moved_abroad.json()["detail"] == "父分组不属于同一个项目"
         assert {g.id: (g.project_id, g.parent_id, g.name) for g in _all_groups(backend)} == before
 
+    def test_groups_left_pointing_at_each_other_by_the_old_api_can_be_moved_out(self, backend):
+        """改动前分组可以互为上级；存量里留着这种行时，换上级的请求不能一直挂着"""
+        client = backend.client
+        project_id = _project(client)
+        with backend.factory() as db:
+            first = models.ApiGroup(project_id=project_id, name="甲")
+            db.add(first)
+            db.flush()
+            second = models.ApiGroup(project_id=project_id, name="乙", parent_id=first.id)
+            db.add(second)
+            db.flush()
+            first.parent_id = second.id
+            db.commit()
+            first_id = first.id
+        normal = _group(client, project_id, "正常")
+
+        response = client.put(f"/api/api-groups/{first_id}", json={"parent_id": normal["id"]})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["parent_id"] == normal["id"]
+
     @pytest.mark.parametrize("name", ["", "   ", "长" * 101])
     def test_a_blank_or_overlong_name_is_refused(self, backend, name):
         """分组名不能空白、不能超过列宽（100），请求解析时就是 422。空白名称此前照收；超长的到 MySQL
@@ -340,6 +361,24 @@ class TestApiGroups:
 # ============ 新建接口 ============
 
 class TestCreateApi:
+    @pytest.mark.parametrize("field, fragment", [
+        ({"key": "k" * 201}, "fields.0.key"),
+        ({"key": "ok", "label": "长" * 101}, "fields.0.label"),
+        ({"key": "ok", "field_type": "t" * 21}, "fields.0.field_type"),
+    ], ids=["overlong-key", "overlong-label", "overlong-field-type"])
+    def test_a_field_wider_than_its_column_is_rejected(self, backend, field, fragment):
+        """字段的 key / label / field_type 照着列宽（200 / 100 / 20）：超了是 422。
+        此前内存库里照收，MySQL 严格模式下是 500"""
+        client = backend.client
+        project_id = _project(client)
+        api = _api(client, project_id, "a")
+
+        created = client.post("/api/apis", json=_api_payload(project_id, "b", fields=[field]))
+        updated = client.put(f"/api/apis/{api['id']}", json={"fields": [field]})
+
+        for response in (created, updated):
+            assert response.status_code == 422 and fragment in response.json()["detail"]
+
     def test_creates_the_api_with_its_fields_and_audit_columns(self, backend):
         client = backend.client
         project_id = _project(client)

@@ -957,6 +957,17 @@ class TestDeleteCase:
         _add_execution(app_client, case["id"], started_at=datetime.now() - timedelta(hours=7))
         assert world.client.delete(f"/api/testcases/{case['id']}").status_code == 200
 
+    def test_an_unfinished_record_without_a_start_time_also_blocks_deletion(self, app_client, world):
+        """没有开始时间的未结束记录（脏数据）同样算没结束：不能因为比不出先后就放行"""
+        case = world.seed.case(world.pa["id"], "没有开始时间")
+        _add_execution(app_client, case["id"])
+        with app_client.factory() as db:      # ORM 写入时总会给开始时间：直接把这一列改成空
+            db.query(models.ExecutionRecord).filter(models.ExecutionRecord.case_id == case["id"]) \
+                .update({models.ExecutionRecord.started_at: None}, synchronize_session=False)
+            db.commit()
+
+        assert world.client.delete(f"/api/testcases/{case['id']}").status_code == 409
+
     @pytest.mark.parametrize("status", ["success", "failed", "terminated", "interrupted"])
     def test_once_the_execution_has_ended_the_case_can_be_deleted(self, app_client, world, status):
         case = world.seed.case(world.pa["id"], f"跑完-{status}")

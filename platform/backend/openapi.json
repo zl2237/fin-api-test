@@ -10024,12 +10024,14 @@
         "properties": {
           "key": {
             "type": "string",
+            "maxLength": 200,
             "title": "Key"
           },
           "label": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -10039,6 +10041,7 @@
           },
           "field_type": {
             "type": "string",
+            "maxLength": 20,
             "title": "Field Type",
             "default": "string"
           },
@@ -10079,7 +10082,8 @@
         "required": [
           "key"
         ],
-        "title": "ApiFieldIn"
+        "title": "ApiFieldIn",
+        "description": "接口的一个请求字段。key / label / field_type 的列宽照着 api_fields 的列（200 / 100 / 20）：\n超了在这里就是 422（此前到 MySQL 严格模式下是 500）"
       },
       "ApiFieldOut": {
         "properties": {

@@ -2192,7 +2192,11 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
-        /** ApiFieldIn */
+        /**
+         * ApiFieldIn
+         * @description 接口的一个请求字段。key / label / field_type 的列宽照着 api_fields 的列（200 / 100 / 20）：
+         *     超了在这里就是 422（此前到 MySQL 严格模式下是 500）
+         */
         ApiFieldIn: {
             /** Key */
             key: string;

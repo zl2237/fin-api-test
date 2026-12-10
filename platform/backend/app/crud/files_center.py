@@ -128,9 +128,11 @@ def _paths_nobody_uses(db: Session, storage_paths: list[str]) -> list[str]:
     unique = [path for path in dict.fromkeys(storage_paths) if path]
     if not unique:
         return []
-    still_used = {path for (path,) in db.query(models.TestFile.storage_path)
-                  .filter(models.TestFile.storage_path.in_(unique)).all()}
-    return [path for path in unique if path not in still_used]
+    # 按数据库的口径判「还在用」：MySQL 比较字符串不区分大小写、不看结尾的空格，SQL 认为相等的都算还在用。
+    # 回到 Python 再用精确比较筛一遍的话，写法只差大小写 / 空格的记录会被当成没人用——那一步是删盘，宁可保守
+    used = {(path or "").strip().lower() for (path,) in db.query(models.TestFile.storage_path)
+            .filter(models.TestFile.storage_path.in_(unique)).all()}
+    return [path for path in unique if path.strip().lower() not in used]
 
 
 def delete_file(db: Session, obj: models.TestFile) -> FileRemoval:
@@ -285,5 +287,12 @@ def delete_file_category(db: Session, obj: models.FileCategory) -> None:
     if used:
         scope = "或它的子分类" if descendants else ""
         raise ResourceInUseError(f"分类「{obj.name}」{scope}里还有 {used} 个文件，请先把这些文件移走或删除")
-    db.delete(obj)
+    # 两条批量语句，不走 ORM 级联：存量里可能有自己指向自己的分类（改动前的接口写得出来），
+    # ORM 级联在环上会报循环依赖。先拆掉父子关系再删，和删除项目里的写法一致
+    ids = [obj.id, *descendants]
+    db.expire_all()                                  # 这些行马上要被删掉：会话里别留着它们的旧状态
+    db.query(models.FileCategory).filter(models.FileCategory.id.in_(ids)) \
+        .update({models.FileCategory.parent_id: None}, synchronize_session=False)
+    db.query(models.FileCategory).filter(models.FileCategory.id.in_(ids)) \
+        .delete(synchronize_session=False)
     db.commit()

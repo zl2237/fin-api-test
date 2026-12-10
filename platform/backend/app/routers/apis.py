@@ -12,7 +12,7 @@ from .. import crud, models, schemas
 from ..auth import get_current_user
 from ..database import get_db
 from ..engine.curl_parser import parse_curl_to_previews
-from ..engine.har_parser import HarShapeError, parse_har_to_previews, previews_to_api_create
+from ..engine.har_parser import API_NAME_MAX, HarShapeError, parse_har_to_previews, previews_to_api_create
 from ..services.contract_sync import api_contract_impact, sync_api_contract
 from ..services.request_sender import send_request
 from ..services.spec_parser import SpecShapeError, extract_fields_from_spec, kind_of, path_to_code, unique_code
@@ -360,6 +360,8 @@ def import_apis(data: schemas.ApiImportRequest, db: Session = Depends(get_db), u
         return code in used_codes or bool(crud.get_api_by_code(db, code))
 
     for path, methods in paths.items():
+        if str(path).startswith("x-"):        # 规范允许的扩展键（x- 开头，值可以是任意类型），不是路径
+            continue
         if not isinstance(methods, dict):
             raise _bad_spec(f"路径 {path} 的内容应是对象（方法 → 操作），实际是{kind_of(methods)}")
         for method, info in methods.items():
@@ -370,7 +372,8 @@ def import_apis(data: schemas.ApiImportRequest, db: Session = Depends(get_db), u
             if not isinstance(info, dict):
                 raise _bad_spec(f"{where} 应是对象，实际是{kind_of(info)}")
             # 接口名：优先 summary，其次 operationId，最后 path
-            name = _text_of(info.get("summary") or info.get("operationId") or path)
+            # 接口名取自 summary / operationId / 路径：截到列宽（100）。超长时整批拒绝的话，用户改不了文档
+            name = _text_of(info.get("summary") or info.get("operationId") or path)[:API_NAME_MAX]
             # 编码冲突处理：占用者是同一接口（重复导入）→ 跳过；
             # 是不同接口（前缀不同、尾部相同的路径）→ 改名导入：
             # - operationId 生成的编码是显式标识，冲突时加数字后缀
@@ -428,7 +431,11 @@ def import_apis(data: schemas.ApiImportRequest, db: Session = Depends(get_db), u
 
 
 def _previews_to_api_create(data, occupied):
-    """勾选的预览项 → 待创建的接口数据。名称超长这类校验不过的回 400，说清是哪一个接口（此前是 500）"""
+    """勾选的预览项 → 待创建的接口数据。校验不过的回 400，说清是哪一个接口（此前是 500）"""
+    too_long = next((preview for preview in data.previews if len(preview.name or "") > API_NAME_MAX), None)
+    if too_long is not None:
+        raise HTTPException(400, f"{too_long.method} {too_long.path} 的名称超过 {API_NAME_MAX} 个字符"
+                                 f"（「{too_long.name[:20]}…」），在预览表里改短后再导入；这一批都没有导入")
     try:
         return previews_to_api_create([preview.model_dump(by_alias=True) for preview in data.previews],
                                      data.project_id, data.group_id, occupied)
@@ -558,7 +565,9 @@ def import_fields_from_swagger(
 
     spec = data.spec or {}
     is_v3 = "openapi" in spec
-    paths = spec.get("paths", {}) or {}
+    paths = spec.get("paths") or {}
+    if not isinstance(paths, dict):
+        raise _bad_spec(f"paths 应是对象（路径 → 方法 → 操作），实际是{kind_of(paths)}")
 
     # 用 method + path 定位 spec 中的 operation（支持大小写、前导斜杠差异）
     target_method = (data.method or api.method).upper()
@@ -590,8 +599,12 @@ def import_fields_from_swagger(
             fields=[],
         )
 
-    fields, _is_array_body = extract_fields_from_spec(matched_info, spec, is_v3)
-    summary = matched_info.get("summary") or matched_info.get("operationId") or matched_path
+    try:
+        fields, _is_array_body = extract_fields_from_spec(matched_info, spec, is_v3)
+    except SpecShapeError as e:
+        # 和 /import 同口径：说清是哪里不对。此前这里没接住——文档形状不对是 500
+        raise _bad_spec(f"路径 {matched_path} 的 {matched_method}：{e}")
+    summary = _text_of(matched_info.get("summary") or matched_info.get("operationId") or matched_path)
     return schemas.ApiImportFieldsResponse(
         matched=True,
         method=matched_method or "",

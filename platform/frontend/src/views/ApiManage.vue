@@ -337,7 +337,7 @@
                 </el-table-column>
                 <el-table-column label="名称" min-width="160">
                   <template #default="{ row }">
-                    <el-input v-model="row.name" size="small" placeholder="接口名称，可直接修改" />
+                    <el-input v-model="row.name" size="small" maxlength="100" placeholder="接口名称，可直接修改" />
                   </template>
                 </el-table-column>
                 <el-table-column label="路径" prop="path" min-width="200" show-overflow-tooltip />
@@ -405,7 +405,7 @@
                 </el-table-column>
                 <el-table-column label="名称" min-width="160">
                   <template #default="{ row }">
-                    <el-input v-model="row.name" size="small" placeholder="接口名称，可直接修改" />
+                    <el-input v-model="row.name" size="small" maxlength="100" placeholder="接口名称，可直接修改" />
                   </template>
                 </el-table-column>
                 <el-table-column label="路径" prop="path" min-width="200" show-overflow-tooltip />

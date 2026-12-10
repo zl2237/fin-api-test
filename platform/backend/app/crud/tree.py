@@ -5,11 +5,16 @@ from ..core.errors import AppError
 
 
 def descendant_ids(db: Session, model, node_id: int) -> list[int]:
-    """这个节点的全部后代 id（不含自己），一层一层往下查"""
+    """这个节点的全部后代 id（不含自己），一层一层往下查。
+    见过的不再往下查：存量里可能有环（自己指向自己、两个节点互为上级——改动前的接口写得出来），
+    不设防的话会一直查下去，请求永远不返回"""
     ids: list[int] = []
+    seen = {node_id}
     frontier = [node_id]
     while frontier:
-        frontier = [i for (i,) in db.query(model.id).filter(model.parent_id.in_(frontier)).all()]
+        frontier = [i for (i,) in db.query(model.id).filter(model.parent_id.in_(frontier)).all()
+                    if i not in seen]
+        seen.update(frontier)
         ids += frontier
     return ids
 

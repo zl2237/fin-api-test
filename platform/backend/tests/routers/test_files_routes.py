@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from app import crud, models
 from app.routers import files as files_router
 from app.services import file_helpers
+from app.crud.tree import descendant_ids
 from app.services.file_helpers import build_storage_path
 
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
@@ -955,6 +956,32 @@ class TestCategories:
         created = client.post("/api/file-categories",
                               json={"project_id": project_id, "name": "新", "parent_id": foreign})
         assert (created.status_code, created.json()["detail"]) == (400, "父分类不属于同一个项目")
+
+    def test_a_tree_with_a_cycle_left_by_the_old_api_neither_hangs_nor_breaks(self, app_client, project_id):
+        """改动前的接口允许把分类设成自己的上级、让两个分类互为上级。存量里留着这种行时：
+        找后代不能一层层无限往下查（请求会一直挂着，占着线程和连接）；这种分类要能挪出来、能删"""
+        client = app_client.client
+        with app_client.factory() as db:
+            self_parent = models.FileCategory(project_id=project_id, name="自指")
+            first = models.FileCategory(project_id=project_id, name="甲")
+            db.add_all([self_parent, first])
+            db.flush()
+            second = models.FileCategory(project_id=project_id, name="乙", parent_id=first.id)
+            db.add(second)
+            db.flush()
+            self_parent.parent_id, first.parent_id = self_parent.id, second.id       # 自指；甲 ↔ 乙
+            db.commit()
+            self_id, first_id, second_id = self_parent.id, first.id, second.id
+            assert descendant_ids(db, models.FileCategory, self_id) == []
+            assert descendant_ids(db, models.FileCategory, first_id) == [second_id]
+
+        normal = _create_category(client, project_id, "正常")["id"]
+        moved = client.put(f"/api/file-categories/{first_id}", json={"parent_id": normal})
+        assert moved.status_code == 200 and moved.json()["parent_id"] == normal
+        assert client.delete(f"/api/file-categories/{self_id}").status_code == 200
+        assert client.delete(f"/api/file-categories/{first_id}").status_code == 200      # 连同环上的「乙」
+
+        assert _category_ids(app_client) == [normal]
 
     def test_a_category_that_still_has_files_cannot_be_deleted(self, app_client, project_id, storage):
         """分类（含子分类）里还有文件：拒绝，文件记录和物理文件都原样留着。此前删分类连带删掉文件记录，

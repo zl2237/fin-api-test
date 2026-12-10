@@ -232,8 +232,12 @@ class TestDataValueErrors:
         ("(1230, \"Field 'x' doesn't have a default value\")", None),
         ("(1171, \"Primary key can't be NULL\")", None),
         ("", None),
-        # 错误号只在开头的形态「(号,」里才算数
+        # 错误号只在开头的形态「(号,」里才算数：值里恰好出现的「(1406,」不会被当成错误号
+        ("(1366, \"Incorrect integer value: '(1406,' for column 'sort_order' at row 1\")", "value_out_of_range"),
+        ("(1292, \"Truncated incorrect DOUBLE value: '(1406, blah'\")", None),
         ("(1406x, \"nothing here\" )", None),
+        # 整个异常对象转成字符串时前面带一层驱动的类名
+        ("(pymysql.err.DataError) (1406, \"Data too long for column 'name' at row 1\")", "value_too_long"),
     ])
     def test_classification_of_value_errors(self, message, expected):
         outcome = classify_data_error(Exception(message))

@@ -147,6 +147,27 @@ def _type_name(value: Any) -> str:
     return value if isinstance(value, str) else "string"
 
 
+LABEL_MAX = 100      # api_fields.label 的列宽
+
+
+def _text(value: Any) -> str:
+    """文档里的文本项：不是字符串的（数字、对象）转成字符串，不让它一路炸到 500"""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def _label(*candidates: Any) -> str:
+    """字段的中文名：取第一个非空的候选，转成文本、截到列宽。它直接取自文档里的 description，
+    正常的 OpenAPI 里超过 100 字符的很常见——原样入库的话，MySQL 严格模式下整批导入失败，
+    而用户改不了文档（全文留在备注里）"""
+    for candidate in candidates:
+        text = _text(candidate).strip()
+        if text:
+            return text[:LABEL_MAX]
+    return ""
+
+
 def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
     """从 OpenAPI/Swagger 操作定义中提取字段：
     1. parameters（query/path/cookie/formData，跳过 header）→ 有默认值才导入
@@ -200,12 +221,10 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
         # 只导入有默认值的参数
         if not coerced:
             continue
-        description = param.get("description", "") or ""
-        if not isinstance(description, str):
-            description = str(description)
+        description = _text(param.get("description"))
         fields.append(schemas.ApiFieldIn(
             key=name,
-            label=description or param.get("title", ""),
+            label=_label(description, param.get("title")),
             field_type=field_type,
             required=bool(param.get("required", False)),
             default_value=coerced,
@@ -265,9 +284,16 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
         for key, prop in properties.items():
             if key in seen_keys:
                 continue
+            if prop is True:                       # OpenAPI 3.1 的布尔 schema：true 表示什么类型都行
+                prop = {}
+            if prop is False:                      # false 表示这个属性不该出现
+                continue
+            if not isinstance(prop, dict):
+                raise SpecShapeError(f"属性 {key} 应是对象，实际是{kind_of(prop)}")
             if "$ref" in prop:
                 prop = resolve_ref(prop["$ref"], spec)
-            field_type = swagger_type_to_field_type(prop.get("type", "string"))
+            # 3.1 的可空类型写法是列表（["string", "null"]）：和参数一样先取第一个
+            field_type = swagger_type_to_field_type(_type_name(prop.get("type", "string")))
             # 默认值：property 自身 > schema 顶层 example[key] > media type example[key]
             default_value = pick_default_value(prop)
             if default_value == "" and key in schema_example:
@@ -277,14 +303,14 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
             coerced = coerce_default(default_value, field_type)
             # body 字段是请求体核心结构，无论是否有默认值都导入（默认值可空）；
             # query/path 等参数才适用"有默认值才导入"规则
-            description = prop.get("description", "") or prop.get("title", "") or ""
+            description = _text(prop.get("description"))
             fields.append(schemas.ApiFieldIn(
                 key=key,
-                label=description,
+                label=_label(description, prop.get("title")),
                 field_type=field_type,
                 required=key in required_keys,
                 default_value=coerced,
-                remark=prop.get("description", ""),
+                remark=description,
                 sort_order=sort_order,
             ))
             seen_keys.add(key)

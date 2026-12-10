@@ -102,7 +102,9 @@ def unfinished_executions(db: Session, *, case_ids: Sequence[int] = (),
     return (db.query(models.ExecutionRecord)
             .filter(or_(*conds),
                     models.ExecutionRecord.status.in_(ACTIVE_STATUSES),
-                    models.ExecutionRecord.started_at >= cutoff)
+                    # 没有开始时间的未结束记录（脏数据）同样算没结束：不能因为比不出先后就放行
+                    or_(models.ExecutionRecord.started_at.is_(None),
+                        models.ExecutionRecord.started_at >= cutoff))
             .order_by(models.ExecutionRecord.id.desc())
             .all())
 
