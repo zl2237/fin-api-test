@@ -41,6 +41,8 @@ from .extractor import Extractor, is_extract_error, soften_optional_extracts
 from .prepare_request import prepare_request
 from .report_context import iter_replay_paths
 from .topo import topo_order
+from . import waits
+from .waits import Cancellation
 
 # 失败尝试快照的响应体截断上限（字符）：保留可读原文供排查，防大列表响应随重试次数膨胀
 _RETRY_SNAPSHOT_LIMIT = 2000
@@ -77,7 +79,8 @@ class DagExecutor:
                  dataset_row: dict[str, Any] | None = None,
                  suppress_notify: bool = False,
                  start_node: str | None = None,
-                 context_seed: dict[str, Any] | None = None):
+                 context_seed: dict[str, Any] | None = None,
+                 cancellation: Cancellation | None = None):
         self.db = db
         self.case = case
         self.env = env
@@ -107,6 +110,9 @@ class DagExecutor:
         self.start_node = start_node
         self.context_seed = context_seed or None
         self._resume_mode = start_node is not None
+        # 取消信号的读取端：由执行主管注入（进程内，等待也能被打断）。不注入时退回查库里的
+        # 终止标志——退路的旧线程池、单元测试走这条
+        self._cancellation = cancellation
         # 节点配置/接口定义预载缓存（execute() 起跑时一次性加载，消执行期
         # 每节点 2 次查询的 N+1）。None = 未预载（直接调 _execute_node 的测试
         # 替身路径），此时逐节点查库，与旧行为一致
@@ -200,6 +206,20 @@ class DagExecutor:
                   .filter(models.ExecutionRecord.id == execution_id).scalar())
         return bool(status == "terminated")
 
+    def _signalled(self) -> str | None:
+        """只看进程内的取消信号（不查库）：有信号通道时才有值。"""
+        return self._cancellation.reason() if self._cancellation is not None else None
+
+    def _stop_reason(self, record: models.ExecutionRecord) -> str | None:
+        """这条执行被要求停下了吗：返回原因（写进摘要），没有返回 None。
+        有进程内的取消信号就看它——不用查库，等待重试的途中也能知道；没有信号通道时退回查库里的终止标志。"""
+        signalled = self._signalled()
+        if signalled is not None:
+            return signalled
+        if self._cancellation is not None:
+            return None
+        return "手动终止" if self._terminated(record.id) else None
+
     def execute(self) -> models.ExecutionRecord:
         if self._precreated_record is not None:
             # 并发执行：复用外部已创建的 record（已在请求线程中落库）
@@ -215,6 +235,8 @@ class DagExecutor:
         # 耗时口径：started_at 取真正开始执行的时刻，而非批量提交时创建 record 的
         # 时刻——排队等待不计入用例耗时（报告/通知的 duration = ended_at - started_at）
         record.started_at = datetime.now()
+        # 取消信号绑到本线程：执行里的等待（重试间隔、节点间等待）由此可以被打断（见 engine/waits.py）
+        waits.bind(self._cancellation)
 
         # 断点续跑 seed 已在 ExecutionContext 构造时注入 __resume__ 命名空间
 
@@ -261,13 +283,14 @@ class DagExecutor:
                 total_passed = start_idx
 
             terminated = False
+            stop_reason = None
             for idx, node_id in enumerate(order):
                 if idx < start_idx:
                     continue  # 续跑前缀：已成功，跳过
-                # 手动终止检查点：terminate API 已提交 terminated（每步后 sink
-                # commit 开新事务，此查询能读到外部提交）→ 剩余节点并入 leftover
-                # 同口径统计，最终保留 terminated 状态不被汇总覆盖
-                if self._terminated(record.id):
+                # 取消检查点：这条执行被要求停下（终止接口已把记录标成 terminated）→ 剩余节点
+                # 并入 leftover，同口径统计；汇总经带条件的写入落库，不会盖掉 terminated 和它的原因
+                stop_reason = self._stop_reason(record)
+                if stop_reason:
                     terminated = True
                     leftover = leftover + order[idx:]
                     break
@@ -281,11 +304,19 @@ class DagExecutor:
                     # 默认失败即停止：后续节点未执行，并入 leftover（与环节点同口径：
                     # 计入失败总数、不落步骤记录，通知里展示"未执行：N 个节点"）
                     leftover = leftover + order[idx + 1:]
+                if not step_passed:
+                    # 失败是因为这条执行被取消了（等重试时收到信号）：按终止收尾，不算执行失败
+                    stop_reason = self._signalled()
+                    terminated = stop_reason is not None
                     break
                 # 节点间等待：当前节点成功且仍有后续节点时，按配置等待若干毫秒，
-                # 给后端处理事务/数据落库留出时间，避免下游接口读到未提交数据
-                if step_passed and idx < len(order) - 1 and wait_ms and wait_ms > 0:
-                    time.sleep(wait_ms / 1000.0)
+                # 给后端处理事务/数据落库留出时间，避免下游接口读到未提交数据。
+                # 等待期间被取消就不再往下走
+                if idx < len(order) - 1 and wait_ms and wait_ms > 0 and waits.pause(wait_ms / 1000.0):
+                    terminated = True
+                    stop_reason = self._signalled() or "手动终止"
+                    leftover = leftover + order[idx + 1:]         # 等待被取消打断：后面的不跑了
+                    break
 
             if leftover:
                 # 未执行的节点计入失败统计但不落步骤记录
@@ -295,7 +326,7 @@ class DagExecutor:
                 record.status = "terminated"
                 record.summary = {
                     "total": total_passed + total_failed, "passed": total_passed,
-                    "failed": total_failed, "leftover": leftover, "error": "手动终止",
+                    "failed": total_failed, "leftover": leftover, "error": stop_reason,
                 }
             else:
                 record.status = "failed" if total_failed > 0 else "success"
@@ -314,6 +345,7 @@ class DagExecutor:
             if self._contract_gaps:
                 record.summary["contract_gaps"] = self._contract_gaps
         finally:
+            waits.release()     # 取消信号随这条执行结束解绑（线程不复用，留着也只是脏状态）
             record.ended_at = datetime.now()
             self._finalize(record)
             # 用例列表「最近执行」回写（统计列，失败静默不影响收尾）
@@ -694,7 +726,9 @@ class DagExecutor:
         cipher_box: dict[str, Any] = {}
         for attempt in range(retry_limit + 1):
             if attempt:
-                time.sleep(retry_interval)
+                # 等重试间隔时被取消：不再重发，按上一次的失败结果收尾
+                if waits.pause(retry_interval):
+                    break
                 retry_count = attempt
             attempt_start = time.time()
             # 2. 发送请求（file_fields 非空时走 multipart 通道）

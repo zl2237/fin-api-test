@@ -24,11 +24,11 @@ class Gate:
         self._release = threading.Event()
         self._started = threading.Semaphore(0)
 
-    def __call__(self, execution_id, case_id, env_id, dataset_row):
-        self.started.append(execution_id)
+    def __call__(self, spec):
+        self.started.append(spec.execution_id)
         self._started.release()
         self._release.wait(10)
-        self.finished.append(execution_id)
+        self.finished.append(spec.execution_id)
 
     def wait_started(self, count, timeout=5):
         """等到 count 个执行开跑（否则失败，不 hang）"""
@@ -90,7 +90,7 @@ class TestQueueing:
     def test_one_by_one_is_strictly_in_order(self):
         """线程上限 1：前一条结束，下一条才开始，顺序就是提交顺序"""
         calls = []
-        supervisor = ExecutionSupervisor(max_workers=1, max_queue=9, run=lambda *a: calls.append(a[0]))
+        supervisor = ExecutionSupervisor(max_workers=1, max_queue=9, run=lambda spec: calls.append(spec.execution_id))
         supervisor.submit([_spec(i) for i in range(1, 6)], concurrency=1)
         gate = Gate()
         assert gate.wait_until(lambda: len(calls) == 5)     # 等全部跑完（停机会取消还在排队的，不能用它等）
@@ -313,8 +313,8 @@ class TestRobustness:
         calls = []
         gate, supervisor = rig
 
-        def run(execution_id, *_):
-            calls.append(execution_id)
+        def run(spec):
+            calls.append(spec.execution_id)
             raise RuntimeError("boom")
 
         supervisor._run = run

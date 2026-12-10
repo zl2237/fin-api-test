@@ -373,6 +373,9 @@ class ExecutionRecord(Base):
     plan_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True,
                           comment="执行方案来源：非空表示由方案（一键/方案定时/方案成员）触发，"
                                   "指向 execution_plans.id；纯溯源编号无外键，方案可删、执行历史存活")
+    plan_run_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True,
+                          comment="方案运行标识：同一次「执行方案」产生的记录相同；终止成员时只连带这一次运行"
+                                  "（NULL=该列上线之前的记录，按方案整体算）")
     orchestration_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True,
                                 comment="编排结构指纹（执行时快照：节点/边/接口绑定，不含参数配置）；"
                                         "续跑前重算比对，结构变了拒绝续跑；旧报告 NULL=不可续跑")

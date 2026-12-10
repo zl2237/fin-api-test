@@ -14,12 +14,39 @@ from ..core.settings import settings
 from ..engine import runner
 from ..engine.runner import DEFAULT_CONCURRENCY, ExecutionSpec
 from ..models import ExecutionRecord
+from .cancel import CancelRegistry
 from .supervisor import ExecutionSupervisor, QueueFull
 
 logger = logging.getLogger(__name__)
 
 _supervisor: ExecutionSupervisor | None = None
 _lock = threading.Lock()
+# 取消信号的登记表：终止接口往里记，执行线程（经 engine/waits）读
+_cancels = CancelRegistry()
+
+
+def _run_spec(spec: ExecutionSpec) -> None:
+    """执行主管起线程后跑的那一条：把取消信号的读取端交给执行线程，收尾后从登记表摘掉。"""
+    cancellation = _cancels.bind(spec.execution_id)
+    try:
+        runner.run_execution_background(spec.execution_id, spec.case_id, spec.env_id, spec.dataset_row,
+                                       spec.resume, cancellation)
+    finally:
+        _cancels.forget((spec.execution_id,))
+
+
+def cancel_executions(reasons: dict[int, str]) -> list[int]:
+    """终止接口用：给还在执行主管手里的执行发取消信号，返回其中的 id。
+
+    不在主管手里的（已从队列里摘掉、或早已跑完）不用发——发了也没人读，登记表还会一直留着。
+    主管关着时没有信号通道：执行线程退回查库里的终止标志。"""
+    if not settings.execution_supervisor or not reasons:
+        return []
+    in_flight = get_supervisor().in_flight_ids()
+    for execution_id, reason in reasons.items():
+        if execution_id in in_flight:
+            _cancels.cancel(execution_id, reason)
+    return [execution_id for execution_id in reasons if execution_id in in_flight]
 
 
 def _mark_unstartable(spec: ExecutionSpec, error: BaseException) -> None:
@@ -53,7 +80,8 @@ def get_supervisor() -> ExecutionSupervisor:
                 _supervisor = ExecutionSupervisor(
                     max_workers=settings.max_concurrent_executions,
                     max_queue=settings.max_execution_queue,
-                    run=lambda *args: runner.run_execution_background(*args),   # 调用时才取，测试可替换
+                    # 调用时才取 runner 里的函数：测试可以替换
+                    run=_run_spec,
                     failed=_mark_unstartable,
                 )
     return _supervisor

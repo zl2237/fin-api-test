@@ -166,7 +166,8 @@ class TestExecuteSingleCase:
         specs, concurrency = launches[0]
         assert concurrency == 4  # 缺省并发
         assert [asdict(s) for s in specs] == [
-            {"execution_id": record["id"], "case_id": world.b_id, "env_id": world.env_id, "dataset_row": ROW}]
+            {"execution_id": record["id"], "case_id": world.b_id, "env_id": world.env_id, "dataset_row": ROW,
+             "resume": None}]
 
     def test_the_bound_environment_wins_over_the_one_in_the_request(self, app_client, world, launches):
         """请求里的 env_id 已废止（环境是用例属性）：即使给了别的环境，也用用例绑定的那个"""
@@ -926,30 +927,49 @@ def _seed_failed_report(db, *, statuses=("success", "failed")):
 
 
 @pytest.fixture()
-def threads(monkeypatch):
-    """续跑的后台线程换成替身：只记下要跑的目标函数，不起线程"""
-    started = []
+def resume_launches(monkeypatch):
+    """续跑不再自己起线程，而是交给执行主管：截断「提交」这一步，只记下提交的 specs
+    （队列放不放得下的检查照常走）。线程要做的事由 _run_thread 同步跑一遍"""
+    submitted = []
+    monkeypatch.setattr(replay_service, "submit_batch_execution",
+                        lambda specs, concurrency=4: submitted.append((list(specs), concurrency)))
+    return submitted
 
-    class _Thread:
-        def __init__(self, target, daemon=False, name=None):
-            self.target, self.daemon, self.name = target, daemon, name
 
-        def start(self):
-            started.append(self)
+def _run_thread(spec):
+    """把执行线程要做的事在这里同步跑一遍（走真实的执行入口；执行器由各测试换成记录器）"""
+    runner.run_execution_background(spec.execution_id, spec.case_id, spec.env_id, spec.dataset_row, spec.resume)
 
-    monkeypatch.setattr(replay_service, "threading", SimpleNamespace(Thread=_Thread))
-    return started
+
+@pytest.fixture()
+def executor(monkeypatch):
+    """执行器替身：只记下拿到的参数（后台线程的会话随即关闭，这里只留标量）"""
+    seen = []
+
+    def fake_executor(_db, _case, _env, **kwargs):
+        seen.append({**kwargs, "execution_id": kwargs["execution_record"].id})
+        return SimpleNamespace(execute=lambda: None)     # 不收尾：记录停在执行中
+
+    monkeypatch.setattr(runner, "DagExecutor", fake_executor)
+    return seen
+
+
+def _only_launch(resume_launches):
+    assert len(resume_launches) == 1                       # 一条执行、一次提交
+    (specs, concurrency), = resume_launches
+    assert concurrency == 1 and len(specs) == 1
+    return specs[0]
 
 
 class TestResumeExecution:
-    def test_unknown_record_is_404(self, app_client, threads):
+    def test_unknown_record_is_404(self, app_client, resume_launches):
         response = app_client.client.post(RESUME.format(999))
 
         assert response.status_code == 404
         assert response.json() == {"detail": "执行记录不存在: 999"}
-        assert threads == []
+        assert resume_launches == []
 
-    def test_only_failed_reports_can_be_resumed(self, app_client, threads):
+    def test_only_failed_reports_can_be_resumed(self, app_client, resume_launches):
         with app_client.factory() as db:
             refs = _seed_failed_report(db)
             db.get(models.ExecutionRecord, refs.record_id).status = "success"
@@ -959,10 +979,10 @@ class TestResumeExecution:
 
         assert response.status_code == 400
         assert response.json() == {"detail": "仅失败或已中断的报告可续跑（当前状态: success），成功/执行中请直接执行"}
-        assert threads == []
+        assert resume_launches == []
 
     @pytest.mark.parametrize("status", ["running", "queued"])
-    def test_unfinished_reports_cannot_be_resumed(self, app_client, threads, status):
+    def test_unfinished_reports_cannot_be_resumed(self, app_client, resume_launches, status):
         with app_client.factory() as db:
             refs = _seed_failed_report(db)
             db.get(models.ExecutionRecord, refs.record_id).status = status
@@ -972,9 +992,9 @@ class TestResumeExecution:
 
         assert response.status_code == 400
         assert "仅失败或已中断的报告可续跑" in response.json()["detail"]
-        assert threads == []
+        assert resume_launches == []
 
-    def test_report_from_before_the_feature_is_rejected(self, app_client, threads):
+    def test_report_from_before_the_feature_is_rejected(self, app_client, resume_launches):
         with app_client.factory() as db:
             refs = _seed_failed_report(db)
             db.get(models.ExecutionRecord, refs.record_id).orchestration_fingerprint = None
@@ -985,7 +1005,7 @@ class TestResumeExecution:
         assert response.status_code == 400
         assert response.json() == {"detail": "该报告产生于续跑功能上线前（无编排指纹），请重新执行一次后再续跑"}
 
-    def test_structure_changed_since_the_report_is_rejected(self, app_client, threads):
+    def test_structure_changed_since_the_report_is_rejected(self, app_client, resume_launches):
         with app_client.factory() as db:
             refs = _seed_failed_report(db)
             db.get(models.TestCase, refs.case_id).dag_config = {  # 报告之后加了节点
@@ -999,7 +1019,7 @@ class TestResumeExecution:
         with app_client.factory() as db:
             assert db.get(models.ExecutionRecord, refs.record_id).status == "failed"  # 被拒不改状态
 
-    def test_report_without_environment_information_is_rejected(self, app_client, threads):
+    def test_report_without_environment_information_is_rejected(self, app_client, resume_launches):
         with app_client.factory() as db:
             refs = _seed_failed_report(db)
             db.get(models.ExecutionRecord, refs.record_id).env_id = None
@@ -1010,7 +1030,7 @@ class TestResumeExecution:
         assert response.status_code == 400
         assert response.json() == {"detail": "记录缺少环境信息，无法续跑"}
 
-    def test_report_without_a_dataset_is_rejected(self, app_client, threads):
+    def test_report_without_a_dataset_is_rejected(self, app_client, resume_launches):
         with app_client.factory() as db:
             refs = _seed_failed_report(db)
             db.get(models.ExecutionRecord, refs.record_id).dataset_id = None
@@ -1021,7 +1041,7 @@ class TestResumeExecution:
         assert response.status_code == 400
         assert response.json() == {"detail": "原执行未绑定数据集（或数据集已无数据行），续跑需绑定数据集，请重新执行"}
 
-    def test_report_with_nothing_left_to_run_is_rejected(self, app_client, threads):
+    def test_report_with_nothing_left_to_run_is_rejected(self, app_client, resume_launches):
         with app_client.factory() as db:
             refs = _seed_failed_report(db, statuses=("success", "success"))  # 无失败节点、摘要里也没有未执行节点
 
@@ -1029,47 +1049,40 @@ class TestResumeExecution:
 
         assert response.status_code == 400
         assert response.json() == {"detail": "报告中无可续跑的失败节点（异常中断且无未执行节点），请重新执行"}
+        assert resume_launches == []
 
-    def test_marks_the_record_running_and_resumes_from_the_first_failed_node(
-            self, app_client, threads, monkeypatch):
-        executors = []
-
-        def fake_executor(_db, _case, _env, **kwargs):
-            # 后台线程的会话随即关闭：这里只留标量，不留 ORM 对象
-            executors.append({**kwargs, "execution_id": kwargs["execution_record"].id})
-
-        monkeypatch.setattr(replay_service, "DagExecutor", fake_executor)
+    def test_marks_the_record_queued_and_resumes_from_the_first_failed_node(self, app_client, resume_launches, executor):
+        """续跑和普通执行走同一条路：交给执行主管，先排队、真正开跑才变执行中（此前自己起线程，
+        不计入并发上限，停机时也不在等待之列）"""
         with app_client.factory() as db:
             refs = _seed_failed_report(db)
 
         response = app_client.client.post(RESUME.format(refs.record_id))
 
         assert response.status_code == 200, response.text
-        assert response.json()["status"] == "running"  # 前端轮询立即感知
-        with app_client.factory() as db:
-            assert db.get(models.ExecutionRecord, refs.record_id).status == "running"
+        assert response.json()["status"] == "queued"
+        spec = _only_launch(resume_launches)
+        assert (spec.execution_id, spec.case_id, spec.env_id) == (refs.record_id, refs.case_id, refs.env_id)
+        assert spec.dataset_row == ROW and spec.resume["start_node"] == "n2"
         assert _op_logs(app_client, "execute", "case") == [
             (refs.case_id, f"resume execution#{refs.record_id} from node n2", "tester")]
-        assert [(t.name, t.daemon) for t in threads] == [(f"resume-{refs.record_id}", True)]
 
-        threads[0].target()  # 后台线程要做的事在这里同步跑一遍（执行器已换成记录器）
+        _run_thread(spec)   # 执行线程要做的事在这里同步跑一遍（执行器已换成记录器）
 
-        assert len(executors) == 1
-        assert (executors[0]["start_node"], executors[0]["suppress_notify"]) == ("n2", True)  # 跳过已成功的 n1
-        assert executors[0]["dataset_row"] == ROW  # 数据集取当前行
-        assert executors[0]["execution_id"] == refs.record_id
-
+        assert len(executor) == 1
+        assert (executor[0]["start_node"], executor[0]["suppress_notify"]) == ("n2", True)  # 跳过已成功的 n1
+        assert executor[0]["dataset_row"] == ROW   # 数据集取当前行
+        assert executor[0]["execution_id"] == refs.record_id
+        with app_client.factory() as db:
+            assert db.get(models.ExecutionRecord, refs.record_id).status == "running"   # 真正开跑了
 
     def test_an_interrupted_report_resumes_from_the_first_node_that_never_ran(
-            self, app_client, threads, monkeypatch):
-        """多步用例跑到一半被打断（发版、重启）：已落库的步骤都是成功的。停机流程在中断时补算了
-        「跑到哪了」，续跑从第一个没跑的节点起。此前摘要里只有原因，这一步回 400——
-        而界面、文档都写着「可断点续跑」"""
+            self, app_client, resume_launches, executor, monkeypatch):
+        """多步用例跑到一半被打断（发版、重启）：已落库的步骤都是成功的，摘要里有停机时补算的
+        「跑到哪了」，续跑从第一个没跑的节点起"""
         from app import main as app_main
         from app.crud import executions as exec_domain
 
-        executors = []
-        monkeypatch.setattr(replay_service, "DagExecutor", lambda _db, _case, _env, **kw: executors.append(kw))
         with app_client.factory() as db:
             refs = _seed_failed_report(db, statuses=("success",))     # 只有 n1 落了库：n2 还没跑
             record = db.get(models.ExecutionRecord, refs.record_id)
@@ -1078,17 +1091,86 @@ class TestResumeExecution:
             assert exec_domain.interrupt_executions(
                 db, [record.id], running=exec_domain.STOPPED_WHILE_RUNNING,
                 queued=exec_domain.STOPPED_IN_QUEUE, summarize=app_main._progress_of) == 1
-            db.expire_all()
-            assert db.get(models.ExecutionRecord, refs.record_id).summary == {
-                "error": exec_domain.STOPPED_WHILE_RUNNING, "total": 2, "passed": 1, "failed": 1, "leftover": ["n2"]}
 
         response = app_client.client.post(RESUME.format(refs.record_id))
 
         assert response.status_code == 200, response.text
-        threads[0].target()   # 后台线程要做的事在这里同步跑一遍（执行器已换成记录器）
-        assert (executors[0]["start_node"], executors[0]["suppress_notify"]) == ("n2", True)
-        assert _op_logs(app_client, "execute", "case") == [
-            (refs.case_id, f"resume execution#{refs.record_id} from node n2", "tester")]
+        spec = _only_launch(resume_launches)
+        assert spec.resume["start_node"] == "n2"
+        _run_thread(spec)
+        assert executor[0]["start_node"] == "n2"
+
+    def test_a_full_queue_is_a_429_and_leaves_the_report_as_it_was(self, app_client, resume_launches, monkeypatch):
+        """执行队列放不下：回 429，记录还是原来的样子（没被改成排队中），什么都没提交"""
+        supervisor = launch.get_supervisor()
+        monkeypatch.setattr(supervisor, "_max_workers", 0)
+        monkeypatch.setattr(supervisor, "_max_queue", 0)
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 429 and response.json()["code"] == "queue_full"
+        assert resume_launches == []
+        assert _op_logs(app_client, "execute", "case") == []
+        with app_client.factory() as db:
+            assert db.get(models.ExecutionRecord, refs.record_id).status == "failed"
+
+    def test_when_the_queue_is_taken_between_check_and_submit_the_record_is_failed(
+            self, app_client, monkeypatch):
+        """「检查放得下」与「提交」之间队列刚好被占满：记录已经改成排队中，当场收尾成失败——
+        此前自己起线程，起不来时记录永远停在「执行中」"""
+        from app.runtime.supervisor import QueueFull
+
+        def full(specs, concurrency=4):
+            raise QueueFull("执行队列已满（等待中 200 条，上限 200 条）")
+
+        monkeypatch.setattr(replay_service, "submit_batch_execution", full)
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 429 and response.json()["code"] == "queue_full"
+        with app_client.factory() as db:
+            record = db.get(models.ExecutionRecord, refs.record_id)
+            assert record.status == "failed" and record.summary["error"].startswith("执行提交失败")
+            assert db.get(models.TestCase, refs.case_id).last_exec_status == "failed"
+
+    @pytest.mark.parametrize("gone, reason", [("case", "用例不存在"), ("env", "环境不存在")])
+    def test_a_case_or_environment_deleted_meanwhile_fails_the_record(
+            self, app_client, resume_launches, monkeypatch, gone, reason):
+        """点续跑之后、真正开跑之前，用例或环境被删了：记录当场标成失败——
+        此前线程直接返回，记录永远停在「排队中 / 执行中」"""
+        from app import crud
+
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+        assert app_client.client.post(RESUME.format(refs.record_id)).status_code == 200
+        spec = _only_launch(resume_launches)
+        monkeypatch.setattr(crud, "get_testcase" if gone == "case" else "get_environment",
+                            lambda db, _id: None)
+
+        _run_thread(spec)
+
+        with app_client.factory() as db:
+            record = db.get(models.ExecutionRecord, refs.record_id)
+            assert record.status == "failed" and record.summary["error"].startswith(reason)
+
+    def test_the_legacy_mode_starts_right_away(self, app_client, resume_launches, monkeypatch):
+        """执行主管关着（退路）：没有队列可排，记录直接是执行中"""
+        from dataclasses import replace
+
+        legacy = replace(replay_service.settings, execution_supervisor=False)
+        monkeypatch.setattr(replay_service, "settings", legacy)
+        monkeypatch.setattr(launch, "settings", legacy)
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 200 and response.json()["status"] == "running"
+        assert _only_launch(resume_launches).resume["start_node"] == "n2"
 
 
 class TestGetExecution:

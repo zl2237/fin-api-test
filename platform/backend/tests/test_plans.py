@@ -79,12 +79,13 @@ class TestRunPlan:
         """全发射链路打桩：build 按成员返回假 plan 并记下每个成员的参数，commit 记录 (plans, concurrency)"""
         built, committed = [], []
 
-        def fake_build(db, user_id, members, *, concurrency, trigger_type, plan_id):
+        def fake_build(db, user_id, members, *, concurrency, trigger_type, plan_id, plan_run_id):
             plans = []
             for member in members:
                 rec = SimpleNamespace(id=100 + len(built), case_id=member.case.id)
                 built.append({"case_id": member.case.id, "user_id": user_id, "dataset_ids": member.dataset_ids,
-                              "run_count": member.run_count, "trigger_type": trigger_type, "plan_id": plan_id})
+                              "run_count": member.run_count, "trigger_type": trigger_type, "plan_id": plan_id,
+                              "plan_run_id": plan_run_id})
                 plans.append(SimpleNamespace(records=[rec], specs=[SimpleNamespace()]))
             return plans
 

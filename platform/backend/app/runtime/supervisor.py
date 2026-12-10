@@ -13,8 +13,8 @@
 - 停机：stop() 之后不再接单；shutdown() 把还没开跑的立刻交出去标成 interrupted，
   在途的最多等 grace_seconds 秒，到点仍未结束的也交出去标成 interrupted
 
-本模块只管「谁在什么时候跑」，不认识数据库：真正执行一条 spec 的是 run，
-把一批执行标成 interrupted 的是调用方传进来的回调。
+本模块只管「谁在什么时候跑」，不认识数据库：真正执行一条 spec 的是 run（收到整个 spec，
+续跑的起点、取消信号这些随 spec 走），把一批执行标成 interrupted 的是调用方传进来的回调。
 
 每个执行一个守护线程：进程退出不会被还没跑完的执行拖住（ThreadPoolExecutor 的工作线程
 不是守护线程，解释器退出时会等它们跑完）。
@@ -199,7 +199,7 @@ class ExecutionSupervisor:
 
     def _run_one(self, batch: _Batch, spec: Any) -> None:
         try:
-            self._run(spec.execution_id, spec.case_id, spec.env_id, spec.dataset_row)
+            self._run(spec)
         except Exception:
             # run 自己有兜底（把记录标成失败）；走到这里说明兜底也失败了，至少留一行日志
             logger.exception("执行 #%s 的后台线程异常退出", spec.execution_id)

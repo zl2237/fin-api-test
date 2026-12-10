@@ -20,11 +20,11 @@
 （报告页灰显）；注册表仍写 None，下游引用/断言按「无值」自行消化。
 默认 optional 未标记 = 维持硬失败语义，存量用例零变化。
 """
-import time
 from typing import Any
 
 from jsonpath_ng import parse
 
+from . import waits
 from .param_resolver import render_placeholders
 from .variables import ReferenceError, VariableRegistry
 
@@ -125,7 +125,8 @@ class Extractor:
         attempts = 0
         while not rows and attempts < self.retry:
             attempts += 1
-            time.sleep(self.interval)
+            if waits.pause(self.interval):
+                break  # 这条执行被取消：不再重查，按「查询无结果」收尾
             try:
                 rows = self.db_client.query(render_placeholders(sql, registry))
             except Exception:

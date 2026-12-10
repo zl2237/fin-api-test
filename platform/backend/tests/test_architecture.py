@@ -67,7 +67,6 @@ DELAYED_IMPORT_BASELINE = {
     "app/services/execution_launcher.py": 1,
     "app/services/notifier.py": 6,
     "app/services/plan_executor.py": 4,
-    "app/services/replay_service.py": 1,
     "app/services/runtime_service.py": 4,
 }
 
@@ -79,7 +78,6 @@ ORM_WRITE_BASELINE = {
     "app/routers/auth.py": 2,
     "app/routers/datasets.py": 1,
     "app/routers/environments.py": 2,
-    "app/routers/executions.py": 2,
     "app/routers/files.py": 2,
     "app/routers/operation_logs.py": 2,
     "app/routers/plans.py": 12,

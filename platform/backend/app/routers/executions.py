@@ -15,6 +15,7 @@ from ..services.execution_launcher import (
     release_queued,
     resolve_launch_items,
 )
+from ..runtime.launch import cancel_executions
 from ..services import replay_service
 
 router = APIRouter(prefix="/api", tags=["执行"])
@@ -209,47 +210,32 @@ def get_execution(exec_id: int, db: Session = Depends(get_db), user: models.User
 def terminate_execution(exec_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """手动终止执行（排队中或执行中的记录）。
 
-    两类场景统一入口：
-    - 僵尸记录：进程重启致后台线程丢失，记录永远停在 running——直接落 terminated
-    - 活动执行：runner 在节点间检查点感知本状态后提前退出，剩余节点并入未执行统计；
-      方案成员记录终止时连带终止同 plan_id 名下仍在排队 / 执行中的其他成员行
-      （成员 DagExecutor 检查点只看自己的记录状态）
-    - 排队中的记录：轮到它时不再执行；它们占着的队列名额当场释放
+    - 活动执行：执行线程收到取消信号后提前退出——最多再把当前这一个请求跑完，不再进入
+      下一次重试；剩余节点并入未执行统计。排队中的记录轮到它时不再执行，
+      占着的队列名额当场释放
+    - 僵尸记录（进程重启致后台线程丢失）：直接落 terminated
+    - 方案成员：连带终止**同一次**方案运行里其余排队 / 执行中的成员——同一个方案跑了两遍，
+      终止其中一遍不影响另一遍（运行标识上线之前的记录按方案整体算）
+    - 这条执行在处理期间自己跑完了：它的成功 / 失败原样保留，不会被改成已终止
     """
     obj = crud.get_execution(db, exec_id)
     if not obj:
         raise HTTPException(404, "执行记录不存在")
-    if obj.status not in ("running", "queued"):
+    if obj.status not in exec_domain.ACTIVE_STATUSES:
         raise HTTPException(400, "仅排队中或执行中的记录可终止")
-    obj.status = "terminated"
-    obj.ended_at = datetime.now()
-    obj.summary = {**(obj.summary or {}),
-                   "error": f"用户 {user.username} 手动终止"}
-    cascaded = 0
-    cascade_records: list[models.ExecutionRecord] = []
-    if obj.plan_id:
-        # 同方案其余未结束的记录连带终止（含 combo 并行兄弟与 chain 未轮到的成员）
-        for child in (db.query(models.ExecutionRecord)
-                      .filter(models.ExecutionRecord.plan_id == obj.plan_id,
-                              models.ExecutionRecord.id != exec_id,
-                              models.ExecutionRecord.status.in_(("running", "queued"))).all()):
-            child.status = "terminated"
-            child.ended_at = datetime.now()
-            child.summary = {**(child.summary or {}), "error": "方案成员执行被手动终止，连带终止"}
-            cascade_records.append(child)
-            cascaded += 1
-    terminated_ids = [exec_id] + [child.id for child in cascade_records]
-    db.commit()
-    # 排队中被终止的不必再占队列名额：当场摘掉，后面的提交马上放得下（在跑的由执行线程在下一个检查点退出）
-    release_queued(terminated_ids)
-    # 僵尸记录场景执行线程已不在（活动执行的 DagExecutor 终结时会再回写同值，
-    # 幂等无害）；此处兜底保证 terminated 也更新用例「最近执行」列
-    exec_domain.touch_case_last_exec(db, obj)
-    for child in cascade_records:
-        exec_domain.touch_case_last_exec(db, child)
-    db.refresh(obj)
+    reasons = {exec_id: f"用户 {user.username} 手动终止"}
+    for child in exec_domain.plan_run_siblings(db, obj):
+        reasons[child.id] = "方案成员执行被手动终止，连带终止"
+    done = exec_domain.terminate_executions(db, reasons)
+    # 排队中的：从等待队列里摘掉，名额立刻还给后面的提交；在跑的：发取消信号，线程尽快收尾
+    release_queued(done)
+    cancel_executions({execution_id: reasons[execution_id] for execution_id in done})
+    db.expire_all()
+    obj = crud.get_execution(db, exec_id)
+    if obj is None:      # 处理期间记录被清理了
+        raise HTTPException(404, "执行记录不存在")
     crud.fill_audit_names(db, obj)
     crud.fill_exec_names(db, obj)
-    if cascaded:
-        obj.summary = {**(obj.summary or {}), "cascaded": cascaded}
+    if len(done) > 1:
+        obj.summary = {**(obj.summary or {}), "cascaded": len(done) - 1}
     return obj

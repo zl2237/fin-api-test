@@ -8,7 +8,6 @@
 路由层只做参数解析与鉴权；无 HTTP 之外的调用方时本模块不感知路由存在，
 但沿用 HTTPException 表达校验失败（FastAPI 任意层抛出均生效）。
 """
-import threading
 import time
 from copy import deepcopy
 from datetime import datetime
@@ -18,18 +17,20 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from .. import crud, models
-from ..database import SessionLocal
+from ..core.settings import settings
 from ..engine.assertion_engine import AssertionEngine
-from ..engine.dag_executor import DagExecutor
 from ..engine.extractor import Extractor, soften_optional_extracts
 from ..engine.orchestration import collect_node_bindings, compute_structure_fingerprint
 from ..engine.report_context import build_report_context
+from ..engine.runner import ExecutionSpec
 from ..engine.type_coercer import apply_field_types, coerce_json_strings
 from ..engine.variables import VariableRegistry
 from ..services.body_builder import pop_file_fields_from_body
 from ..services.cipher_service import build_assertion_cipher_ctx
 from ..services.request_sender import send_request
+from ..runtime.launch import ensure_capacity, submit_batch_execution
 from ..services.runtime_service import build_db_client, build_http_client, login
+from .execution_launcher import LaunchPlan, fail_unlaunched_records
 
 
 def replay_step_once(db: Session, user: models.User, step_id: int,
@@ -213,40 +214,25 @@ def resume_execution_async(db: Session, user: models.User, exec_id: int) -> mode
         raise HTTPException(400, "原执行未绑定数据集（或数据集已无数据行），续跑需绑定数据集，请重新执行")
     context_seed = build_report_context(steps)
 
-    # 置 running（前端轮询立即感知），后台线程续跑（独立会话，请求会话随响应关闭）
-    record.status = "running"
+    # 和普通执行一样交给执行主管：计入并发上限，队列放不下回 429（此时什么都不改）。
+    # 此前自己起线程——不计入上限、停机时也不在等待之列；线程里发现用例 / 环境没了直接返回，
+    # 记录永远停在「执行中」
+    ensure_capacity(1, 1)
+    # 置排队中（执行主管关着时是执行中）：前端轮询立即感知，真正开跑才变执行中
+    record.status = "queued" if settings.execution_supervisor else "running"
     db.commit()
     crud.log_operation(db, user, "execute", "case", case.id,
                        f"resume execution#{exec_id} from node {start_node}")
 
-    exec_id_val, case_id_val, env_id_val = record.id, case.id, env.id
-
-    def _run() -> None:
-        rdb = SessionLocal()
-        try:
-            rcase = crud.get_testcase(rdb, case_id_val)
-            renv = crud.get_environment(rdb, env_id_val)
-            rrecord = crud.get_execution(rdb, exec_id_val)
-            if not (rcase and renv and rrecord):
-                return
-            DagExecutor(rdb, rcase, renv, execution_record=rrecord,
-                        dataset_row=dataset_row, context_seed=context_seed,
-                        start_node=start_node, suppress_notify=True).execute()
-        except Exception as e:
-            try:
-                rrecord = crud.get_execution(rdb, exec_id_val)
-                if rrecord and rrecord.status == "running":
-                    rrecord.status = "failed"
-                    rrecord.summary = {**(rrecord.summary or {}), "error": f"续跑异常: {e}"}
-                    rdb.commit()
-                    from ..crud.executions import touch_case_last_exec
-                    touch_case_last_exec(rdb, rrecord)
-            except Exception:
-                pass
-        finally:
-            rdb.close()
-
-    threading.Thread(target=_run, daemon=True,
-                     name=f"resume-{exec_id_val}").start()
+    spec = ExecutionSpec(execution_id=record.id, case_id=case.id, env_id=env.id,
+                         dataset_row=dataset_row,
+                         resume={"start_node": start_node, "context_seed": context_seed,
+                                   "suppress_notify": True})   # 调试动作，不发企微通知
+    try:
+        submit_batch_execution([spec], concurrency=1)
+    except Exception as e:
+        # 记录已经落库却没有线程会执行它（队列刚好被占满、线程起不来）：当场收尾成失败
+        fail_unlaunched_records(db, [LaunchPlan(records=[record])], e)
+        raise
     db.refresh(record)
     return record

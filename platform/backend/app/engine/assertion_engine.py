@@ -26,11 +26,11 @@ response_sign_verify 的密钥材料来自环境 cipher_config（执行器注入
 密钥对名称解析顺序：断言 key > 接口加密配置的 key > 环境第一对。
 """
 import re
-import time
 from typing import Any
 
 from jsonpath_ng import parse
 
+from . import waits
 from .param_resolver import render_placeholders, resolve_param
 from .variables import ReferenceError, VariableRegistry
 
@@ -176,7 +176,8 @@ class AssertionEngine:
         for i in range(retry_count):
             if result.get("pass"):
                 break
-            time.sleep(retry_interval)
+            if waits.pause(retry_interval):
+                break  # 这条执行被取消：不再重试，按本次结果收尾
             result = self._eval_db(rule_type, rule, message)
         return result
 
@@ -188,7 +189,8 @@ class AssertionEngine:
         for _ in range(retry_count):
             if result.get("pass"):
                 break
-            time.sleep(retry_interval)
+            if waits.pause(retry_interval):
+                break  # 这条执行被取消：不再重试，按本次结果收尾
             result = self._eval_db_vs_jsonpath(response_body, rule, message)
         return result
 

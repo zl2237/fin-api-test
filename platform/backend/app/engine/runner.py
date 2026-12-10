@@ -9,6 +9,7 @@ from datetime import datetime
 from .. import crud, models
 from ..database import SessionLocal
 from .dag_executor import DagExecutor
+from .waits import Cancellation
 
 # 批量执行默认并发数：用户未指定时的并发上限
 DEFAULT_CONCURRENCY = 4
@@ -24,6 +25,8 @@ class ExecutionSpec:
     env_id: int | None = None
     # 数据集行数据 {"nodes": {...}}——各节点入参配置源（四来源参数模型）
     dataset_row: dict | None = None
+    # 断点续跑：{"start_node": 从哪个节点起, "context_seed": 前缀步骤的上下文}（见 services/replay_service）
+    resume: dict | None = None
 
 
 def begin_execution(record: models.ExecutionRecord, db) -> bool:
@@ -50,10 +53,15 @@ def begin_execution(record: models.ExecutionRecord, db) -> bool:
 
 
 def run_execution_background(execution_id: int, case_id: int, env_id: int | None,
-                             dataset_row: dict | None = None) -> None:
+                             dataset_row: dict | None = None, resume: dict | None = None,
+                             cancellation: Cancellation | None = None) -> None:
     """在后台线程中执行用例，使用独立的数据库会话。
     execution_id 对应的 ExecutionRecord 已由调用方创建（排队中，或旧做法下的 running）。
-    dataset_row：数据集行数据（{"nodes": {...}}，节点入参配置源）。"""
+    dataset_row：数据集行数据（{"nodes": {...}}，节点入参配置源）。
+    resume：断点续跑的起点与前缀步骤的上下文（DagExecutor 的 start_node / context_seed）；
+    cancellation：取消信号的读取端，由执行主管注入。
+
+    用例或环境已经不在了：记录当场标成失败——此前直接返回，记录永远停在「执行中」。"""
     db = SessionLocal()
     try:
         case = crud.get_testcase(db, case_id)
@@ -81,7 +89,8 @@ def run_execution_background(execution_id: int, case_id: int, env_id: int | None
             from ..crud.executions import touch_case_last_exec
             touch_case_last_exec(db, record)
             return
-        DagExecutor(db, case, env, execution_record=record, dataset_row=dataset_row).execute()
+        DagExecutor(db, case, env, execution_record=record, dataset_row=dataset_row,
+                    cancellation=cancellation, **(resume or {})).execute()
     except Exception as e:
         # 兜底：任何异常都标记执行失败，避免 record 永远停在 running
         try:
@@ -132,7 +141,7 @@ def submit_batch_execution(specs: list[ExecutionSpec],
     try:
         for spec in specs:
             pool.submit(run_execution_background, spec.execution_id, spec.case_id, spec.env_id,
-                        spec.dataset_row)
+                        spec.dataset_row, spec.resume)
             submitted += 1
     except Exception as e:
         raise LaunchSubmitError(e, submitted) from e

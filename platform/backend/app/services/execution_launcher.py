@@ -63,7 +63,8 @@ def resolve_launch_items(db: Session, case, dataset_ids: list[int] | None = None
 
 def build_launch_plans(db: Session, user_id: int, members: Sequence[LaunchMember], *,
                        concurrency: int = DEFAULT_CONCURRENCY,
-                       trigger_type: str = "manual", plan_id: int | None = None) -> list[LaunchPlan]:
+                       trigger_type: str = "manual", plan_id: int | None = None,
+                       plan_run_id: str | None = None) -> list[LaunchPlan]:
     """为若干成员建执行记录，每个成员一个 plan（顺序与 members 一致）。建记录的唯一入口。
 
     所有成员的记录建在同一个事务里：全部建成、执行队列放得下整批，才一起提交。任何一步失败——
@@ -82,7 +83,7 @@ def build_launch_plans(db: Session, user_id: int, members: Sequence[LaunchMember
         for member in members:
             plans.append(_build_plan(db, member.case, user_id, trigger_type=trigger_type,
                                      dataset_ids=member.dataset_ids, run_count=member.run_count,
-                                     plan_id=plan_id))
+                                     plan_id=plan_id, plan_run_id=plan_run_id))
         ensure_capacity(sum(len(plan.records) for plan in plans), concurrency)
         db.commit()
     except Exception:
@@ -93,7 +94,7 @@ def build_launch_plans(db: Session, user_id: int, members: Sequence[LaunchMember
 
 def _build_plan(db: Session, case, user_id: int, *, trigger_type: str = "manual",
                 dataset_ids: list[int] | None = None, run_count: int = 1,
-                plan_id: int | None = None) -> LaunchPlan:
+                plan_id: int | None = None, plan_run_id: str | None = None) -> LaunchPlan:
     """一个成员的发射计划：校验并展开 → 建记录（在调用方的事务里，不提交）→ 组装 specs。
 
     校验规则见 resolve_launch_items（同样抛 ValueError）。
@@ -110,7 +111,7 @@ def _build_plan(db: Session, case, user_id: int, *, trigger_type: str = "manual"
                                                   user_id=user_id, trigger_type=trigger_type,
                                                   dataset_id=item["dataset_id"],
                                                   dataset_row=item["row"],
-                                                  plan_id=plan_id, commit=False)
+                                                  plan_id=plan_id, plan_run_id=plan_run_id, commit=False)
             launch.records.append(record)
             launch.specs.append(ExecutionSpec(
                 execution_id=record.id,
