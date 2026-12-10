@@ -178,7 +178,7 @@ flowchart TB
 |---|---|
 | [execution.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/execution.py) | 一条执行的编排:排队结束、读快照、续跑准备 → 引擎 → 收尾、通知;每个阶段一个短会话 |
 | [snapshot.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/snapshot.py) | 开跑前把配置读成执行快照 |
-| [persistence.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/persistence.py) | 引擎的数据库出口(ExecutionStore):落步骤、看终止标志、取上传文件记录,各开各的短会话;JSON 字段落库前过上限(请求体 / 响应体 1 MiB,其余 256 KiB) |
+| [persistence.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/persistence.py) | 引擎的数据库出口(ExecutionStore):落步骤、看终止标志、取上传文件记录,各开各的短会话;JSON 字段落库前过上限(请求体 / 响应体 1 MiB,其余 256 KiB,按实际发出的报文算),断言记录的文案 / 实际值 / 期望值按列宽截 |
 | [supervisor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/supervisor.py) / [launch.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/launch.py) | 进程内唯一的有界线程池与等待队列;提交入口 |
 | [cancel.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/cancel.py) | 取消信号的登记表(进程内):终止接口往里记,执行线程读 |
 
@@ -187,7 +187,7 @@ flowchart TB
 | 模块 | 职责 |
 |---|---|
 | [http_client.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/http_client.py) | 出站 HTTP 客户端:鉴权失效重登、业务码校验;2xx 算成功,`last_status_code` 记着真实状态码 |
-| [json_budget.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/json_budget.py) | 把超大的 JSON 值压到落库上限以内:保留结构和前面的内容,截断处留标记 |
+| [json_budget.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/json_budget.py) | 把超大的 JSON 值压到落库上限以内(按数据库实际编码算字节):保留结构和前面的内容,截断处留标记;另有给定宽的文本列用的 clip_text |
 
 ### 3.4 服务层(services/)
 
