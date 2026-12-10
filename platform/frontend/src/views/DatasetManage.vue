@@ -20,9 +20,7 @@
           >
             <el-icon v-if="groupHasContent(row.id)" class="expand-icon" :class="{ expanded: isExpanded(row.id) }"><CaretRight /></el-icon>
             <span v-else class="expand-spacer" />
-            <el-tooltip :content="row.name" placement="top" popper-class="app-tip" :disabled="row.name.length <= 12">
-              <span class="side-name">{{ row.name }}</span>
-            </el-tooltip>
+            <EllipsisTip class="side-name" :text="row.name" />
             <span class="side-cnt">{{ groupDatasetCount(row.id) }}</span>
           </div>
           <!-- 用例节点：选中查看其数据集 -->
@@ -35,9 +33,7 @@
           >
             <span class="expand-spacer" />
             <el-icon class="case-icon"><Document /></el-icon>
-            <el-tooltip :content="row.name" placement="top" popper-class="app-tip" :disabled="row.name.length <= 12">
-              <span class="side-name">{{ row.name }}</span>
-            </el-tooltip>
+            <EllipsisTip class="side-name" :text="row.name" />
             <span class="side-cnt">{{ caseDatasetCount(row.id) }}</span>
           </div>
         </template>
@@ -230,6 +226,7 @@ import { datasetApi, caseApi, caseGroupApi, apiApi, type DataSet, type DatasetPa
 import { useGroupTree, expandStorageKey, type GroupTreeNode } from '@/composables/useGroupTree'
 import { buildRefGroups, type RefGraphCtx } from '@/composables/useRefGroups'
 import { useAppStore } from '@/stores'
+import EllipsisTip from '@/components/EllipsisTip.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import ContractSyncDialog from '@/components/ContractSyncDialog.vue'
 import ImportJsonDialog from '@/components/ImportJsonDialog.vue'
