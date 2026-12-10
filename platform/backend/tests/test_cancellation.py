@@ -16,12 +16,13 @@ from sqlalchemy.orm import sessionmaker
 from app import models
 from app.crud import executions as exec_domain
 from app.engine import dag_executor as dag_module
-from app.engine import waits
+from app.engine import runner, waits
 from app.engine.dag_executor import DagExecutor
 from app.engine.runner import ExecutionSpec
 from app.engine.waits import Cancellation
 from app.routers import executions as executions_router
 from app.runtime import launch
+from app.runtime import supervisor as supervisor_module
 from app.runtime.cancel import CancelRegistry
 
 
@@ -79,23 +80,27 @@ class TestCancelRegistry:
     def test_a_waiting_thread_is_woken_by_its_own_cancellation(self):
         registry = CancelRegistry()
         reading = registry.bind(7)
-        threading.Timer(0.1, lambda: registry.cancel(7, "用户 tester 手动终止")).start()
+        timer = threading.Timer(0.1, lambda: registry.cancel(7, "用户 tester 手动终止"))
+        timer.start()
 
         started = time.monotonic()
         assert reading.sleep(30) is True                # 本来要等 30 秒
         assert time.monotonic() - started < 15
         assert reading.reason() == "用户 tester 手动终止"
+        timer.join(5)
 
     def test_someone_elses_cancellation_does_not_cut_the_wait_short(self):
         """叫醒是广播的：醒来要看是不是自己被取消，不是就接着等剩下的时间"""
         registry = CancelRegistry()
         mine, other = registry.bind(1), registry.bind(2)
-        threading.Timer(0.05, lambda: registry.cancel(2, "别人的")).start()
+        timer = threading.Timer(0.05, lambda: registry.cancel(2, "别人的"))
+        timer.start()
 
         started = time.monotonic()
         assert mine.sleep(0.4) is False
         assert time.monotonic() - started >= 0.38
         assert other.reason() == "别人的"
+        timer.join(5)
 
     def test_forgetting_clears_the_signal(self):
         registry = CancelRegistry()
@@ -161,7 +166,7 @@ def _executor(wired, cancellation=None):
 class TestCancelledExecution:
     def test_stops_at_the_next_node_and_keeps_the_reason_it_was_given(self, wired, monkeypatch):
         """第一个节点跑完时收到取消：后两个节点不再执行，摘要写明原因和没跑的节点。
-        有进程内的信号就不查库——查库是给没有信号通道时（退路）准备的"""
+        有了取消信号就不再查库（信号是快路径）；只有还没收到信号的那一次才查"""
         registry = CancelRegistry()
         executor = _executor(wired, registry.bind(wired.record.id))
         ran = []
@@ -171,12 +176,14 @@ class TestCancelledExecution:
             registry.cancel(execution_id, "用户 tester 手动终止")     # 节点跑着的时候用户点了终止
             return True, 0
 
+        db_checks = []
         monkeypatch.setattr(executor, "_execute_node", run_node)
-        monkeypatch.setattr(executor, "_terminated", lambda *_: pytest.fail("有取消信号时不该去查库"))
+        monkeypatch.setattr(executor, "_terminated", lambda execution_id: db_checks.append(execution_id) or False)
 
         returned = executor.execute()
 
         assert ran == ["n1"]
+        assert db_checks == [wired.record.id]               # 只查过开跑前那一次（那时还没有信号）
         assert returned.status == "terminated"
         assert returned.summary == {"total": 3, "passed": 1, "failed": 2, "leftover": ["n2", "n3"],
                                     "error": "用户 tester 手动终止"}
@@ -210,10 +217,12 @@ class TestCancelledExecution:
             return True, 5000
 
         monkeypatch.setattr(executor, "_execute_node", run_node)
-        threading.Timer(0.1, lambda: registry.cancel(wired.record.id, "用户 tester 手动终止")).start()
+        timer = threading.Timer(0.1, lambda: registry.cancel(wired.record.id, "用户 tester 手动终止"))
+        timer.start()
 
         started = time.monotonic()
         returned = executor.execute()
+        timer.join(5)
 
         assert time.monotonic() - started < 3
         assert ran == ["n1"]
@@ -238,15 +247,40 @@ class TestCancelledExecution:
             return 500, {"code": 500}, "HTTP 500"
 
         monkeypatch.setattr(executor, "_send_request", always_fails)
-        threading.Timer(0.1, lambda: registry.cancel(wired.record.id, "用户 tester 手动终止")).start()
+        timer = threading.Timer(0.1, lambda: registry.cancel(wired.record.id, "用户 tester 手动终止"))
+        timer.start()
 
         started = time.monotonic()
         with waits.bound(registry.bind(wired.record.id)):       # 执行线程里的等待走这条信号（execute() 里会绑）
             passed, _ = executor._execute_node(wired.record.id, "n1", {"id": "n1"})
+        timer.join(5)
 
         assert time.monotonic() - started < 3                # 本来要等 5 秒再重试
         assert passed is False
         assert sent == [1]                                   # 没有重发
+
+    def test_the_database_flag_stops_it_even_when_no_signal_arrived(self, wired, monkeypatch):
+        """有信号通道，但登记表里没有信号：终止接口刚落库、还没来得及发信号的那一瞬间，
+        别的进程写的终止，运维手工改库——信号只在进程内，库里的终止标志才是全量的"""
+        registry = CancelRegistry()
+        executor = _executor(wired, registry.bind(wired.record.id))     # 有通道，但没人往登记表里记
+        ran = []
+
+        def run_node(execution_id, node_id, node, replay=None):
+            ran.append(node_id)
+            with sessionmaker(bind=wired.db.get_bind())() as other:   # 库里的终止标志
+                other.get(models.ExecutionRecord, execution_id).status = "terminated"
+                other.commit()
+            return True, 0
+
+        monkeypatch.setattr(executor, "_execute_node", run_node)
+
+        returned = executor.execute()
+
+        assert ran == ["n1"]
+        assert returned.status == "terminated"
+        assert returned.summary == {"total": 3, "passed": 1, "failed": 2, "leftover": ["n2", "n3"],
+                                   "error": "手动终止"}
 
     def test_without_a_channel_the_database_flag_still_stops_it(self, wired, monkeypatch):
         """退路（没有信号通道）：还是查库里的终止标志"""
@@ -504,3 +538,161 @@ class TestCancelledInsideAFailingNode:
         assert returned.status == "terminated"
         assert returned.summary == {"total": 3, "passed": 0, "failed": 3, "leftover": ["n2", "n3"],
                                     "error": "用户 tester 手动终止"}
+
+
+# ==================== 终止：读到之后、写入之前状态变了 ====================
+class TestTerminateWhenTheStateChangedMeanwhile:
+    def test_a_record_that_started_after_the_read_is_still_terminated(self, db, engine):
+        """终止请求查到它时还在排队，写入之前它开跑了（排到线程）：照样终止。
+        此前条件写的是「等于查询时读到的状态」：这一条改 0 行、不发信号，执行照常跑完，
+        而接口回了已终止"""
+        record = exec_domain.create_execution(db, case_id=None, env_id=None, user_id=1)     # 排队中
+        seen = [db.get(models.ExecutionRecord, record.id)]            # 终止请求查到的那一刻
+        with sessionmaker(bind=engine)() as other:                   # 查询之后、写入之前，它开跑了
+            other.execute(models.ExecutionRecord.__table__.update()
+                          .where(models.ExecutionRecord.id == record.id).values(status="running"))
+            other.commit()
+
+        assert exec_domain._terminate_records(db, seen, {record.id: "用户 tester 手动终止"}) == [record.id]
+
+        db.expire_all()
+        assert db.get(models.ExecutionRecord, record.id).status == "terminated"
+
+
+class TestTerminateThroughTheApi:
+    """终止接口：信号先于回写；连带数量的算法；续跑过的旧记录不波及另一次运行"""
+
+    @pytest.fixture()
+    def plan(self, app_client):
+        with app_client.factory() as db:
+            project = models.Project(name="订单系统")
+            db.add(project)
+            db.flush()
+            env = models.Environment(project_id=project.id, name="test", base_url="http://sut")
+            db.add(env)
+            db.flush()
+            case = models.TestCase(project_id=project.id, name="提单用例", env_id=env.id,
+                                  dag_config={"nodes": [], "edges": []})
+            db.add(case)
+            db.flush()
+            plan = models.ExecutionPlan(project_id=project.id, name="夜间方案")
+            db.add(plan)
+            db.commit()
+            return SimpleNamespace(case_id=case.id, env_id=env.id, plan_id=plan.id)
+
+    def _records(self, app_client, plan, statuses, run_id):
+        with app_client.factory() as db:
+            rows = [models.ExecutionRecord(case_id=plan.case_id, env_id=plan.env_id, status=status,
+                                          trigger_type="plan", plan_id=plan.plan_id, plan_run_id=run_id,
+                                          started_at=datetime.now(), summary={})
+                    for status in statuses]
+            db.add_all(rows)
+            db.commit()
+            return [row.id for row in rows]
+
+    def test_the_signal_goes_out_before_the_slow_part(self, app_client, plan, monkeypatch):
+        """落库之后先发信号，再做逐条往返数据库的回写：正在跑的线程越早看到越好"""
+        (record_id,) = self._records(app_client, plan, ["running"], "a" * 32)
+        events = []
+        monkeypatch.setattr(executions_router, "release_queued", lambda ids: events.append("release"))
+        monkeypatch.setattr(executions_router, "cancel_executions", lambda reasons: events.append("signal"))
+        monkeypatch.setattr(exec_domain, "touch_cases", lambda db, records: events.append("touch"))
+
+        assert app_client.client.post(f"/api/executions/{record_id}/terminate").status_code == 200
+
+        assert events == ["release", "signal", "touch"]
+
+    def test_cascaded_counts_the_siblings_even_when_the_target_finished_meanwhile(self, app_client, plan, monkeypatch):
+        """目标自己先跑完了、兄弟被连带：响应里的 cascaded 是兄弟的条数（此前固定减 1，少算一个）"""
+        target, *siblings = self._records(app_client, plan, ["running", "queued", "queued"], "a" * 32)
+        real = exec_domain.plan_run_siblings
+        state = app_client
+
+        def siblings_then_target_finishes(db, record):
+            found = real(db, record)
+            # 连带范围查完之后（目标已按「执行中」读过），目标自己跑完了
+            with sessionmaker(bind=state.engine)() as other:
+                other.execute(models.ExecutionRecord.__table__.update()
+                              .where(models.ExecutionRecord.id == target)
+                              .values(status="success", summary={"total": 1, "passed": 1, "failed": 0}))
+                other.commit()
+            return found
+
+        monkeypatch.setattr(exec_domain, "plan_run_siblings", siblings_then_target_finishes)
+
+        response = app_client.client.post(f"/api/executions/{target}/terminate")
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "success"                   # 跑完的结果原样保留
+        assert response.json()["summary"]["cascaded"] == 2
+        with app_client.factory() as db:
+            assert [db.get(models.ExecutionRecord, i).status for i in siblings] == ["terminated", "terminated"]
+
+    def test_a_record_without_a_run_id_only_cascades_to_records_that_also_have_none(self, db):
+        """运行标识出现之前的未结束记录（部署那一刻还没跑完的那一批）：只连带同样没有标识的，
+        不波及之后带着标识的新运行"""
+        record = models.ExecutionRecord(case_id=None, status="running", plan_id=7, plan_run_id=None,
+                                       started_at=datetime.now(), summary={})
+        plain = models.ExecutionRecord(case_id=None, status="queued", plan_id=7, plan_run_id=None,
+                                      started_at=datetime.now(), summary={})
+        tagged = models.ExecutionRecord(case_id=None, status="queued", plan_id=7, plan_run_id="c" * 32,
+                                       started_at=datetime.now(), summary={})
+        db.add_all([record, plain, tagged])
+        db.commit()
+
+        assert [row.id for row in exec_domain.plan_run_siblings(db, record)] == [plain.id]
+
+
+class TestRegistryHousekeeping:
+    def test_resetting_the_supervisor_clears_leftover_signals(self):
+        """测试里执行 id 从 1 重新开始：主管换掉时登记表里残留的信号要一并清掉，
+        否则下一条 1 号执行一开跑就会被当成已取消"""
+        launch._cancels.cancel(1, "上一条执行的信号")
+
+        launch.reset_supervisor()
+
+        assert launch._cancels.reason(1) is None
+
+
+@pytest.mark.usefixtures("own_threads")
+class TestResumeSignalsPassThrough:
+    def test_the_supervisor_hands_the_resume_plan_and_the_cancel_reader_to_the_execution(self, monkeypatch):
+        """走真实的执行主管：续跑的起点和取消信号的读取端原样交给执行入口"""
+        seen = []
+        monkeypatch.setattr(runner, "run_execution_background", lambda *args: seen.append(args))
+        supervisor = supervisor_module.ExecutionSupervisor(
+            max_workers=1, max_queue=1, run=launch._run_spec, settled=launch.settle)
+
+        supervisor.submit([ExecutionSpec(execution_id=5, case_id=1, env_id=2, dataset_row={"nodes": {}},
+                                        resume={"start_node": "n2"})], concurrency=1)
+        deadline = time.monotonic() + 5
+        while not seen and time.monotonic() < deadline:
+            time.sleep(0.01)
+        while supervisor.stats()["running"] and time.monotonic() < deadline:     # 线程收尾（摘牌、摘信号）之后再查登记表
+            time.sleep(0.01)
+
+        assert len(seen) == 1
+        execution_id, case_id, env_id, dataset_row, resume, cancellation = seen[0]
+        assert (execution_id, case_id, env_id, dataset_row, resume) == (5, 1, 2, {"nodes": {}}, {"start_node": "n2"})
+        assert isinstance(cancellation, Cancellation) and cancellation.reason() is None
+        assert launch._cancels.reason(5) is None                 # 执行结束后登记表里没有残留
+
+    def test_a_queued_execution_taken_out_of_the_queue_first_gets_no_signal(self, monkeypatch):
+        """排队中的执行被终止（终止接口的顺序：先从等待队列里摘掉，之后才发信号）：
+        已经不在主管手里的不登记——发了也没人读，登记表里会一直留着"""
+        release = threading.Event()
+        monkeypatch.setattr(runner, "run_execution_background", lambda *args: release.wait(5))
+        launch.get_supervisor().submit(
+            [ExecutionSpec(execution_id=7, case_id=1, env_id=2), ExecutionSpec(execution_id=8, case_id=1, env_id=2)],
+            concurrency=1)                                # 串行：7 在跑，8 在排队
+        launch.discard_queued([8])                        # 终止接口第一步：从等待队列里摘掉
+
+        assert launch.cancel_executions({8: "原因", 7: "原因"}) == [7]   # 只有还在手里的那条登记了信号
+        assert launch._cancels.reason(8) is None and launch._cancels.reason(7) == "原因"
+
+        release.set()
+        deadline = time.monotonic() + 5
+        while launch.get_supervisor().stats()["running"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        assert launch._cancels.reason(7) is None          # 跑完摘牌之后，信号一并摘掉

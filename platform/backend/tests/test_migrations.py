@@ -10,33 +10,56 @@
 所以这里顺带验证了它写得对；整条历史迁移链不能从空库跑通（init_db 的注释里有说明），
 不在本测试范围内。
 
+「最新一格 / 上一格」从迁移目录里读，不写死版本号：写死的话每加一格迁移都要来改一次，
+忘了的话测的还是上一格。结构与模型比对时带上「是否可空」——迁移里把可空列写成 NOT NULL，
+只比列名看不出来，上线后旧代码写不带这一列的行就直接报错。
+
 在内存 SQLite 上跑真实的迁移（env.py 取的是 app.database.engine，换成测试引擎即可）。
 """
+from pathlib import Path
+
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect
 
 from app import database, models
 
-HEAD = "c9d4e6f8a0b1"      # 执行记录的方案运行标识
-PREVIOUS = "b7c8d9e0f1a2"
+BACKEND = Path(__file__).resolve().parents[1]
+# 最新迁移加的这一列必须可空：发版那一刻旧代码还在往执行记录里写不带这一列的行，回滚时更是
+PLAN_RUN_ID = ("plan_run_id", True)
 
 
 def _structure(engine):
+    """库里的结构：表、列（列名 + 是否可空）、索引（按列）"""
     inspector = inspect(engine)
     tables = set(inspector.get_table_names()) - {"alembic_version"}
-    columns = {table: {column["name"] for column in inspector.get_columns(table)} for table in tables}
-    indexed = {table: {tuple(index["column_names"]) for index in inspector.get_indexes(table)} for table in tables}
+    columns = {table: {(column["name"], column["nullable"]) for column in inspector.get_columns(table)}
+               for table in tables}
+    indexed = {table: {tuple(index["column_names"]) for index in inspector.get_indexes(table)}
+               for table in tables}
     return tables, columns, indexed
 
 
 def _model_structure():
     tables = {table.name for table in models.Base.metadata.sorted_tables}
-    columns = {table.name: {column.name for column in table.columns} for table in models.Base.metadata.sorted_tables}
+    columns = {table.name: {(column.name, column.nullable) for column in table.columns}
+               for table in models.Base.metadata.sorted_tables}
     indexed = {table.name: {tuple(column.name for column in index.columns)
                             for index in table.indexes} for table in models.Base.metadata.sorted_tables}
     return tables, columns, indexed
+
+
+def _latest_step(config) -> tuple[str, str]:
+    """最新一格迁移和它的上一格。迁移链必须只有一个头——`upgrade head` 遇到分叉是报错的，
+    发版就会卡在启动流程上"""
+    script = ScriptDirectory.from_config(config)
+    heads = script.get_heads()
+    assert len(heads) == 1, f"迁移链有多个头，升级时会报错：{heads}"
+    head = script.get_revision(heads[0])
+    assert isinstance(head.down_revision, str), "最新一格是合并点，本测试要跟着改"
+    return head.revision, head.down_revision
 
 
 class TestMigrationIncrement:
@@ -44,17 +67,27 @@ class TestMigrationIncrement:
     def config(self, make_sqlite_engine, monkeypatch):
         engine = make_sqlite_engine()
         monkeypatch.setattr(database, "engine", engine)      # alembic/env.py 用的是 app.database.engine
-        config = Config("alembic.ini")
+        # 配置文件按绝对路径找：从哪个目录起 pytest 都一样
+        config = Config(str(BACKEND / "alembic.ini"))
         models.Base.metadata.create_all(engine)              # 全新库的初始化路径：建表 + 标记为最新
         command.stamp(config, "head")
         self.engine = engine
         return config
 
     def test_a_database_at_the_previous_version_upgrades_to_exactly_the_models(self, config):
-        command.downgrade(config, PREVIOUS)
-        tables, columns, indexed = _structure(self.engine)
-        assert "plan_run_id" not in columns["execution_records"]      # 退回去确实少了这一列
+        head, previous = _latest_step(config)
 
-        command.upgrade(config, HEAD)
+        command.downgrade(config, previous)
+        downgraded = _structure(self.engine)
+        model = _model_structure()
+        assert downgraded != model                           # 退回去确实少了东西（downgrade 不是空转）
+        # 退一格只做减法：表、列、索引都不多出来
+        assert downgraded[0] <= model[0]
+        assert all(downgraded[1][table] <= model[1][table] for table in downgraded[0])
+        assert all(downgraded[2][table] <= model[2][table] for table in downgraded[0])
 
-        assert _structure(self.engine) == _model_structure()
+        command.upgrade(config, head)
+
+        upgraded = _structure(self.engine)
+        assert upgraded == model
+        assert PLAN_RUN_ID in upgraded[1]["execution_records"]  # 可空：向前兼容，旧代码不写这一列

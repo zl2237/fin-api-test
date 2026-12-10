@@ -226,16 +226,19 @@ def terminate_execution(exec_id: int, db: Session = Depends(get_db), user: model
     reasons = {exec_id: f"用户 {user.username} 手动终止"}
     for child in exec_domain.plan_run_siblings(db, obj):
         reasons[child.id] = "方案成员执行被手动终止，连带终止"
-    done = exec_domain.terminate_executions(db, reasons)
-    # 排队中的：从等待队列里摘掉，名额立刻还给后面的提交；在跑的：发取消信号，线程尽快收尾
+    done, touched = exec_domain.terminate_executions(db, reasons)
+    # 落库之后先发信号，再做别的：正在跑的线程越早看到越好。排队中的先从等待队列里摘掉，
+    # 名额立刻还给后面的提交；在跑的发取消信号，线程尽快收尾
     release_queued(done)
     cancel_executions({execution_id: reasons[execution_id] for execution_id in done})
+    exec_domain.touch_cases(db, touched)       # 用例「最近执行」的回写：逐条往返数据库，放在信号之后
     db.expire_all()
     obj = crud.get_execution(db, exec_id)
     if obj is None:      # 处理期间记录被清理了
         raise HTTPException(404, "执行记录不存在")
     crud.fill_audit_names(db, obj)
     crud.fill_exec_names(db, obj)
-    if len(done) > 1:
-        obj.summary = {**(obj.summary or {}), "cascaded": len(done) - 1}
+    cascaded = len(done) - (exec_id in done)   # 目标自己在处理期间跑完了的话，done 里没有它
+    if cascaded:
+        obj.summary = {**(obj.summary or {}), "cascaded": cascaded}
     return obj

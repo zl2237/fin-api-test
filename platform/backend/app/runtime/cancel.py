@@ -39,6 +39,11 @@ class CancelRegistry:
             for execution_id in execution_ids:
                 self._reasons.pop(execution_id, None)
 
+    def clear(self) -> None:
+        """全部清空。执行主管整个换掉的时候用（测试里执行 id 从 1 重新开始，残留的信号会被下一条执行读到）"""
+        with self._condition:
+            self._reasons.clear()
+
     def bind(self, execution_id: int) -> Cancellation:
         """给执行线程用的读取端。"""
         registry = self

@@ -148,7 +148,8 @@ def plan_run_siblings(db: Session, record: models.ExecutionRecord) -> list[model
     """同一次方案运行里其余未结束的记录——终止一个成员时连带终止的范围。
 
     按运行标识（plan_run_id）算：同一个方案跑了两遍，终止其中一遍的成员不该把另一遍也停掉。
-    运行标识出现之前的记录没有它：按方案整体算（旧行为）。排队中的成员也算——批量执行时多数成员都在排队。"""
+    运行标识出现之前的记录没有它：只连带同样没有标识的记录（部署那一刻还没跑完的那一批），
+    不波及之后带着标识的新运行。排队中的成员也算——批量执行时多数成员都在排队。"""
     if not record.plan_id:
         return []
     query = (db.query(models.ExecutionRecord)
@@ -157,28 +158,37 @@ def plan_run_siblings(db: Session, record: models.ExecutionRecord) -> list[model
                      models.ExecutionRecord.status.in_(ACTIVE_STATUSES)))
     if record.plan_run_id:
         query = query.filter(models.ExecutionRecord.plan_run_id == record.plan_run_id)
+    else:
+        query = query.filter(models.ExecutionRecord.plan_run_id.is_(None))
     return query.all()
 
 
-def terminate_executions(db: Session, reasons: dict[int, str]) -> list[int]:
-    """终止接口用：把一批未结束的记录标成 terminated（reasons：id → 写进摘要的原因），
-    返回实际改到的 id。已经是终态的不动。
+def terminate_executions(db: Session, reasons: dict[int, str]) -> tuple[list[int], list[models.ExecutionRecord]]:
+    """终止接口用：把一批未结束的记录标成 terminated（reasons：id → 写进摘要的原因）。
+    返回 (实际改到的 id, 查到的未结束记录)。已经是终态的不动。
 
-    每条都是带条件的 UPDATE（只改状态没变的行）：查询与写入之间执行刚好跑完的话，
-    它的成功 / 失败不被改成已终止——此前无条件写入，偶尔把刚跑完的成功记成「已终止」。"""
+    每条都是带条件的 UPDATE（只改仍未结束的行）：查询与写入之间执行刚好跑完的话，
+    它的成功 / 失败不被改成已终止——此前无条件写入，偶尔把刚跑完的成功记成「已终止」。
+
+    用例「最近执行」的回写不在这里做：接口要先给正在跑的线程发取消信号（越早越好），
+    而回写要逐条往返数据库——由调用方放在信号之后（touch_cases）。"""
     records = (db.query(models.ExecutionRecord)
                .filter(models.ExecutionRecord.id.in_(list(reasons)),
                        models.ExecutionRecord.status.in_(ACTIVE_STATUSES)).all())
-    return _terminate_records(db, records, reasons)
+    return _terminate_records(db, records, reasons), records
 
 
 def _terminate_records(db: Session, records, reasons: dict[int, str]) -> list[int]:
-    """按读到的状态逐条做带条件的 UPDATE（records 是查询时看到的未结束记录）。"""
+    """逐条做带条件的 UPDATE，返回实际改到的 id（records 是查询时看到的未结束记录）。
+
+    条件是「仍未结束」，不限「等于查询时读到的状态」：终止的原因不依赖状态是排队中还是执行中，
+    而记录完全可能在查询之后、写入之前开跑——限定状态没变的话这一条就改不到：
+    接口回了已终止，信号也没发，执行却照常跑完。"""
     done: list[int] = []
     for record in records:
         changed = (db.query(models.ExecutionRecord)
                    .filter(models.ExecutionRecord.id == record.id,
-                           models.ExecutionRecord.status == record.status)
+                           models.ExecutionRecord.status.in_(ACTIVE_STATUSES))
                    .update({"status": "terminated", "ended_at": datetime.now(),
                             "summary": {**(record.summary or {}), "error": reasons[record.id]}},
                            synchronize_session=False))
@@ -186,9 +196,28 @@ def _terminate_records(db: Session, records, reasons: dict[int, str]) -> list[in
             done.append(record.id)
     if done:
         db.commit()
+    return done
+
+
+def touch_cases(db: Session, records) -> None:
+    """一批记录终结之后回写用例的「最近执行」列（统计列，失败静默，见 touch_case_last_exec）。"""
     for record in records:
         touch_case_last_exec(db, record)
-    return done
+
+
+def claim_for_resume(db: Session, record_id: int) -> bool:
+    """把一条失败 / 已中断的记录改成排队中（退路下是执行中），返回是否改到了。
+
+    带条件的 UPDATE：改到了才算数。两个标签页同时点续跑时第二个改 0 行——不带条件的话，
+    两个线程会各自把这条记录跑一遍。"""
+    changed = (db.query(models.ExecutionRecord)
+               .filter(models.ExecutionRecord.id == record_id,
+                       models.ExecutionRecord.status.in_(("failed", "interrupted")))
+               .update({"status": "queued" if settings.execution_supervisor else "running",
+                        "started_at": datetime.now(), "ended_at": None},
+                       synchronize_session=False))
+    db.commit()
+    return bool(changed)
 
 
 def touch_case_last_exec(db: Session, record: models.ExecutionRecord) -> None:

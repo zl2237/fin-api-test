@@ -505,11 +505,19 @@ def _run_plan_job(plan_id: int) -> None:
         #（成员是并行执行的，只跑一部分等于换了一个方案）。成员用例的发射锁一并持有：
         # 另一个方案或单用例定时和本方案共用成员时，「检查 → 建记录」之间不能被它插进来
         with _case_launch_locks(item.case_id for item in plan.items):
-            busy_case = next((item.case_id for item in plan.items
-                              if _scheduled_run_in_flight(db, item.case_id)), None)
-            if busy_case is not None:
-                logger.info("[方案定时] plan#%s 成员用例 #%s 上一轮定时执行尚未结束，跳过本轮",
-                            plan_id, busy_case)
+            # 等锁期间别的触发可能已经提交了执行记录、或者改了方案的开关。MySQL / TiDB 的一致性读是
+            # 快照读：本会话读方案行时已经取了快照，沿用它看不到之后提交的记录——先结束读事务，
+            # 再重新读方案和成员（同单用例定时那一路）
+            db.commit()
+            plan = db.query(models.ExecutionPlan).filter(models.ExecutionPlan.id == plan_id).first()
+            if plan is None or not plan.enabled or not plan.schedule_enabled:
+                logger.info("[方案定时] plan#%s 方案已删除或方案/定时开关已关，跳过本轮", plan_id)
+                return
+            busy = next(((item.case_id, record) for item in plan.items
+                         if (record := _scheduled_run_in_flight(db, item.case_id))), None)
+            if busy is not None:
+                logger.info("[方案定时] plan#%s 成员用例 #%s 上一轮定时执行（#%s）尚未结束，跳过本轮",
+                            plan_id, busy[0], busy[1].id)
                 return
             assert plan.created_by is not None  # 方案必由用户创建
             run_plan(db, plan, plan.created_by, trigger_type="plan_schedule")

@@ -244,10 +244,30 @@ class TestSubmitFailsMidway:
         while len(done) < 6 and time.time() < deadline:
             time.sleep(0.01)
         assert sorted(done) == list(range(6))
-        # 线程池关掉之后，工作线程还要再过一瞬间才真正退出。这是全套里唯一故意用真实线程池的测试，
-        # 等它们退出再结束（conftest 不许测试留下还在跑的线程）
+        _wait_for_new_threads_to_exit(threads_before)
+
+    def test_the_fallback_pool_hands_the_resume_plan_to_the_execution(self, monkeypatch):
+        """执行主管关着时的续跑同样从没跑完的节点接着跑：旧做法的线程池把 spec 里的续跑起点
+        原样交给执行入口。取消信号传 None——这条退路没有信号通道，执行线程退回查库里的终止标志"""
+        seen = []
+        threads_before = {t.ident for t in threading.enumerate()}
+        monkeypatch.setattr(runner, "run_execution_background", lambda *args: seen.append(args))
+        specs = [runner.ExecutionSpec(execution_id=5, case_id=1, env_id=2, dataset_row={"nodes": {}},
+                                     resume={"start_node": "n2", "suppress_notify": True})]
+
+        runner.submit_batch_execution(specs, concurrency=1)
+
         deadline = time.time() + 10
-        while any(t.is_alive() and t.ident not in threads_before for t in threading.enumerate()) \
-                and time.time() < deadline:
+        while len(seen) < 1 and time.time() < deadline:
             time.sleep(0.01)
-        assert not [t for t in threading.enumerate() if t.is_alive() and t.ident not in threads_before]
+        assert seen == [(5, 1, 2, {"nodes": {}}, {"start_node": "n2", "suppress_notify": True})]
+        _wait_for_new_threads_to_exit(threads_before)
+
+
+def _wait_for_new_threads_to_exit(before: set[int]) -> None:
+    """等本次新起的线程退出再返回（conftest 不许测试留下还在跑的线程）。
+    线程池关掉之后，工作线程还要再过一瞬间才真正退出。这是全套里故意用真实线程池的两条测试"""
+    deadline = time.time() + 10
+    while any(t.is_alive() and t.ident not in before for t in threading.enumerate()) and time.time() < deadline:
+        time.sleep(0.01)
+    assert not [t for t in threading.enumerate() if t.is_alive() and t.ident not in before]

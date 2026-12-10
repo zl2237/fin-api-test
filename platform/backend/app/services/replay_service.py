@@ -9,6 +9,7 @@
 但沿用 HTTPException 表达校验失败（FastAPI 任意层抛出均生效）。
 """
 import time
+import uuid
 from copy import deepcopy
 from datetime import datetime
 from typing import Any
@@ -17,7 +18,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from .. import crud, models
-from ..core.settings import settings
+from ..crud.executions import claim_for_resume
 from ..engine.assertion_engine import AssertionEngine
 from ..engine.extractor import Extractor, soften_optional_extracts
 from ..engine.orchestration import collect_node_bindings, compute_structure_fingerprint
@@ -30,7 +31,6 @@ from ..services.cipher_service import build_assertion_cipher_ctx
 from ..services.request_sender import send_request
 from ..runtime.launch import ensure_capacity, submit_batch_execution
 from ..services.runtime_service import build_db_client, build_http_client, login
-from .execution_launcher import LaunchPlan, fail_unlaunched_records
 
 
 def replay_step_once(db: Session, user: models.User, step_id: int,
@@ -218,9 +218,17 @@ def resume_execution_async(db: Session, user: models.User, exec_id: int) -> mode
     # 此前自己起线程——不计入上限、停机时也不在等待之列；线程里发现用例 / 环境没了直接返回，
     # 记录永远停在「执行中」
     ensure_capacity(1, 1)
-    # 置排队中（执行主管关着时是执行中）：前端轮询立即感知，真正开跑才变执行中
-    record.status = "queued" if settings.execution_supervisor else "running"
-    db.commit()
+    # 运行标识出现之前的方案成员记录：续跑是它新的一次尝试，给它一个新的运行标识——
+    # 不带标识的话，终止它会连带同方案的另一次运行
+    if record.plan_id and not record.plan_run_id:
+        record.plan_run_id = uuid.uuid4().hex
+    previous = (record.status, record.started_at, record.ended_at, dict(record.summary or {}),
+                record.plan_run_id)
+    # 置排队中（执行主管关着时是执行中）：前端轮询立即感知，真正开跑才变执行中。
+    # 带条件的 UPDATE：两个标签页同时点续跑时，第二个改 0 行
+    if not claim_for_resume(db, record.id):
+        db.rollback()
+        raise HTTPException(409, "这条报告已经在续跑中，请到执行记录查看")
     crud.log_operation(db, user, "execute", "case", case.id,
                        f"resume execution#{exec_id} from node {start_node}")
 
@@ -230,9 +238,16 @@ def resume_execution_async(db: Session, user: models.User, exec_id: int) -> mode
                                    "suppress_notify": True})   # 调试动作，不发企微通知
     try:
         submit_batch_execution([spec], concurrency=1)
-    except Exception as e:
-        # 记录已经落库却没有线程会执行它（队列刚好被占满、线程起不来）：当场收尾成失败
-        fail_unlaunched_records(db, [LaunchPlan(records=[record])], e)
+    except Exception:
+        # 记录已经落库却没有线程会执行它（队列刚好被占满、线程起不来）：恢复成续跑之前的样子——
+        # 状态和原因都还在，可以再点一次。这条记录带着历史，不能当成新建的记录标成失败
+        db.rollback()
+        status, started_at, ended_at, summary, run_id = previous
+        fresh = crud.get_execution(db, record.id)
+        if fresh:
+            fresh.status, fresh.started_at, fresh.ended_at = status, started_at, ended_at
+            fresh.summary, fresh.plan_run_id = summary, run_id
+            db.commit()
         raise
     db.refresh(record)
     return record

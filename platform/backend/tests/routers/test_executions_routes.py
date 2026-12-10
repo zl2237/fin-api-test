@@ -5,11 +5,12 @@
 用例、数据集、执行记录用 app_client.factory 以真实模型直接落库。
 
 只替换会离开本进程或跑进后台的部分：
-- 执行发射在「提交线程池」处截断：execution_launcher.submit_batch_execution 换成记录器，
-  执行记录照常真实落库为 running，但没有任何线程去执行；「提交中途失败」的分支用
-  起不了线程的线程池替身（同 tests/test_batch_execute_atomic.py）；
+- 执行发射在「交给执行主管」处截断：execution_launcher.submit_batch_execution 换成记录器，
+  执行记录照常真实落库（排队中 queued），但没有任何线程去执行。「提交失败」的分支让这个替身
+  抛 QueueFull（队列在检查之后刚好被占满）；「线程起不来」的分支把主管里起线程的那一步
+  （supervisor._spawn）换成报错的替身；
 - 重放会真的给被测系统发请求：HttpClient 构建、登录、发送三步换成记录器；
-- 续跑在后台线程里执行：threading.Thread 换成只记录、不起线程的替身；
+- 续跑和普通执行走同一条路，同样在提交处截断（resume_launches 夹具），不自己起线程；
 - 清理按「当前时间」算截止点：把路由里的 datetime 换成固定时钟。
 """
 import threading
@@ -53,7 +54,7 @@ def _users_exist_in_the_database(app_client):
 
 @pytest.fixture()
 def launches(monkeypatch):
-    """执行的最后一环换成记录器：执行记录照常真实落库为 running，但不起任何线程"""
+    """执行的最后一环换成记录器：执行记录照常真实落库（排队中），但不起任何线程"""
     calls = []
     monkeypatch.setattr(launcher, "submit_batch_execution",
                         lambda specs, concurrency=4: calls.append([list(specs), concurrency]))
@@ -1100,6 +1101,32 @@ class TestResumeExecution:
         _run_thread(spec)
         assert executor[0]["start_node"] == "n2"
 
+    def test_a_resumed_record_from_before_the_run_id_gets_its_own(self, app_client, resume_launches, monkeypatch):
+        """续跑一条运行标识出现之前的方案成员记录：它是新的一次尝试，带一个新的运行标识——
+        此后终止它，不会连带同方案正在跑的另一次运行"""
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)                          # n1 成功、n2 失败：可以续跑
+            db.get(models.ExecutionRecord, refs.record_id).plan_id = 900
+            others = [models.ExecutionRecord(case_id=refs.case_id, env_id=refs.env_id, status="running",
+                                             plan_id=900, plan_run_id="b" * 32, started_at=datetime.now(), summary={})
+                      for _ in range(2)]
+            db.add_all(others)
+            db.commit()
+            other_ids = [row.id for row in others]
+
+        assert app_client.client.post(RESUME.format(refs.record_id)).status_code == 200
+
+        with app_client.factory() as db:
+            run_id = db.get(models.ExecutionRecord, refs.record_id).plan_run_id
+            assert run_id and run_id != "b" * 32
+        # 续跑的记录排在队列里，还没有线程会动它：直接终止
+        monkeypatch.setattr(executions_router, "release_queued", lambda ids: None)
+        monkeypatch.setattr(executions_router, "cancel_executions", lambda reasons: [])
+        assert app_client.client.post(f"{LIST}/{refs.record_id}/terminate").status_code == 200
+        with app_client.factory() as db:
+            assert db.get(models.ExecutionRecord, refs.record_id).status == "terminated"
+            assert [db.get(models.ExecutionRecord, i).status for i in other_ids] == ["running", "running"]   # 另一次运行不受影响
+
     def test_a_full_queue_is_a_429_and_leaves_the_report_as_it_was(self, app_client, resume_launches, monkeypatch):
         """执行队列放不下：回 429，记录还是原来的样子（没被改成排队中），什么都没提交"""
         supervisor = launch.get_supervisor()
@@ -1116,10 +1143,11 @@ class TestResumeExecution:
         with app_client.factory() as db:
             assert db.get(models.ExecutionRecord, refs.record_id).status == "failed"
 
-    def test_when_the_queue_is_taken_between_check_and_submit_the_record_is_failed(
+    def test_when_the_queue_is_taken_between_check_and_submit_the_report_is_put_back(
             self, app_client, monkeypatch):
-        """「检查放得下」与「提交」之间队列刚好被占满：记录已经改成排队中，当场收尾成失败——
-        此前自己起线程，起不来时记录永远停在「执行中」"""
+        """「检查放得下」与「提交」之间队列刚好被占满：回 429，记录恢复成续跑之前的样子——
+        状态和原因都还在，可以再点一次。这条记录带着历史，不能当成新建的记录标成失败
+        （此前自己起线程，起不来时记录永远停在「执行中」）"""
         from app.runtime.supervisor import QueueFull
 
         def full(specs, concurrency=4):
@@ -1128,14 +1156,73 @@ class TestResumeExecution:
         monkeypatch.setattr(replay_service, "submit_batch_execution", full)
         with app_client.factory() as db:
             refs = _seed_failed_report(db)
+            record = db.get(models.ExecutionRecord, refs.record_id)
+            record.status = "interrupted"
+            record.summary = {"error": "服务停止时执行未结束，被中断", "leftover": ["n2"],
+                             "total": 2, "passed": 1, "failed": 1}
+            db.commit()
+            before = (record.started_at, record.ended_at)
 
         response = app_client.client.post(RESUME.format(refs.record_id))
 
         assert response.status_code == 429 and response.json()["code"] == "queue_full"
         with app_client.factory() as db:
             record = db.get(models.ExecutionRecord, refs.record_id)
-            assert record.status == "failed" and record.summary["error"].startswith("执行提交失败")
-            assert db.get(models.TestCase, refs.case_id).last_exec_status == "failed"
+            assert (record.status, record.summary["error"]) == ("interrupted", "服务停止时执行未结束，被中断")   # 原因没被覆盖
+            assert record.summary["leftover"] == ["n2"]
+            assert (record.started_at, record.ended_at) == before
+
+    def test_a_queued_resume_counts_as_a_run_right_away(self, app_client, resume_launches):
+        """续跑一条 7 小时前的报告、队列又忙：记录排在队列里期间也算在跑——耗时起点刷新到现在，
+        保存拦截和定时防叠加才看得到它（两者都只认 6 小时内开始的记录）。此前沿用旧报告的起点，
+        排队期间这个用例可以保存、定时也能再起一轮"""
+        from app.crud import executions as exec_domain
+
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+            db.get(models.ExecutionRecord, refs.record_id).started_at = datetime.now() - timedelta(hours=7)
+            db.commit()
+
+        assert app_client.client.post(RESUME.format(refs.record_id)).status_code == 200
+
+        with app_client.factory() as db:
+            record = db.get(models.ExecutionRecord, refs.record_id)
+            assert record.status == "queued" and record.ended_at is None
+            assert datetime.now() - record.started_at < timedelta(minutes=1)
+            assert exec_domain.running_execution_of(db, refs.case_id) is not None     # 保存拦截看得到它
+
+    def test_a_second_resume_of_the_same_report_never_runs_it_twice(self, app_client, resume_launches, monkeypatch):
+        """两个标签页同时点续跑：一个改到了状态，另一个改 0 行、回 409，不再提交——
+        此前置状态不带条件，两个线程会各自把这条记录跑一遍。先后点的也一样：第一次之后记录
+        已是排队中，第二次过不了前置校验"""
+        from sqlalchemy.orm import sessionmaker
+
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+
+        assert app_client.client.post(RESUME.format(refs.record_id)).status_code == 200
+        again = app_client.client.post(RESUME.format(refs.record_id))
+        assert again.status_code == 400 and "仅失败或已中断" in again.json()["detail"]
+        assert len(resume_launches) == 1
+
+        # 真正的并发：两个请求都读到了「失败」，另一个标签页抢先一步写成了排队中
+        with app_client.factory() as db:
+            db.get(models.ExecutionRecord, refs.record_id).status = "failed"
+            db.commit()
+        real = replay_service.claim_for_resume
+
+        def other_tab_wins_first(db, record_id):
+            with sessionmaker(bind=app_client.engine)() as other:
+                other.execute(models.ExecutionRecord.__table__.update()
+                              .where(models.ExecutionRecord.id == record_id).values(status="queued"))
+                other.commit()
+            return real(db, record_id)
+
+        monkeypatch.setattr(replay_service, "claim_for_resume", other_tab_wins_first)
+        second = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert second.status_code == 409 and "已经在续跑" in second.json()["detail"]
+        assert len(resume_launches) == 1                      # 仍然只提交过一次
 
     @pytest.mark.parametrize("gone, reason", [("case", "用例不存在"), ("env", "环境不存在")])
     def test_a_case_or_environment_deleted_meanwhile_fails_the_record(
@@ -1161,9 +1248,11 @@ class TestResumeExecution:
         """执行主管关着（退路）：没有队列可排，记录直接是执行中"""
         from dataclasses import replace
 
-        legacy = replace(replay_service.settings, execution_supervisor=False)
-        monkeypatch.setattr(replay_service, "settings", legacy)
-        monkeypatch.setattr(launch, "settings", legacy)
+        from app.crud import executions as exec_domain
+
+        legacy = replace(exec_domain.settings, execution_supervisor=False)
+        monkeypatch.setattr(exec_domain, "settings", legacy)       # 置状态的是 crud（排队中还是执行中）
+        monkeypatch.setattr(launch, "settings", legacy)            # 队列放不放得下：退路下不问
         with app_client.factory() as db:
             refs = _seed_failed_report(db)
 

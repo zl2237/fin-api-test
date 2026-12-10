@@ -26,27 +26,34 @@ _cancels = CancelRegistry()
 
 
 def _run_spec(spec: ExecutionSpec) -> None:
-    """执行主管起线程后跑的那一条：把取消信号的读取端交给执行线程，收尾后从登记表摘掉。"""
+    """执行主管起线程后跑的那一条：把取消信号的读取端交给执行线程。
+    收尾后从登记表摘掉这件事不在这里做——见 settle。"""
     cancellation = _cancels.bind(spec.execution_id)
-    try:
-        runner.run_execution_background(spec.execution_id, spec.case_id, spec.env_id, spec.dataset_row,
-                                       spec.resume, cancellation)
-    finally:
-        _cancels.forget((spec.execution_id,))
+    runner.run_execution_background(spec.execution_id, spec.case_id, spec.env_id, spec.dataset_row,
+                                   spec.resume, cancellation)
+
+
+def settle(execution_id: int) -> None:
+    """一条执行在主管那里彻底结束了（摘牌之后）：摘掉它的取消信号。
+    由主管在摘牌的同一个临界区里调用——摘牌之前登记的信号，事后都有机会被摘掉；
+    先摘信号、后摘牌的话，中间那一瞬间登记的信号就没人摘了。"""
+    _cancels.forget((execution_id,))
 
 
 def cancel_executions(reasons: dict[int, str]) -> list[int]:
     """终止接口用：给还在执行主管手里的执行发取消信号，返回其中的 id。
 
+    「在不在主管手里」和「登记」在主管的锁里一起完成，和「执行结束、摘牌、摘信号」互斥。
     不在主管手里的（已从队列里摘掉、或早已跑完）不用发——发了也没人读，登记表还会一直留着。
     主管关着时没有信号通道：执行线程退回查库里的终止标志。"""
     if not settings.execution_supervisor or not reasons:
         return []
-    in_flight = get_supervisor().in_flight_ids()
-    for execution_id, reason in reasons.items():
-        if execution_id in in_flight:
-            _cancels.cancel(execution_id, reason)
-    return [execution_id for execution_id in reasons if execution_id in in_flight]
+
+    def register(execution_ids: list[int]) -> None:
+        for execution_id in execution_ids:
+            _cancels.cancel(execution_id, reasons[execution_id])
+
+    return get_supervisor().signal_in_flight(list(reasons), register)
 
 
 def _mark_unstartable(spec: ExecutionSpec, error: BaseException) -> None:
@@ -83,15 +90,18 @@ def get_supervisor() -> ExecutionSupervisor:
                     # 调用时才取 runner 里的函数：测试可以替换
                     run=_run_spec,
                     failed=_mark_unstartable,
+                    settled=settle,
                 )
     return _supervisor
 
 
 def reset_supervisor() -> None:
-    """丢掉当前这一个，下次用到时重建。给测试用：主管停机之后不再接单。"""
+    """丢掉当前这一个，下次用到时重建，登记表里残留的取消信号一并清掉。给测试用：
+    主管停机之后不再接单；测试里执行 id 从 1 重新开始，残留的信号会被下一条执行读到。"""
     global _supervisor
     with _lock:
         _supervisor = None
+    _cancels.clear()
 
 
 def discard_queued(execution_ids) -> None:

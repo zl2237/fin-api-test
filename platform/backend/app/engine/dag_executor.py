@@ -212,12 +212,13 @@ class DagExecutor:
 
     def _stop_reason(self, record: models.ExecutionRecord) -> str | None:
         """这条执行被要求停下了吗：返回原因（写进摘要），没有返回 None。
-        有进程内的取消信号就看它——不用查库，等待重试的途中也能知道；没有信号通道时退回查库里的终止标志。"""
+
+        先看进程内的取消信号——不用查库，等待重试的途中也能知道；没有信号时再看库里的终止标志。
+        信号只在进程内，库里的标志才是全量的：终止接口刚落库、还没来得及发信号的那一瞬间，
+        别的进程写的终止、运维手工改库，都只能从库里看到。"""
         signalled = self._signalled()
         if signalled is not None:
             return signalled
-        if self._cancellation is not None:
-            return None
         return "手动终止" if self._terminated(record.id) else None
 
     def execute(self) -> models.ExecutionRecord:

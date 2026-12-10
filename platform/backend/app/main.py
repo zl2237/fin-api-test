@@ -238,11 +238,17 @@ def on_shutdown():
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """启动 / 停机流程（取代已弃用的 on_event）。两段都是同步函数，放进线程池跑，
-    和 on_event 的行为一致：停机时在这里等在途执行跑完（最多宽限期那么久）"""
+    """启动 / 停机流程（取代已弃用的 on_event）。两段都是同步函数，放进线程池跑；
+    停机时在这里等在途执行跑完（最多宽限期那么久）。
+
+    停机放进 finally：服务期间出异常、或者进程被强制退出（事件循环收尾时取消这个任务），
+    也照样停调度器、收尾在途执行——和 on_event 的默认行为一致。不这样做的话，这些场景下
+    在途的执行没人收尾，只能等下次启动对账"""
     await run_in_threadpool(on_startup)
-    yield
-    await run_in_threadpool(on_shutdown)
+    try:
+        yield
+    finally:
+        await run_in_threadpool(on_shutdown)
 
 
 app.router.lifespan_context = lifespan
