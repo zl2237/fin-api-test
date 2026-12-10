@@ -28,8 +28,8 @@
 - **参数四来源模型** — 每个入参单选取值来源：常量（容器内嵌来源递归解析）/ 内置函数（14 个注册表函数，入参可引用上游变量）/ 上游引用（结构化 `node_id + var_path`）/ 参数级标量 SQL（`{{节点.变量}}` 占位）；保存时静态校验悬空引用并定位到参数，运行期引用失败即节点失败
 - **执行方案** — 跨系统用例编排：成员并行组合（各成员「多选数据集 × 执行次数」条记录独立并行，方案级并发上限）、成员级数据集整组覆盖、方案内嵌定时（interval/daily 双档，调度器双源 reload）、执行记录 plan_id 溯源（串行链/`__prev__` 相邻传参已随 2026-11-12 B3 删链废止，跨用例依赖改跨系统融合用例）
 - **数据集行入参** — 数据集行承载各节点入参配置（`{"nodes": {...}}`），多行即多场景；支持粘贴 JSON / 表单串 / cURL 预览导入（引用型参数不覆盖）；节点入参可导出 JSON，到另一个用例的同名节点「导入」还原（函数 / SQL / 引用连来源一起搬，指向本用例没有的节点的引用跳过）；复用靠复制数据集；访问记忆按「用户|项目」分槽、槽内按用例嵌套（切走再切回各恢复各的）
-- **17 种断言** — JSONPath / 状态码 / 耗时 / DB 查询 / DB 与响应交叉校验，DB 断言支持重试应对异步落库
-- **结构化报告** — 每步请求/响应/断言全量落库，响应体 JSON 可展开收起；支持编辑节点请求参数后按原环境重放（纯调试口径不写回报告）；后端导出 CSV（Excel 兼容）/ HTML（可打印 PDF）+ 耗时趋势图
+- **18 种断言** — JSONPath / 状态码 / 耗时 / DB 查询 / DB 与响应交叉校验 / 响应验签，DB 断言支持重试应对异步落库；失败时自带「期望什么、实际什么」的说明
+- **结构化报告** — 每步请求/响应/断言落库（超过 1 MiB 的只存前面一部分并留标记），响应体 JSON 可展开收起；支持编辑节点请求参数后按原环境重放（纯调试口径不写回报告）；后端导出 CSV（Excel 兼容）/ HTML（可打印 PDF）+ 耗时趋势图
 - **文件中心** — 分类树 + 标签 + multipart 上传，`file` 字段直接引用文件中心资源；批量删除按分类/类型/大小/时间组合筛选、先预览后删、引用计数保护（被数据集引用的文件拒绝删除）
 - **工程化** — JWT 鉴权 + admin/member 角色 + 操作审计 + Alembic 迁移 + 亮暗主题 + 标签页 + 命令面板（Ctrl+K）
 
@@ -96,7 +96,7 @@ npm install && npm run dev
 **分层规约**（由测试守卫）：
 
 - 路由层不内联 ORM，业务不变量下沉 `crud/` 域模块（如登录锁定策略在 `crud/auth.py`）
-- 单次 HTTP 请求（GET/POST/multipart + 异常四分类）只有一份实现 `services/request_sender.py`，
+- 单次 HTTP 请求（按接口自己的方法发、multipart、异常四分类）只有一份实现 `services/request_sender.py`，
   执行引擎与单接口调试共用
 - 执行编排（数据集展开→建记录→提交→聚合通知）只有一份实现 `services/execution_launcher.py`，
   单次/批量/定时三入口共用。建记录只有 `build_launch_plans` 一个入口（整批一个事务，队列放得下才提交）；提交交给进程内唯一的执行主管 `runtime/`（线程数与队列长度有上限，放不下回 429；`EXECUTION_SUPERVISOR=false` 退回「每批一个线程池」）
@@ -109,7 +109,7 @@ npm install && npm run dev
 
 ## 前后端类型单一事实来源
 
-后端 Pydantic schema → `npm run gen:api` 生成 `src/types/api.gen.ts` 供前端消费，字段漂移在 vue-tsc 编译期暴露。
+后端 Pydantic schema 经 `python scripts/export_openapi.py` 导出为 `platform/backend/openapi.json`（入库，CI 查漂移），`npm run gen:api` 再由它生成 `src/types/api.gen.ts` 供前端消费，字段漂移在 vue-tsc 编译期暴露；两份生成物一起提交。
 审计字段由 `schemas.AuditMixin` 单一声明，7 个 Out schema 继承；生成物退化为 unknown 的嵌套结构仍手写，原因见 `api/index.ts` 类型段头注释。
 错误契约显式化：拦截器把一切失败规整为 `ApiError`（message 必为后端 detail），视图 catch 只读 `e.message`。
 

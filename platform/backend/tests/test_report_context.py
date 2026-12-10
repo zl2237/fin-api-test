@@ -10,6 +10,7 @@
 """
 from types import SimpleNamespace
 
+from app.core.json_budget import TRUNCATED_KEY
 from app.engine.report_context import build_report_context, iter_replay_paths
 
 
@@ -132,6 +133,18 @@ class TestBuildReportContext:
         steps = [_step("n_edit", "success", body=body, sid=1)]
         ctx = build_report_context(steps)
         assert ctx["n_edit"]["order_id"] == "378385244119630848"
+
+    def test_a_step_whose_content_was_cut_when_stored_is_not_used_as_context(self):
+        """落库时超过上限被截断的请求体 / 提取值只有前半截：不能当上下文，免得后面的节点悄悄
+        用到半截数据——被截的那一样不进 seed（引用它的节点会明确报取值失败），没截的照常"""
+        cut = {TRUNCATED_KEY: {"original_bytes": 999999}}
+        steps = [
+            _step("n1", "success", {"a": "x" * 10, **cut}, sid=1, body={"bl_no": "BL001"}),   # 提取值被截：入参快照照常可用
+            _step("n2", "success", {"b": 2}, sid=2, body={"bl_no": "BL002", **cut}),           # 请求体被截：提取值照常可用
+            _step("n3", "success", {"c": 3}, sid=3, body={"bl_no": "BL003"}),
+        ]
+        ctx = build_report_context(steps)
+        assert ctx == {"n1": {"bl_no": "BL001"}, "n2": {"b": 2}, "n3": {"c": 3, "bl_no": "BL003"}}
 
     def test_alias_fills_vacancy_first_wins(self):
         """无同名精确键时别名照常补位（legacy {{节点.末段}} 引用可用）；多别名先到先得"""

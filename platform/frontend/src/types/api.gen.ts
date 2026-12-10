@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Health */
+        get: operations["health_api_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/login": {
         parameters: {
             query?: never;
@@ -473,6 +490,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/environments/{env_id}/test-cipher": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Cipher
+         * @description 测试加解密配置：对已保存密钥库中的指定密钥对（name 空=第一对）做
+         *     配对校验 + 600 字节样本分段加密→解密往返自检（段长按密钥位数自适应，
+         *     文案展示实际位数与段数——1024/2048 位钥匙均可自检）。
+         */
+        post: operations["test_cipher_api_environments__env_id__test_cipher_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/environments/{env_id}/verify-callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify Callback
+         * @description 回调验签工具：粘贴对方推送的完整回调报文（含 sign/signType），按对方
+         *     Fastjson2 字典序规则重建待签原串，用本环境密钥库中指定公钥（key_name 空=
+         *     第一对）做 SHA256withRSA 验签。返回重建原串供人工比对。
+         */
+        post: operations["verify_callback_api_environments__env_id__verify_callback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/apis": {
         parameters: {
             query?: never;
@@ -807,7 +868,7 @@ export interface paths {
         /**
          * Debug Api
          * @description 单接口调试：指定环境执行一次接口，返回请求/响应详情。
-         *     仅支持 GET/POST（与 DAG 执行引擎一致）；PUT/DELETE 给出明确提示。
+         *     按接口自己的 HTTP 方法发（GET / POST / PUT / DELETE / PATCH 等），与执行引擎一致。
          *     登录、请求逻辑复用 runtime_service / body_builder，保证调试与实际执行行为一致。
          */
         post: operations["debug_api_api_apis__api_id__debug_post"];
@@ -976,6 +1037,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/testcases/{case_id}/project-env": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Project Env
+         * @description 设置跨系统用例在指定项目视角的执行环境（2026-11-13）。
+         *
+         *     生效范围仅该用例内属于 project_id 的节点（节点显式绑定优先级更高）；
+         *     env_id 为 null = 清除绑定回退该项目默认环境。返回值按该视角回填生效环境。
+         */
+        put: operations["set_project_env_api_testcases__case_id__project_env_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/testcases/{case_id}/nodes/{node_id}/contract-template": {
         parameters: {
             query?: never;
@@ -1068,7 +1152,10 @@ export interface paths {
         put?: never;
         /**
          * Batch Move
-         * @description 批量移动用例到指定分组
+         * @description 批量移动用例到指定分组。
+         *
+         *     project_id 给定时按项目视角分流：跨系统用例写分组覆写、原生成员照旧
+         *     改 group_id（两项目分组互不连坐，2026-11-13）；分组不属于该项目 → 400。
          */
         post: operations["batch_move_api_testcases_batch_move_post"];
         delete?: never;
@@ -1183,7 +1270,8 @@ export interface paths {
         put?: never;
         /**
          * Run Now
-         * @description 立即执行一次（不等调度到达）：走定时任务同一路径，记录 trigger_type=schedule
+         * @description 立即执行一次（不等调度到达）：走定时任务同一路径，记录 trigger_type=schedule。
+         *     没有真的触发时如实回给调用方：队列已满 429、数据集不可执行 400、任务已停用或上一轮尚未结束 409
          */
         post: operations["run_now_api_schedules__schedule_id__run_post"];
         delete?: never;
@@ -1348,7 +1436,8 @@ export interface paths {
          * @description 参数视图：按归属用例 DAG 节点组织（数据集页节点 tab 数据源）。
          *
          *     - nodes：画布节点 × 接口字段定义（fields）× 行内现值（params）
-         *       × 静态产出（productions：参数路径 ∪ 末段别名 ∪ 提取名——引用下拉数据源）
+         *       × 静态产出（productions：参数路径 ∪ 末段别名 ∪ 提取名——引用下拉数据源）；
+         *       顺序 = 用例实际执行的顺序（由连线决定）
          *     - edges：画布连线（前端计算各节点上游引用分组）
          *     - orphan_node_ids：行内已配置但画布已删的节点（提示清理）
          */
@@ -1495,7 +1584,8 @@ export interface paths {
         put?: never;
         /**
          * Execute
-         * @description 触发用例执行（异步）：立即创建 running 状态的执行记录并返回，后台线程池执行。
+         * @description 触发用例执行（异步）：立即创建执行记录并返回（排队中），后台线程执行。
+         *     执行队列放不下时回 429，一条记录都不留。
          *     前端通过 GET /executions/{id} 轮询执行状态。
          *     环境严格绑定：一律用用例绑定的环境（case.env_id），请求里的 env_id 兼容忽略。
          *     数据集（绑定多选语义）：dataset_id 显式指定 → 该套；缺省 → 用例唯一 bound 数据集；
@@ -1519,8 +1609,8 @@ export interface paths {
         put?: never;
         /**
          * Batch Execute
-         * @description 批量执行多个用例：为每个用例创建 running 状态的执行记录并立即返回，
-         *     后台线程池执行，并发数可配（concurrency=1 逐个串行，一个结束再下一个；
+         * @description 批量执行多个用例：为每个用例创建执行记录（排队中）并立即返回，
+         *     后台线程执行，并发数可配（concurrency=1 逐个串行，一个结束再下一个；
          *     缺省 4 并行，同环境共享登录 token 防互踢）。前端可轮询各 record 状态。
          *     环境严格绑定：每个用例各自用绑定环境（case.env_id），批次可混环境。
          *     数据集（绑定多选语义）：每个用例按其全部 bound 数据集各展开一条记录，
@@ -1668,13 +1758,15 @@ export interface paths {
         put?: never;
         /**
          * Terminate Execution
-         * @description 手动终止执行。
+         * @description 手动终止执行（排队中或执行中的记录）。
          *
-         *     两类场景统一入口：
-         *     - 僵尸记录：进程重启致后台线程丢失，记录永远停在 running——直接落 terminated
-         *     - 活动执行：runner 在节点间检查点感知本状态后提前退出，剩余节点并入未执行统计；
-         *       方案成员记录终止时连带终止同 plan_id 名下 running 的其他成员行
-         *       （成员 DagExecutor 检查点只看自己的记录状态）
+         *     - 活动执行：执行线程收到取消信号后提前退出——最多再把当前这一个请求跑完，不再进入
+         *       下一次重试；剩余节点并入未执行统计。排队中的记录轮到它时不再执行，
+         *       占着的队列名额当场释放
+         *     - 僵尸记录（进程重启致后台线程丢失）：直接落 terminated
+         *     - 方案成员：连带终止**同一次**方案运行里其余排队 / 执行中的成员——同一个方案跑了两遍，
+         *       终止其中一遍不影响另一遍（运行标识上线之前的记录按方案整体算）
+         *     - 这条执行在处理期间自己跑完了：它的成功 / 失败原样保留，不会被改成已终止
          */
         post: operations["terminate_execution_api_executions__exec_id__terminate_post"];
         delete?: never;
@@ -2070,6 +2162,10 @@ export interface components {
              * @default []
              */
             fields: components["schemas"]["ApiFieldIn"][];
+            /** Crypto Config */
+            crypto_config?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * ApiDebugRequest
@@ -2329,6 +2425,10 @@ export interface components {
              * @default []
              */
             fields: components["schemas"]["ApiFieldOut"][];
+            /** Crypto Config */
+            crypto_config?: {
+                [key: string]: unknown;
+            } | null;
             /** Created At */
             created_at?: string | null;
             /** Created By */
@@ -2382,6 +2482,10 @@ export interface components {
             } | null;
             /** Fields */
             fields?: components["schemas"]["ApiFieldIn"][] | null;
+            /** Crypto Config */
+            crypto_config?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** AssertionRecordOut */
         AssertionRecordOut: {
@@ -2472,14 +2576,36 @@ export interface components {
             file: string;
         };
         /**
+         * CallbackVerifyRequest
+         * @description 回调验签工具：粘贴海关推送的完整回调报文，用环境密钥库中指定公钥验签。
+         *     key_name 为空时取第一对
+         */
+        CallbackVerifyRequest: {
+            /**
+             * Key Name
+             * @default
+             */
+            key_name: string;
+            /** Payload */
+            payload: {
+                [key: string]: unknown;
+            };
+        };
+        /**
          * CaseBatchMove
-         * @description 批量移动用例到指定分组（group_id 为 null 表示移到未分组）
+         * @description 批量移动用例到指定分组（group_id 为 null 表示移到未分组）。
+         *
+         *     project_id：发起移动的项目视角。跨系统用例（原生项目 ≠ project_id）不写
+         *     group_id 列，改写 (case_id, project_id) 分组覆写——两项目分组互不连坐；
+         *     原生项目成员照旧更新 group_id。缺省 = 全部按原生语义（兼容旧调用）。
          */
         CaseBatchMove: {
             /** Case Ids */
             case_ids: number[];
             /** Group Id */
             group_id?: number | null;
+            /** Project Id */
+            project_id?: number | null;
         };
         /**
          * CaseCombineRequest
@@ -2555,6 +2681,20 @@ export interface components {
              */
             dry_run: boolean;
         };
+        /**
+         * CaseProjectEnvIn
+         * @description 设置跨系统用例在指定项目视角的执行环境（2026-11-13）。
+         *
+         *     env_id 为 null = 清除绑定回退该项目默认环境；project_id 须为该用例派生
+         *     归属的非原生项目，env 须属于该项目。生效范围：仅该用例内属于该项目的
+         *     节点（节点显式绑定的环境不受影响）。
+         */
+        CaseProjectEnvIn: {
+            /** Project Id */
+            project_id: number;
+            /** Env Id */
+            env_id?: number | null;
+        };
         /** CaseReorderItem */
         CaseReorderItem: {
             /** Id */
@@ -2589,6 +2729,18 @@ export interface components {
         ChangePasswordRequest: {
             /** New Password */
             new_password: string;
+        };
+        /**
+         * CipherTestRequest
+         * @description 环境「测试加解密」：对已保存密钥对做配对校验 + 分段加解密往返自检。
+         *     name 为空时取第一对（同 test-db/test-login 口径：只测已保存值）
+         */
+        CipherTestRequest: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
         };
         /**
          * CleanupResultOut
@@ -2819,6 +2971,10 @@ export interface components {
             common_headers: {
                 [key: string]: unknown;
             };
+            /** Cipher Config */
+            cipher_config?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Success Codes
              * @default 200
@@ -2889,6 +3045,10 @@ export interface components {
             common_headers: {
                 [key: string]: unknown;
             };
+            /** Cipher Config */
+            cipher_config?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Success Codes
              * @default 200
@@ -2954,6 +3114,10 @@ export interface components {
             } | null;
             /** Common Headers */
             common_headers?: {
+                [key: string]: unknown;
+            } | null;
+            /** Cipher Config */
+            cipher_config?: {
                 [key: string]: unknown;
             } | null;
             /** Success Codes */
@@ -3644,6 +3808,16 @@ export interface components {
             /** Description */
             description?: string | null;
         };
+        /**
+         * ProjectEnvBindingOut
+         * @description 跨系统用例的项目环境绑定（详情页回填：设计器提示各项目生效环境用）
+         */
+        ProjectEnvBindingOut: {
+            /** Project Id */
+            project_id: number;
+            /** Env Id */
+            env_id: number;
+        };
         /** ProjectOut */
         ProjectOut: {
             /** Created At */
@@ -3797,6 +3971,10 @@ export interface components {
             retry_history?: {
                 [key: string]: unknown;
             }[] | null;
+            /** Cipher Snapshot */
+            cipher_snapshot?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Resumed
              * @default false
@@ -3874,6 +4052,8 @@ export interface components {
             env_id?: number | null;
             /** Env Name */
             env_name?: string | null;
+            /** Env Source */
+            env_source?: string | null;
             /**
              * Sort Order
              * @default 0
@@ -3898,6 +4078,11 @@ export interface components {
              * @default []
              */
             involved_project_ids: number[];
+            /**
+             * Project Env Bindings
+             * @default []
+             */
+            project_env_bindings: components["schemas"]["ProjectEnvBindingOut"][];
             /** Last Exec At */
             last_exec_at?: string | null;
             /** Last Exec Status */
@@ -4095,6 +4280,10 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+            /** Input */
+            input?: unknown;
+            /** Context */
+            ctx?: Record<string, never>;
         };
     };
     responses: never;
@@ -4105,6 +4294,26 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    health_api_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     login_api_auth_login_post: {
         parameters: {
             query?: never;
@@ -5242,6 +5451,80 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_cipher_api_environments__env_id__test_cipher_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path: {
+                env_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CipherTestRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    verify_callback_api_environments__env_id__verify_callback_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path: {
+                env_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CallbackVerifyRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -6463,6 +6746,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DatasetBindingIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestCaseOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_project_env_api_testcases__case_id__project_env_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path: {
+                case_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaseProjectEnvIn"];
             };
         };
         responses: {

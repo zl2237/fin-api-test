@@ -872,6 +872,35 @@ class TestReplayStep:
         assert transport.sent[0]["body"] == {"bl_no": "BL002"}
         assert response.json()["request_body"] == {"bl_no": "BL002"}
 
+    def test_a_step_whose_stored_request_body_was_cut_cannot_be_replayed_as_it_is(self, app_client, transport):
+        """存下来的请求体超过落库上限、只有前半截：不能原样重放——半截请求体会连标记一起发给
+        被测系统，「重放通过」之后同步进数据集的也是半截"""
+        with app_client.factory() as db:
+            refs = _seed_report(db)
+            db.get(models.StepRecord, refs.step_id).request_body = {
+                "bl_no": "BL001", "__truncated__": {"original_bytes": 9 * 1024 * 1024}}
+            db.commit()
+
+        response = app_client.client.post(REPLAY.format(refs.step_id), json={})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "这一步的请求体过大，报告里没有完整保存，不能原样重放；请改写请求体后再重放"}
+        assert transport.sent == []                                   # 什么都没发出去
+        with app_client.factory() as db:
+            assert db.get(models.StepRecord, refs.step_id).replay_passed_at is None
+
+    def test_an_edited_body_is_replayed_even_if_the_stored_one_was_cut(self, app_client, transport):
+        """改写了请求体的不受影响：发的是改写后的那份"""
+        with app_client.factory() as db:
+            refs = _seed_report(db)
+            db.get(models.StepRecord, refs.step_id).request_body = {"bl_no": "BL001", "__truncated__": {"original_bytes": 9}}
+            db.commit()
+
+        response = app_client.client.post(REPLAY.format(refs.step_id), json={"body_override": {"bl_no": "BL002"}})
+
+        assert response.status_code == 200
+        assert transport.sent[0]["body"] == {"bl_no": "BL002"}
+
     def test_login_failure_is_reported_as_a_failed_replay(self, app_client, transport):
         with app_client.factory() as db:
             refs = _seed_report(db)
@@ -1259,6 +1288,40 @@ class TestResumeExecution:
 
         assert second.status_code == 409 and "已经在续跑" in second.json()["detail"]
         assert len(resume_launches) == 1                      # 仍然只提交过一次
+
+    @pytest.mark.parametrize("column", ["extracted_vars", "request_body"])
+    def test_a_report_whose_earlier_step_was_cut_when_stored_cannot_be_resumed(
+            self, app_client, resume_launches, column):
+        """续跑靠前面成功步骤的提取值和入参当上下文。哪一步的内容过大、报告里只存了前半截，
+        后面引用它的节点就会取不到值：入口直接说清，不让它跑到一半才失败，也不动这条报告"""
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+            first = db.query(models.StepRecord).filter_by(execution_id=refs.record_id, node_id="n1").one()
+            setattr(first, column, {"order_id": "x" * 10, "__truncated__": {"original_bytes": 999999}})
+            db.commit()
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "步骤「n1」的请求或提取结果过大，报告里没有完整保存，"
+                                             "续跑时后面的节点引用不到它的值；请重新执行整条用例"}
+        assert resume_launches == []
+        with app_client.factory() as db:
+            assert db.get(models.ExecutionRecord, refs.record_id).status == "failed"     # 没被占位
+
+    def test_a_failed_step_whose_own_response_was_cut_does_not_block_the_resume(self, app_client, resume_launches):
+        """失败步骤自己的响应过大被截，不影响续跑：起点会真实重发，用不着那份半截响应"""
+        with app_client.factory() as db:
+            refs = _seed_failed_report(db)
+            failed = db.query(models.StepRecord).filter_by(execution_id=refs.record_id, node_id="n2").one()
+            failed.response_status, failed.response_body = 200, {
+                "code": 200, "data": {"id": 7}, "__truncated__": {"original_bytes": 999999}}
+            db.commit()
+
+        response = app_client.client.post(RESUME.format(refs.record_id))
+
+        assert response.status_code == 200, response.text
+        assert _only_launch(resume_launches).resume["start_node"] == "n2"
 
     @pytest.mark.parametrize("gone, reason", [("case", "用例不存在"), ("env", "环境不存在")])
     def test_a_case_or_environment_deleted_meanwhile_fails_the_record(

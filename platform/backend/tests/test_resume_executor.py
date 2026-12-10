@@ -230,6 +230,21 @@ class TestPickingTheReplaySnapshot:
     def test_no_step_for_the_node_means_no_snapshot(self, db):
         assert exec_domain.replay_snapshot_for(db, 1, "n2") is None
 
+    def test_a_response_that_was_cut_when_stored_is_not_replayed(self, db):
+        """落库时超过上限的响应只有前半截：拿它重跑提取和断言会得到错的结果，必须真实重发"""
+        cut = {"code": 200, "data": {"id": 7}, "__truncated__": {"original_bytes": 999999}}
+        _step(db, "n2", "failed", response_status=200, response_body=cut)
+
+        assert exec_domain.replay_snapshot_for(db, 1, "n2") is None
+
+    def test_a_request_body_that_was_cut_when_stored_is_not_replayed_either(self, db):
+        """请求体被截、响应体完好：同样不可用——重放会把半截请求体和标记一起回放进变量池，
+        下游节点就把它们当成完整值用了。这种情况真实重发"""
+        _step(db, "n2", "failed", response_status=200, response_body={"code": 200, "data": {"id": 7}},
+              request_body={"bl_no": "BL001", "__truncated__": {"original_bytes": 9 * 1024 * 1024}})
+
+        assert exec_domain.replay_snapshot_for(db, 1, "n2") is None
+
 
 class TestThePlanIsMadeBeforeTheRun:
     def test_points_at_the_start_node_and_leaves_the_old_steps_for_later(self, db):

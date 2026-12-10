@@ -5,7 +5,7 @@
 
 只替换会跑进后台的部分：
 - 一键执行在「提交线程池」处截断：execution_launcher.submit_batch_execution 换成记录器，
-  执行记录照常真实落库为 running，但没有任何线程去执行；run_plan 收尾起的通知看门狗线程同样不起；
+  执行记录照常真实落库为排队中（queued），但没有任何线程去执行；run_plan 收尾起的通知看门狗线程同样不起；
   「提交失败」的分支用一提交就报错的线程池替身；
 - 调度器在测试里没有启动：scheduler_service.upsert_plan_job / remove_plan_job 换成记录器，
   用来断言「哪些改动会同步定时 job」。
@@ -38,7 +38,7 @@ def _stand_in_user_exists_in_the_database(app_client):
 
 @pytest.fixture()
 def launches(monkeypatch):
-    """执行的最后一环换成记录器：记录照常真实落库为 running，但不起任何线程、不起通知看门狗"""
+    """执行的最后一环换成记录器：记录照常真实落库为排队中，但不起任何线程、不起通知看门狗"""
     calls = []
     monkeypatch.setattr(launcher, "submit_batch_execution",
                         lambda specs, concurrency=4: calls.append([list(specs), concurrency]))

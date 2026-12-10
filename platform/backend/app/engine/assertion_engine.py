@@ -34,6 +34,18 @@ from . import waits
 from .param_resolver import render_placeholders, resolve_param
 from .variables import ReferenceError, VariableRegistry
 
+# 默认文案里一个值最多写这么多字符。文案本身要落进 500 字符的列（assertion_records.message）：
+# 把整个列表 / 对象写进去，看报告的人用不上，MySQL 严格模式下这一步还会因为文案超长落不了库
+_BRIEF_LIMIT = 200
+_MESSAGE_MAX_CHARS = 500
+
+
+def _brief(value: Any) -> str:
+    """文案里一个值的写法：短的照写，长的只写开头并注明原长；空串写成 ''，免得文案以空白结尾"""
+    text = value if isinstance(value, str) and value else repr(value)
+    return text if len(text) <= _BRIEF_LIMIT else f"{text[:_BRIEF_LIMIT]}…（共 {len(text)} 字符）"
+
+
 
 class AssertionEngine:
     """断言引擎 v2（2026-09-30 参数模型）。
@@ -43,6 +55,8 @@ class AssertionEngine:
       （message 带引用链），不让单条断言异常打断整个节点
     - DB 断言 SQL 的变量引用为 {{节点.变量}} 占位（旧 ${xxx} 废止），
       占位取值失败 = 断言失败（原因可见）
+    - 每种断言都有默认文案：rule 里的 message 留空时写一句「期望什么、实际什么」，
+      报告的消息列和失败通知不用人再去对比期望值 / 实际值两列
     """
 
     def __init__(self, registry: VariableRegistry, db_client=None, self_node: str = "",
@@ -86,14 +100,16 @@ class AssertionEngine:
             expected, err = self._eval_expected(rule, "assertion:json_path_equals.expected")
             if err:
                 return self._pack(False, rule_type, None, None, (message or rule.get("path") or "") + f" [{err}]")
-            return self._pack(actual == expected, rule_type, actual, expected, message or f"{rule.get('path')} 期望 {expected}, 实际 {actual}")
+            return self._pack(actual == expected, rule_type, actual, expected,
+                              message or f"{rule.get('path')} 期望 {_brief(expected)}, 实际 {_brief(actual)}")
 
         if rule_type == "json_path_not_equals":
             actual = self._jsonpath_get(response_body, rule.get("path") or "")
             expected, err = self._eval_expected(rule, "assertion:json_path_not_equals.expected")
             if err:
                 return self._pack(False, rule_type, None, None, (message or "") + f" [{err}]")
-            return self._pack(actual != expected, rule_type, actual, expected, message)
+            return self._pack(actual != expected, rule_type, actual, expected,
+                              message or f"{rule.get('path')} 不应等于 {_brief(expected)}, 实际 {_brief(actual)}")
 
         if rule_type == "json_path_contains":
             actual = self._jsonpath_get(response_body, rule.get("path") or "")
@@ -101,16 +117,20 @@ class AssertionEngine:
             if err:
                 return self._pack(False, rule_type, None, None, (message or "") + f" [{err}]")
             passed = expected in actual if actual is not None else False
-            return self._pack(passed, rule_type, actual, expected, message)
+            return self._pack(passed, rule_type, actual, expected,
+                              message or f"{rule.get('path')} 期望包含 {_brief(expected)}, 实际 {_brief(actual)}")
 
         if rule_type == "json_path_exists":
             actual = self._jsonpath_get(response_body, rule.get("path") or "")
-            return self._pack(actual is not None, rule_type, actual, "exists", message)
+            passed = actual is not None
+            return self._pack(passed, rule_type, actual, "exists",
+                              message or f"{rule.get('path')} 应存在，实际{'存在' if passed else '不存在'}")
 
         if rule_type == "json_path_not_empty":
             actual = self._jsonpath_get(response_body, rule.get("path") or "")
             passed = bool(actual) or actual == 0 or actual is False
-            return self._pack(passed, rule_type, actual, "not_empty", message)
+            return self._pack(passed, rule_type, actual, "not_empty",
+                              message or f"{rule.get('path')} 应非空, 实际 {_brief(actual)}")
 
         if rule_type == "json_path_match_regex":
             actual = self._jsonpath_get(response_body, rule.get("path") or "")
@@ -121,7 +141,8 @@ class AssertionEngine:
                 if perr:
                     return self._pack(False, rule_type, None, None, (message or "") + f" [{perr}]")
             passed = bool(re.search(str(pattern), str(actual))) if actual is not None else False
-            return self._pack(passed, rule_type, actual, pattern, message or f"{rule.get('path')} 期望匹配正则 /{pattern}/, 实际 {actual}")
+            return self._pack(passed, rule_type, actual, pattern,
+                              message or f"{rule.get('path')} 期望匹配正则 /{pattern}/, 实际 {_brief(actual)}")
 
         if rule_type == "json_path_type_equals":
             actual = self._jsonpath_get(response_body, rule.get("path") or "")
@@ -142,7 +163,8 @@ class AssertionEngine:
                 passed = int(status_code) == int(expected or 0)
             except (TypeError, ValueError):
                 passed = str(status_code) == str(expected)
-            return self._pack(passed, rule_type, status_code, expected, message)
+            return self._pack(passed, rule_type, status_code, expected,
+                              message or f"HTTP 状态码期望 {expected}, 实际 {status_code}")
 
         if rule_type == "response_time_less_than":
             expected, err = self._eval_expected(rule, "assertion:response_time_less_than.expected")
@@ -152,7 +174,9 @@ class AssertionEngine:
                 threshold = float(expected)
             except (TypeError, ValueError):
                 return self._pack(False, rule_type, response_time_ms, expected, message or f"期望值不是数字: {expected}")
-            return self._pack(response_time_ms < threshold, rule_type, response_time_ms, expected, message or f"响应时间 {response_time_ms}ms 超过 {expected}ms")
+            passed = response_time_ms < threshold
+            return self._pack(passed, rule_type, response_time_ms, expected,
+                              message or f"响应时间 {response_time_ms}ms {'未超过' if passed else '超过'} {expected}ms")
 
         if rule_type in ("db_query_equals", "db_query_not_equals", "db_query_not_empty",
                          "db_query_count_equals", "db_query_count_greater_than", "db_query_count_less_than"):
@@ -221,7 +245,7 @@ class AssertionEngine:
             expected, err = self._eval_expected(rule, "assertion:db_query_equals.expected")
             if err:
                 return self._pack(False, rule_type, actual, None, (message or "") + f" [{err}]")
-            return self._pack(self._loose_equals(actual, expected), rule_type, actual, expected, message or f"DB字段 {field or ''} 期望 {expected}, 实际 {actual}")
+            return self._pack(self._loose_equals(actual, expected), rule_type, actual, expected, message or f"DB字段 {field or ''} 期望 {_brief(expected)}, 实际 {_brief(actual)}")
         if rule_type == "db_query_not_equals":
             # DB 字段不等于期望值（对应代码里的 not_equal）
             field = rule.get("field")
@@ -236,10 +260,11 @@ class AssertionEngine:
             expected, err = self._eval_expected(rule, "assertion:db_query_not_equals.expected")
             if err:
                 return self._pack(False, rule_type, actual, None, (message or "") + f" [{err}]")
-            return self._pack(not self._loose_equals(actual, expected), rule_type, actual, expected, message or f"DB字段 {field or ''} 不应等于 {expected}, 实际 {actual}")
+            return self._pack(not self._loose_equals(actual, expected), rule_type, actual, expected, message or f"DB字段 {field or ''} 不应等于 {_brief(expected)}, 实际 {_brief(actual)}")
         if rule_type == "db_query_not_empty":
             passed = bool(rows)
-            return self._pack(passed, rule_type, rows, "not_empty", message)
+            return self._pack(passed, rule_type, rows, "not_empty",
+                              message or f"SQL 查询应有结果，实际 {len(rows) if rows else 0} 行")
         if rule_type == "db_query_count_equals":
             actual = len(rows) if rows else 0
             expected, err = self._eval_expected(rule, "assertion:db_query_count_equals.expected")
@@ -336,14 +361,14 @@ class AssertionEngine:
                 passed, "db_vs_jsonpath_not_equals",
                 {"db": db_value, "response": json_value},
                 "not_equal",
-                message or f"DB值({db_value}) 与 响应值({json_value}) 应不相等但一致",
+                message or f"DB值({_brief(db_value)}) 与 响应值({_brief(json_value)}) 应不相等但一致",
             )
         passed = db_value == json_value
         return self._pack(
             passed, "db_vs_jsonpath_equals",
             {"db": db_value, "response": json_value},
             "equal",
-            message or f"DB值({db_value}) 与 响应值({json_value}) 不一致",
+            message or f"DB值({_brief(db_value)}) 与 响应值({_brief(json_value)}) 不一致",
         )
 
     def _eval_response_sign(self, response_body: Any, rule: dict, message: str) -> dict:
@@ -445,5 +470,7 @@ class AssertionEngine:
             "type": rule_type,
             "actual": actual,
             "expected": expected,
-            "message": message,
+            # 文案落进 500 字符的列：不管是谁写的、有多长，都在这里截住，
+            # 不让一步因为一句说明落不了库（严格模式下是整条执行被判失败、这一步的记录丢失）
+            "message": message if len(message) <= _MESSAGE_MAX_CHARS else message[:_MESSAGE_MAX_CHARS - 1] + "…",
         }

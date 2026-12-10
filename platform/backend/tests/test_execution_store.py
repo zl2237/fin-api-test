@@ -5,16 +5,20 @@
 所以这个出口本身要在真库上验，不能只靠替身。
 """
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.orm import sessionmaker
 
 from app import models
+from app.core.json_budget import TRUNCATED_KEY, is_truncated, json_bytes
 from app.engine import dag_executor as dag_module
 from app.engine.dag_executor import DagExecutor
 from app.engine.events import AssertionResult, StepResult
+from app.engine.snapshot import snapshot_of
 from app.runtime.persistence import DbSink, ExecutionStore, ResumingStore
 from app.runtime.snapshot import load_execution_snapshot
+from tests.test_execute_node import StubHttpClient, _api, _config
 
 
 @pytest.fixture()
@@ -283,3 +287,122 @@ class TestResumingStore:
 
         db.expire_all()
         assert [s.node_id for s in db.query(models.StepRecord).order_by(models.StepRecord.id)] == ["n1", "n2", "n3"]
+
+
+class TestKeepingStepsStorable:
+    """落库上限（审计 R34）。此前请求 / 响应体原样入库：超大响应这一行就超大，超过数据库单个
+    报文的上限——这一步落库失败，执行被标成失败，这一步的记录还丢了。现在超了只留前面一部分，
+    截断处留标记"""
+
+    MIB = 1024 * 1024
+
+    def test_a_huge_response_lands_with_its_head_and_a_mark(self, db, engine):
+        record = _record(db)
+        rows = [{"id": i, "name": f"订单{i:06d}", "amount": 100 + i} for i in range(60000)]
+        response = {"code": 200, "data": {"total": len(rows), "list": rows}}
+        assert json_bytes(response) > 2 * self.MIB                      # 2 MB 多
+
+        DbSink(sessionmaker(bind=engine)).record_step(_result(record.id, response_body=response))
+
+        db.expire_all()
+        saved = db.query(models.StepRecord).one()
+        assert 256 * 1024 < json_bytes(saved.response_body) <= self.MIB   # 响应体的上限是 1 MiB，不是别的字段的 256 KiB
+        assert is_truncated(saved.response_body)
+        assert (saved.status, saved.response_body["code"], saved.response_body["data"]["total"]) == (
+            "success", 200, 60000)
+        kept = saved.response_body["data"]["list"]
+        assert kept[:-1] == rows[:len(kept) - 1] and len(kept) > 1000    # 前面的一千多条原样，末尾写明还有多少没保存
+        assert saved.response_body[TRUNCATED_KEY] == {"original_bytes": json_bytes(response)}
+
+    def test_each_field_has_its_own_cap_and_the_whole_step_stays_small(self, db, engine):
+        """请求体、响应体各 1 MiB，其余字段各 256 KiB：每个字段都超大时，一步合计也到不了 4 MiB"""
+        record = _record(db)
+        huge = "x" * (3 * self.MIB)
+
+        DbSink(sessionmaker(bind=engine)).record_step(_result(
+            record.id, request_body={"data": huge}, response_body={"data": huge},
+            request_headers={"X-Big": huge}, extracted_vars={"everything": huge},
+            post_extract=[{"name": "all", "note": huge}],
+            retry_history=[{"attempt": 1, "response": huge}], cipher_snapshot={"request": huge}))
+
+        db.expire_all()
+        saved = db.query(models.StepRecord).one()
+        assert json_bytes(saved.request_body) > 256 * 1024      # 请求体的上限也是 1 MiB，不是别的字段的 256 KiB
+        caps = {"request_body": self.MIB, "response_body": self.MIB, "request_headers": self.MIB // 4,
+                "post_extract": self.MIB // 4,
+                "extracted_vars": self.MIB // 4, "retry_history": self.MIB // 4, "cipher_snapshot": self.MIB // 4}
+        for column, cap in caps.items():
+            assert json_bytes(getattr(saved, column)) <= cap and is_truncated(getattr(saved, column)), column
+        assert sum(json_bytes(getattr(saved, column)) for column in caps) < 4 * self.MIB
+        assert (saved.node_id, saved.api_name, saved.status, saved.response_status) == (   # 别的列原样
+            "n1", "下单", "success", 200)
+
+    def test_what_fits_is_stored_byte_for_byte(self, db, engine):
+        """线上最大的响应不到 20 KB：这种一个字节都不变，也不带标记"""
+        record = _record(db)
+        response = {"code": 200, "data": {"list": [{"id": i} for i in range(300)]}}
+
+        DbSink(sessionmaker(bind=engine)).record_step(_result(record.id, response_body=response))
+
+        db.expire_all()
+        saved = db.query(models.StepRecord).one()
+        assert saved.response_body == response and not is_truncated(saved.response_body)
+
+    def test_the_line_is_drawn_at_1_mib(self, db, engine):
+        """正好 1 MiB 的原样保存，多一个字节就被截：手册和设计文档里写的上限就是这条线"""
+        def body_of(size):
+            return {"data": "x" * (size - json_bytes({"data": ""}))}
+
+        just_under, just_over = body_of(self.MIB), body_of(self.MIB + 1)
+        assert (json_bytes(just_under), json_bytes(just_over)) == (self.MIB, self.MIB + 1)
+        DbSink(sessionmaker(bind=engine)).record_step(_result(_record(db).id, response_body=just_under))
+        DbSink(sessionmaker(bind=engine)).record_step(_result(_record(db).id, response_body=just_over))
+
+        db.expire_all()
+        under, over = db.query(models.StepRecord).order_by(models.StepRecord.id)
+        assert under.response_body == just_under and not is_truncated(under.response_body)
+        assert is_truncated(over.response_body) and over.response_body["data"].endswith("字符）")
+
+    def test_the_assertion_columns_respect_their_column_sizes(self, db, engine):
+        """断言记录的文案列是 500 字符、实际值 / 期望值列是 TEXT（65535 字节）：超了同样会让这一步
+        落不了库（MySQL 严格模式下，断言打在一个大列表上就会这样）。引擎那边已经把默认文案写短，
+        这里是最后一道"""
+        record = _record(db)
+        rows = [{"id": i, "name": f"订单{i:06d}"} for i in range(3000)]
+
+        DbSink(sessionmaker(bind=engine)).record_step(_result(record.id, assertions=[AssertionResult(
+            type="json_path_equals", rule_config={}, passed=False, actual=rows, expected=rows,
+            message="字" * 800)]))
+
+        db.expire_all()
+        saved = db.query(models.AssertionRecord).one()
+        assert len(saved.message) == 500 and (saved.result, saved.rule_type) == (False, "json_path_equals")
+        for column in ("actual_value", "expected_value"):
+            value = getattr(saved, column)
+            assert len(value.encode("utf-8")) <= 65_000 and value.endswith("已截断）")
+            assert value.startswith("[{'id': 0")                              # 开头还在，报告里看得到是什么
+
+    def test_assertions_and_extraction_see_the_whole_response_before_anything_is_cut(self, db, engine, monkeypatch):
+        """截断只发生在落库这一步：断言和提取面对的是完整响应。这里取的是 15 万条列表的
+        最后一项——存下来的响应里早就没有这一项了"""
+        record = _record(db)
+        client = StubHttpClient(response={"code": 200, "data": {"list": [{"id": i} for i in range(150000)]}})
+        last = "$.data.list[149999].id"
+        config = _config(api_id=10, assertions=[{"type": "json_path_equals", "path": last, "expected": 149999}],
+                         post_extract=[{"name": "last_id", "source": "response", "json_path": last, "sql": "", "field": ""}])
+        snapshot = snapshot_of(
+            case=SimpleNamespace(id=1, dag_config={"nodes": [{"id": "n1"}], "edges": []}, project_id=None),
+            env=SimpleNamespace(id=2, timeout=5, node_retry_count=0, node_retry_interval=1),
+            apis={10: _api()}, nodes={"n1": config})
+        monkeypatch.setattr(dag_module, "build_http_client", lambda env: client)
+        monkeypatch.setattr(dag_module, "build_db_client", lambda env: None)
+        monkeypatch.setattr(dag_module, "login", lambda client, env: None)
+
+        outcome = DagExecutor(snapshot, ExecutionStore(sessionmaker(bind=engine), record.id)).execute(record.id)
+
+        assert outcome.status == "success", outcome.summary
+        db.expire_all()
+        saved = db.query(models.StepRecord).one()
+        assert saved.status == "success" and saved.extracted_vars == {"last_id": 149999}
+        assert saved.assertions[0].result is True
+        assert is_truncated(saved.response_body) and len(saved.response_body["data"]["list"]) < 100000

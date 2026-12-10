@@ -3931,7 +3931,7 @@
           "接口定义"
         ],
         "summary": "Debug Api",
-        "description": "单接口调试：指定环境执行一次接口，返回请求/响应详情。\n仅支持 GET/POST（与 DAG 执行引擎一致）；PUT/DELETE 给出明确提示。\n登录、请求逻辑复用 runtime_service / body_builder，保证调试与实际执行行为一致。",
+        "description": "单接口调试：指定环境执行一次接口，返回请求/响应详情。\n按接口自己的 HTTP 方法发（GET / POST / PUT / DELETE / PATCH 等），与执行引擎一致。\n登录、请求逻辑复用 runtime_service / body_builder，保证调试与实际执行行为一致。",
         "operationId": "debug_api_api_apis__api_id__debug_post",
         "security": [
           {

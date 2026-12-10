@@ -13,9 +13,12 @@
   引用会断链（如 915：n_create 的 bl_no 入参）；用请求体快照按执行期同口径
   （完整路径 + 末段别名）还原。数组请求体锚定首元素字段（与配置路径口径一致）。
 数据集行为 per-node 入参配置（非键值），不在此打底（执行侧 dataset_vars 消费）。
+落库时超过上限被截断的请求体 / 提取值只有前半截：不进 seed（顶层标记见 core/json_budget.py）。
 """
 import json
 from typing import Any, Iterator
+
+from ..core.json_budget import is_truncated
 
 
 def iter_body_paths(obj: Any, prefix: str = "", *, top: bool = True) -> Iterator[tuple[str, Any]]:
@@ -80,8 +83,10 @@ def build_report_context(steps: list[Any], before_node: str | None = None) -> di
         if not node_id:
             continue
         ns = seed.setdefault(node_id, {})
+        # 落库时超过上限被截断的请求体 / 提取值只有前半截，不能当上下文（后面的节点会悄悄用到
+        # 半截数据）：被截的那一样不进 seed，引用它的节点会明确报取值失败；没截的照常
         vars_ = getattr(step, "extracted_vars", None)
-        extracted = vars_ if isinstance(vars_, dict) else {}
+        extracted = vars_ if isinstance(vars_, dict) and not is_truncated(vars_) else {}
         ns.update(extracted)
         # 入参回放：本步骤后置提取名优先于同名入参路径；历史值被最新成功覆盖
         body = getattr(step, "request_body", None)
@@ -90,7 +95,7 @@ def build_report_context(steps: list[Any], before_node: str | None = None) -> di
                 body = json.loads(body)
             except Exception:
                 body = None
-        if isinstance(body, (dict, list)):
+        if isinstance(body, (dict, list)) and not is_truncated(body):
             for path, val in iter_replay_paths(body, extracted):
                 ns[path] = val
     return seed

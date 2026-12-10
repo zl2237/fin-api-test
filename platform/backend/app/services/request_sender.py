@@ -2,7 +2,9 @@
 
 此前同一逻辑存在两份平行实现（engine/dag_executor._send_request 与
 routers/apis.debug_api 内联），本模块归一为单一事实来源：
-- GET/POST 分发；含 file 字段时走 multipart（Content-Type 剥离/恢复、form_data 组装）
+- 按接口自己的方法发：GET / DELETE 的入参走查询串，POST / PUT / PATCH 等走请求体；
+  含 file 字段时走 multipart（Content-Type 剥离/恢复、form_data 组装）。
+  成功时交回真实的状态码（2xx 都算成功：PUT 常回 201、DELETE 常回 204）
 - 异常四分类：HttpStatusError(status) / BusinessError(200+业务码)
   / Auth|Timeout|JsonParse(0) / 其他(0)
 - 加密传输/参数签名（接口 crypto_config.request.mode）：mode="encrypt"（缺省，
@@ -104,6 +106,38 @@ def _is_form_urlencoded(headers: dict | None) -> bool:
     """headers 声明 Content-Type 为 x-www-form-urlencoded（curl 导入的表单接口）"""
     ct = (headers or {}).get("Content-Type") or (headers or {}).get("content-type") or ""
     return "x-www-form-urlencoded" in ct.lower()
+
+
+def _query_params(body: Any) -> Any:
+    """GET / DELETE 的查询参数：数组请求体（is_array_body）取首元素，
+    避免整个 list 传给 requests.params 触发 k-v 解包异常"""
+    if isinstance(body, list) and body and isinstance(body[0], dict):
+        return body[0]
+    return body
+
+
+def _send_json(client, method: str, path: str, body: Any, timeout) -> Any:
+    """按方法发 JSON 请求体。POST 走 HttpClient 原来的 post，别的方法走通用入口 request"""
+    if method == "POST":
+        return client.post(path, json=body, timeout=timeout)
+    return client.request(method, path, json=body, timeout=timeout)
+
+
+def _send_form(client, method: str, path: str, data, timeout, files=None) -> Any:
+    """按方法发表单 / multipart。POST 走 HttpClient 原来的 post_form / post_multipart，
+    别的方法走通用入口 request"""
+    if method != "POST":
+        return client.request(method, path, data=data, files=files, timeout=timeout)
+    if files:
+        return client.post_multipart(path, data=data, files=files, timeout=timeout)
+    return client.post_form(path, data=data, timeout=timeout)
+
+
+def _status_of(client) -> int:
+    """这次请求真实的状态码。HttpClient 记着最近一次响应的状态（201 / 204 也是成功）；
+    没有这个记忆的调用方（比如测试替身）照旧当 200"""
+    status = getattr(client, "last_status_code", None)
+    return status if isinstance(status, int) and status > 0 else 200
 
 
 def _build_response_decoder(resp_cfg: dict, req_cfg: dict,
@@ -249,9 +283,10 @@ def send_request(db, client, api, body: Any,
         # 返回值驱动，不接异常 ——
         if req_on:
             req_mode = str(req_cfg.get("mode") or "encrypt").strip().lower()
-            if api.method.upper() == "GET":
+            if api.method.upper() in ("GET", "DELETE"):
+                # DELETE 的入参和 GET 一样在查询串上，同样放不下密文
                 raise CipherError(
-                    f"接口【{api.name}】开启了请求加密/参数签名，但 GET 请求的参数"
+                    f"接口【{api.name}】开启了请求加密/参数签名，但 {api.method.upper()} 请求的参数"
                     "在 URL 上无法承载，请关闭加密配置或改用 POST")
             if file_fields or _is_form_urlencoded(headers if headers is not None
                                                   else getattr(client, "headers", None)):
@@ -292,63 +327,52 @@ def send_request(db, client, api, body: Any,
             decoder_installed = True
         if headers is not None:
             client.headers = headers
-        if api.method.upper() == "GET":
-            # 数组请求体（is_array_body）取首元素作 query 参数，
-            # 避免整个 list 传给 requests.params 触发 k-v 解包异常
-            params = wire_body
-            if isinstance(wire_body, list) and wire_body and isinstance(wire_body[0], dict):
-                params = wire_body[0]
-            resp = client.get(api.path, params=params, timeout=timeout)
+        method = (api.method or "POST").upper()
+        if method == "GET":
+            resp = client.get(api.path, params=_query_params(wire_body), timeout=timeout)
+        elif method == "DELETE" and not file_fields and not _is_form_urlencoded(client.headers):
+            # DELETE 的入参和 GET 一样走查询串（Swagger 里 DELETE 的参数就在查询串上）。
+            # 接口声明了表单编码的除外：那是导入时带了表单请求体，照原样放回请求体（下面的表单分支）
+            resp = client.request("DELETE", api.path, params=_query_params(wire_body), timeout=timeout)
         elif file_fields:
-            # 含文件字段：构建 multipart/form-data
+            # 含文件字段：构建 multipart/form-data。字段值非空就必须带上文件，取不到时
+            # build_multipart_files 直接抛错（原因可见）——没有「丢掉文件照发」的回落
             files_payload = build_multipart_files(db, file_fields)
-            if files_payload:
-                # multipart 请求去掉 Content-Type，让 requests 自动生成 boundary
-                saved_headers = client.headers
-                multipart_headers = {k: v for k, v in saved_headers.items()
-                                     if k.lower() != "content-type"}
-                client.headers = multipart_headers
-                # multipart form_data：dict 直接用，list（数组请求体）取首元素
-                if isinstance(wire_body, dict):
-                    form_data = wire_body
-                elif isinstance(wire_body, list) and wire_body and isinstance(wire_body[0], dict):
-                    form_data = wire_body[0]
-                else:
-                    form_data = None
-                try:
-                    resp = client.post_multipart(
-                        api.path, data=form_data, files=files_payload, timeout=timeout
-                    )
-                finally:
-                    client.headers = saved_headers
-            elif _is_form_urlencoded(client.headers):
-                # 无有效文件可发 + 表单接口：按声明编码发送（与下方 POST 主分支同口径）
-                form_data = wire_body[0] if isinstance(wire_body, list) and wire_body and isinstance(wire_body[0], dict) else wire_body
-                resp = client.post_form(api.path, data=form_data, timeout=timeout)
+            # multipart 请求去掉 Content-Type，让 requests 自动生成 boundary
+            saved_headers = client.headers
+            client.headers = {k: v for k, v in saved_headers.items() if k.lower() != "content-type"}
+            # multipart form_data：dict 直接用，list（数组请求体）取首元素
+            if isinstance(wire_body, dict):
+                form_data = wire_body
+            elif isinstance(wire_body, list) and wire_body and isinstance(wire_body[0], dict):
+                form_data = wire_body[0]
             else:
-                resp = client.post(api.path, json=wire_body, timeout=timeout)
+                form_data = None
+            try:
+                resp = _send_form(client, method, api.path, form_data, timeout, files=files_payload)
+            finally:
+                client.headers = saved_headers
         elif _is_form_urlencoded(client.headers):
             # 表单接口（curl 导入声明 x-www-form-urlencoded）：必须用表单编码发送。
             # 此前统一走 json= 且 headers 已声明 form 时 requests 不会改写 Content-Type，
             # 形成「form 声明 + JSON 文本」的错配请求，服务端按表单解析取不到任何字段
             # （如 precheckSyncFiles.html 的 order_no）。数组请求体取首元素（与 GET/multipart 同口径）
-            form_data = wire_body[0] if isinstance(wire_body, list) and wire_body and isinstance(wire_body[0], dict) else wire_body
-            resp = client.post_form(api.path, data=form_data, timeout=timeout)
+            resp = _send_form(client, method, api.path, _query_params(wire_body), timeout)
         else:
-            resp = client.post(api.path, json=wire_body, timeout=timeout)
-        # HttpClient 成功返回即 HTTP 200 且业务码 200
-        return 200, resp, None
+            resp = _send_json(client, method, api.path, wire_body, timeout)
+        # HttpClient 成功返回即 HTTP 2xx 且业务码成功
+        return _status_of(client), resp, None
     except HttpStatusError as e:
         return e.status_code, {"error": str(e)}, str(e)
     except CipherError as e:
-        # 请求侧（未发出）status=0；响应侧（HTTP 已 200 收到报文）status=200 且
+        # 请求侧（未发出）status=0；响应侧（HTTP 已成功收到报文）status 是真实的状态码，且
         # err 非空使步骤判负可见。注意：非空 err 会消耗 DAG 节点级重试额度（见
         # CipherError docstring——确定性配置错误重试必然复现，加密环境保持
         # node_retry_count=0）
-        status = 0 if e.stage == "request" else 200
+        status = 0 if e.stage == "request" else _status_of(client)
         return status, {"error": str(e)}, str(e)
     except BusinessError as e:
-        # HTTP 200 但业务码非 200（平台约定 {code:200}）：响应体仍是真实数据
+        # HTTP 成功（2xx）但业务码不在成功码里（平台约定 {code:200}）：响应体仍是真实数据
         # （如 ThinkPHP 系统成功响应 code:null），原样返回供调试展示与断言取值；
         # error 保留业务码差异说明，通过与否仍由断言判定。
         # 优先取已解析的 resp_json（resp_text 超 2000 字符会被截断致解析失败）
@@ -360,11 +384,11 @@ def send_request(db, client, api, body: Any,
                 body = None
         if not isinstance(body, dict):
             body = {"text": (e.resp_text or "")[:2000]}
-        return 200, body, str(e)
+        return _status_of(client), body, str(e)
     except JsonParseError as e:
-        # HTTP 200 已收到，仅响应体非 JSON（HTML/纯文本等）：请求本身未失败，
-        # 状态码保留 200，原文放 text 字段，通过与否交给断言判定
-        return 200, {"text": e.resp_text[:2000]}, None
+        # HTTP 已成功（2xx），仅响应体不是 JSON 对象（HTML/纯文本/空响应等）：请求本身未失败，
+        # 状态码记真实的，原文放 text 字段，通过与否交给断言判定
+        return _status_of(client), {"text": e.resp_text[:2000]}, None
     except (AuthError, HttpTimeoutError) as e:
         return 0, {"error": str(e)}, str(e)
     except Exception as e:
