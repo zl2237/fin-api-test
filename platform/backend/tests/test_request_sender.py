@@ -397,6 +397,16 @@ class TestOtherMethods:
 
         assert c.calls == [("request", "PUT", "/order", None, None, {"a": "1"}, None, 7)]
 
+    def test_a_delete_that_declares_a_form_body_keeps_it_in_the_body(self):
+        """导入时带了表单请求体的 DELETE（curl -X DELETE -d 'a=1'）：照原样放回请求体，
+        不是挪到查询串上、留着一个没有请求体的表单 Content-Type"""
+        c = MethodClient()
+        c.headers["Content-Type"] = "application/x-www-form-urlencoded"
+
+        send_request(None, c, _api("DELETE"), {"a": "1"}, timeout=7)
+
+        assert c.calls == [("request", "DELETE", "/order", None, None, {"a": "1"}, None, 7)]
+
     def test_the_status_reported_is_the_one_that_came_back(self):
         """201 / 204 也是成功，报告里记真实的状态码，不再一律写 200"""
         c = MethodClient(status=204)

@@ -330,8 +330,9 @@ def send_request(db, client, api, body: Any,
         method = (api.method or "POST").upper()
         if method == "GET":
             resp = client.get(api.path, params=_query_params(wire_body), timeout=timeout)
-        elif method == "DELETE" and not file_fields:
-            # DELETE 的入参和 GET 一样走查询串（Swagger 里 DELETE 的参数就在查询串上）
+        elif method == "DELETE" and not file_fields and not _is_form_urlencoded(client.headers):
+            # DELETE 的入参和 GET 一样走查询串（Swagger 里 DELETE 的参数就在查询串上）。
+            # 接口声明了表单编码的除外：那是导入时带了表单请求体，照原样放回请求体（下面的表单分支）
             resp = client.request("DELETE", api.path, params=_query_params(wire_body), timeout=timeout)
         elif file_fields:
             # 含文件字段：构建 multipart/form-data。字段值非空就必须带上文件，取不到时
