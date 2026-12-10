@@ -12,9 +12,10 @@ router 只管 HTTP 语义与触发后台执行；记录创建/批量创建/清�
 import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -84,6 +85,26 @@ def ensure_case_not_running(db: Session, case_id: int, what: str = "保存") -> 
         raise ValueError(
             f"用例正在执行中{rid}：执行读的是开跑时的配置，此时保存会让报告和当前配置对不上，"
             f"{what}已被阻止；请等执行结束，或到执行记录中手动终止后再保存")
+
+
+def unfinished_executions(db: Session, *, case_ids: Sequence[int] = (),
+                          env_ids: Sequence[int] = ()) -> list[models.ExecutionRecord]:
+    """这些用例上、这些环境上还没结束的执行（排队中或执行中，不含僵尸），最新的在前。
+    用于删除拦截：删掉正在执行的用例 / 环境 / 项目，执行线程照常往下跑，结果和步骤却没处记了。"""
+    conds = []
+    if case_ids:
+        conds.append(models.ExecutionRecord.case_id.in_(case_ids))
+    if env_ids:
+        conds.append(models.ExecutionRecord.env_id.in_(env_ids))
+    if not conds:
+        return []
+    cutoff = datetime.now() - timedelta(hours=_RUNNING_ZOMBIE_HOURS)
+    return (db.query(models.ExecutionRecord)
+            .filter(or_(*conds),
+                    models.ExecutionRecord.status.in_(ACTIVE_STATUSES),
+                    models.ExecutionRecord.started_at >= cutoff)
+            .order_by(models.ExecutionRecord.id.desc())
+            .all())
 
 
 def cleanup_old_records(db: Session, cutoff: datetime) -> int:

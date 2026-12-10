@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from .. import models
 from ..core.errors import ResourceInUseError
+from ..crud.executions import unfinished_executions
 from .file_helpers import build_storage_path
 
 # 错误提示里最多列出的引用方名称数
@@ -46,6 +47,21 @@ def _schedule_ids(db: Session, *, case_ids: list[int], env_ids: list[int]) -> li
     return sorted({i for (i,) in db.query(models.TestSchedule.id).filter(or_(*conds)).all()})
 
 
+def _refuse_while_executions_are_unfinished(db: Session, owner: str, *,
+                                            case_ids: list[int] | None = None,
+                                            env_ids: list[int] | None = None) -> None:
+    """还有执行没结束（排队中或执行中）就拒绝删除：删掉之后执行线程照常往下跑，
+    结果和步骤却没处记了。先等执行结束，或到执行记录里手动终止"""
+    going = unfinished_executions(db, case_ids=case_ids or (), env_ids=env_ids or ())
+    if not going:
+        return
+    names = sorted({name for (name,) in db.query(models.TestCase.name)
+                    .filter(models.TestCase.id.in_({record.case_id for record in going})).all()})
+    raise ResourceInUseError(
+        f"{owner}正有 {len(going)} 条执行还没结束（{_preview(names)}）：删除后这些执行的结果和步骤就没处记了。"
+        "请等执行结束，或到执行记录中手动终止后再删除")
+
+
 def _orphan_files(db: Session, project_id: int) -> list[str]:
     """项目名下删除后不再被任何记录引用的物理文件。
 
@@ -65,8 +81,9 @@ def delete_project(db: Session, project: models.Project) -> DeleteResult:
     """删除项目及其全部子数据，一个事务。
 
     Project 上的 ORM 级联只覆盖 环境 / 接口分组 / 接口 / 用例分组 / 用例 / 版本；
-    其余子表在这里按外键依赖顺序显式清理。被其它项目的用例节点引用
-    （跨系统编排引用了本项目的接口、环境或契约模板）时拒绝，并列出引用方。"""
+    其余子表在这里按外键依赖顺序显式清理。两种情况拒绝，什么都不动：
+    被其它项目的用例节点引用（跨系统编排引用了本项目的接口、环境或契约模板）；
+    项目里还有执行没结束（删掉之后执行线程照常往下跑，结果和步骤没处记了）。"""
     pid = project.id
     case_ids = [i for (i,) in db.query(models.TestCase.id).filter(models.TestCase.project_id == pid).all()]
     api_ids = [i for (i,) in db.query(models.ApiDefinition.id).filter(models.ApiDefinition.project_id == pid).all()]
@@ -93,6 +110,7 @@ def delete_project(db: Session, project: models.Project) -> DeleteResult:
             raise ResourceInUseError(
                 f"项目「{project.name}」被其它项目的用例引用（{_preview(names)}），"
                 "请先在这些用例的编排里移除引用本项目的接口、环境或契约模板的节点")
+    _refuse_while_executions_are_unfinished(db, f"项目「{project.name}」里", case_ids=case_ids)
 
     # 2) 清理不在 ORM 级联链上的子数据（同一事务，不提交）
     schedule_ids = _schedule_ids(db, case_ids=case_ids, env_ids=env_ids)
@@ -154,6 +172,8 @@ def delete_environment(db: Session, env: models.Environment) -> DeleteResult:
     - 用例级绑定该环境的用例：解绑（执行入口会提示重新绑定）
     - 节点级绑定该环境的节点：拒绝。节点解绑后会回落到「接口所属项目的默认环境」，
       请求可能悄悄打到另一个环境，必须由用户先在编排里解除
+    - 这个环境上还有执行没结束：拒绝（此前只拦节点级绑定，用例级绑定的环境随时能删，
+      正在跑的那一条照快照跑完，结果却记回一个已经不存在的环境）
     - 历史执行记录：外键置空，环境名写进 summary.env_name 快照，报告照常显示环境名
       （此前这里有外键约束，任何跑过用例的环境都删不掉）
     - 引用该环境的定时任务：一并删除"""
@@ -165,6 +185,7 @@ def delete_environment(db: Session, env: models.Environment) -> DeleteResult:
         raise ResourceInUseError(
             f"环境「{env.name}」被 {len(names)} 个用例的节点绑定（{_preview(names)}），"
             "请先在这些用例的编排里解除节点的环境绑定")
+    _refuse_while_executions_are_unfinished(db, f"环境「{env.name}」上", env_ids=[env.id])
 
     schedule_ids = _schedule_ids(db, case_ids=[], env_ids=[env.id])
     if schedule_ids:

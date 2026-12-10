@@ -933,6 +933,36 @@ class TestDeleteCase:
         assert removed == schedule_ids
         assert _logs(app_client, "delete", "testcase") == [(case["id"], "待删")]
 
+    @pytest.mark.parametrize("status, word", [("running", "执行中"), ("queued", "排队中")])
+    def test_a_case_whose_execution_has_not_finished_cannot_be_deleted(self, app_client, world, monkeypatch,
+                                                                       status, word):
+        """用例还在执行（排队中或执行中）：删除被拒。此前直接删——执行线程照常往下跑、发请求，
+        这一条执行的结果和步骤却没处记了。先等执行结束，或到执行记录里手动终止"""
+        removed = []
+        monkeypatch.setattr(scheduler_service, "remove", removed.append)
+        case = world.seed.case(world.pa["id"], "执行中")
+        execution_id = _add_execution(app_client, case["id"], status=status)
+
+        response = world.client.delete(f"/api/testcases/{case['id']}")
+
+        assert response.status_code == 409
+        assert response.json() == {"detail": f"用例「执行中」正在{word}（记录 #{execution_id}）：删掉用例，"
+                                             "这一条执行的结果和步骤就没处记了。请等执行结束，或到执行记录中手动终止后再删除"}
+        assert _case_row(app_client, case["id"]).name == "执行中"       # 用例还在
+        assert removed == []
+
+    def test_a_zombie_record_does_not_block_deletion(self, app_client, world):
+        """线程失联留下的 running（超过僵尸阈值）不能让用例永远删不掉"""
+        case = world.seed.case(world.pa["id"], "僵尸")
+        _add_execution(app_client, case["id"], started_at=datetime.now() - timedelta(hours=7))
+        assert world.client.delete(f"/api/testcases/{case['id']}").status_code == 200
+
+    @pytest.mark.parametrize("status", ["success", "failed", "terminated", "interrupted"])
+    def test_once_the_execution_has_ended_the_case_can_be_deleted(self, app_client, world, status):
+        case = world.seed.case(world.pa["id"], f"跑完-{status}")
+        _add_execution(app_client, case["id"], status=status)
+        assert world.client.delete(f"/api/testcases/{case['id']}").status_code == 200
+
     def test_delete_without_schedules_leaves_the_scheduler_alone(self, app_client, world, monkeypatch):
         removed = []
         monkeypatch.setattr(scheduler_service, "remove", removed.append)

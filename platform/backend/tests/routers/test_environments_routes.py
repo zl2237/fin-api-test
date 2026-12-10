@@ -396,6 +396,30 @@ class TestDelete:
         assert removed_jobs == []
         assert _rows(app_client, models.OperationLog, "action", target_type="environment") == ["create"]
 
+    def test_refuses_while_an_execution_is_still_running_on_it(self, app_client, project, tester, monkeypatch):
+        """用例级绑定的环境上正有执行在跑：拒绝。此前只拦节点级绑定——用例级绑定的环境随时能删，
+        正在跑的那一条照快照跑完，结果却记回一个已经不存在的环境"""
+        removed_jobs = []
+        monkeypatch.setattr(scheduler_service, "remove", removed_jobs.append)
+        client = app_client.client
+        env = _create(app_client, project["id"], name="pre")
+        seeded = _bind_case(app_client, project["id"], env["id"])
+        with app_client.factory() as db:
+            db.get(models.ExecutionRecord, seeded.execution_id).status = "running"
+            db.commit()
+
+        response = client.delete(f"/api/environments/{env['id']}")
+
+        assert response.status_code == 409
+        assert "pre" in response.json()["detail"] and "冒烟-下单" in response.json()["detail"]
+        # 整笔拒绝：环境、绑定、定时任务、执行记录原样都在，事务之外的收尾一步也没做
+        assert _rows(app_client, models.Environment, "name") == ["pre"]
+        assert _rows(app_client, models.TestCase, "id", "env_id") == [(seeded.case_id, env["id"])]
+        assert _rows(app_client, models.TestSchedule, "id") == [seeded.schedule_id]
+        assert _rows(app_client, models.ExecutionRecord, "id", "env_id", "status") == [
+            (seeded.execution_id, env["id"], "running")]
+        assert removed_jobs == []
+
     def test_unknown_environment_is_404(self, app_client):
         response = app_client.client.delete("/api/environments/999")
 
