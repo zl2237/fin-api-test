@@ -12,6 +12,16 @@ from .datasets import (  # noqa: F401  数据集域（数据驱动测试）
     list_datasets,
     list_rows,
 )
+from .field_dictionaries import (  # noqa: F401  字段字典域（项目级字段名 → 中文含义的读写）
+    batch_upsert_field_dictionaries,
+    create_field_dictionary,
+    delete_field_dictionary,
+    get_field_dict_map,
+    get_field_dictionary,
+    get_field_dictionary_by_key,
+    list_field_dictionaries,
+    update_field_dictionary,
+)
 from .files_center import (  # noqa: F401  文件中心域（文件记录与分类的读写）
     create_file_category,
     delete_file,

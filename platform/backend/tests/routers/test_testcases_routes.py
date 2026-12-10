@@ -1174,8 +1174,7 @@ def _move(world, payload):
 
 class TestBatchMoveAndReorder:
     def test_move_without_a_project_view_sets_the_group_column(self, app_client, world):
-        # 已知问题（RISK_BACKLOG DATA-18）：不带项目视角的批量移动不校验目标分组属于本项目——这里是把项目 B 的分组写到了项目 A 的用例上。用例如实记录现状，修好后应改成拒绝
-        first, second = world.seed.group(world.pa["id"], "一组"), world.seed.group(world.pb["id"], "二组")
+        first, second = world.seed.group(world.pa["id"], "一组"), world.seed.group(world.pa["id"], "二组")
         c1 = world.seed.case(world.pa["id"], "c1", group_id=first["id"])
         c2, c3 = world.seed.case(world.pa["id"], "c2"), world.seed.case(world.pa["id"], "c3")
         response = _move(world, {"case_ids": [c1["id"], c2["id"]], "group_id": second["id"]})
@@ -1186,6 +1185,20 @@ class TestBatchMoveAndReorder:
         assert _logs(app_client, "update", "testcase") == [(None, "批量移动2个用例")]
         assert _move(world, {"case_ids": [c1["id"]], "group_id": None}).json()["updated"] == 1  # 移回未分组
         assert _case_row(app_client, c1["id"]).group_id is None
+
+    def test_move_without_a_project_view_rejects_a_group_of_another_project(self, app_client, world):
+        """不带项目视角时也要校验。此前项目 B 的分组能写到项目 A 的用例上——这个用例在两个项目的
+        分组树里都看不到（DATA-18）"""
+        own, foreign = world.seed.group(world.pa["id"], "一组"), world.seed.group(world.pb["id"], "二组")
+        c1 = world.seed.case(world.pa["id"], "c1", group_id=own["id"])
+        c2 = world.seed.case(world.pa["id"], "c2")
+
+        response = _move(world, {"case_ids": [c1["id"], c2["id"]], "group_id": foreign["id"]})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "目标分组不属于用例「c1」所在的项目（分组按项目隔离）"}
+        assert [_case_row(app_client, c["id"]).group_id for c in (c1, c2)] == [own["id"], None]
+        assert _logs(app_client, "update", "testcase") == []
 
     def test_move_counts_only_cases_that_exist(self, world):
         group = world.seed.group(world.pa["id"], "一组")

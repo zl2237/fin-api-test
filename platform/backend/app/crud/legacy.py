@@ -6,6 +6,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
+from .cases import refuse_foreign_group
 
 T = TypeVar("T")
 
@@ -663,6 +664,8 @@ def batch_move_testcases(db: Session, case_ids: list[int], group_id: int | None,
     if not case_ids:
         return 0
     if project_id is None:
+        if group_id is not None:
+            refuse_foreign_group(db, case_ids, group_id)
         values: dict = {models.TestCase.group_id: group_id}
         if user_id is not None:
             values.update({models.TestCase.updated_by: user_id, models.TestCase.updated_at: datetime.now()})
@@ -893,84 +896,5 @@ def count_executions(db: Session, case_id: int | None = None, project_id: int | 
                                    start_time, end_time, plan_id).count())
 
 
-# ============ FieldDictionary 字段字典 ============
-def create_field_dictionary(db: Session, data: schemas.FieldDictionaryCreate, user_id: int | None = None) -> models.FieldDictionary:
-    payload = data.model_dump()
-    payload["created_by"] = user_id
-    payload["updated_by"] = user_id
-    obj = models.FieldDictionary(**payload)
-    db.add(obj)
-    db.commit()
-    db.refresh(obj)
-    return obj
-
-
-def get_field_dictionary(db: Session, dict_id: int) -> models.FieldDictionary | None:
-    return db.query(models.FieldDictionary).filter(models.FieldDictionary.id == dict_id).first()
-
-
-def get_field_dictionary_by_key(db: Session, project_id: int, key: str) -> models.FieldDictionary | None:
-    return db.query(models.FieldDictionary).filter(
-        models.FieldDictionary.project_id == project_id,
-        models.FieldDictionary.key == key,
-    ).first()
-
-
-def list_field_dictionaries(db: Session, project_id: int, keyword: str | None = None) -> list[models.FieldDictionary]:
-    q = db.query(models.FieldDictionary).filter(models.FieldDictionary.project_id == project_id)
-    if keyword:
-        kw = f"%{keyword}%"
-        q = q.filter(
-            (models.FieldDictionary.key.like(kw)) | (models.FieldDictionary.label.like(kw))
-        )
-    return q.order_by(models.FieldDictionary.key.asc()).all()
-
-
-def update_field_dictionary(db: Session, obj: models.FieldDictionary, data: schemas.FieldDictionaryUpdate, user_id: int | None = None) -> models.FieldDictionary:
-    payload = data.model_dump(exclude_unset=True)
-    for k, v in payload.items():
-        setattr(obj, k, v)
-    if user_id is not None:
-        obj.updated_by = user_id
-    db.commit()
-    db.refresh(obj)
-    return obj
-
-
-def delete_field_dictionary(db: Session, obj: models.FieldDictionary):
-    db.delete(obj)
-    db.commit()
-
-
-def batch_upsert_field_dictionaries(db: Session, project_id: int, items: list[schemas.FieldDictItemIn], user_id: int | None = None) -> int:
-    """批量覆盖式写入：同 key 更新 label，新 key 插入。返回 upsert 条数。"""
-    count = 0
-    for item in items:
-        existing = get_field_dictionary_by_key(db, project_id, item.key)
-        if existing:
-            existing.label = item.label
-            if user_id is not None:
-                existing.updated_by = user_id
-        else:
-            obj = models.FieldDictionary(
-                project_id=project_id,
-                key=item.key,
-                label=item.label,
-                created_by=user_id,
-                updated_by=user_id,
-            )
-            db.add(obj)
-        count += 1
-    db.commit()
-    return count
-
-
-def get_field_dict_map(db: Session, project_id: int) -> dict:
-    """返回 {key: label} 映射，供前端运行时查询"""
-    rows = db.query(models.FieldDictionary.key, models.FieldDictionary.label).filter(
-        models.FieldDictionary.project_id == project_id
-    ).all()
-    return {r[0]: r[1] for r in rows}
-
-
+# 字段字典的读写挪到了 crud/field_dictionaries.py
 # 文件分类 / 测试文件的读写挪到了 crud/files_center.py

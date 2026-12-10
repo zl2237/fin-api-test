@@ -158,6 +158,35 @@ class TestCreate:
         assert response.json()["code"] == "validation_error"
         assert "Field required" in response.json()["detail"]
 
+    @pytest.mark.parametrize("payload, field", [
+        ({"key": "   ", "label": "v"}, "key"),
+        ({"key": "k", "label": "  "}, "label"),
+        ({"key": "k" * 201, "label": "v"}, "key"),
+        ({"key": "k", "label": "长" * 101}, "label"),
+    ], ids=["blank-key", "blank-label", "overlong-key", "overlong-label"])
+    def test_blank_or_overlong_keys_and_labels_are_rejected(self, app_client, projects, payload, field):
+        """空白的 key / 含义、超过列宽的（200 / 100）是 422。此前空白照收——字典里多出一条永远匹配不上
+        字段的条目；超长的到 MySQL 严格模式下是 500"""
+        response = app_client.client.post("/api/field-dictionaries",
+                                          json={"project_id": projects.a, **payload})
+
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error"
+        assert response.json()["detail"].startswith(f"{field}: ")
+        assert _rows(app_client) == []
+
+    def test_surrounding_spaces_are_trimmed(self, app_client, projects):
+        """「 order_id 」和「order_id」是同一个字段：首尾空白去掉再存、再查重"""
+        client = app_client.client
+        entry = _create(client, projects.a, " order_id ", " 订单ID ")
+
+        assert (entry["key"], entry["label"]) == ("order_id", "订单ID")
+        response = client.post("/api/field-dictionaries",
+                               json={"project_id": projects.a, "key": "order_id ", "label": "另一个含义"})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "字段已存在: order_id"}
+
     def test_a_plain_member_can_create_entries(self, app_client, projects):
         app_client.app.dependency_overrides[app_client.get_current_user] = lambda: models.User(
             id=2, username="member", name="成员", role="member")
@@ -200,6 +229,44 @@ class TestBatchImport:
         listed = {e["id"]: e for e in client.get("/api/field-dictionaries", params={"project_id": projects.a}).json()}
         assert listed[kept["id"]]["updated_at"] == kept["updated_at"]  # 不在清单里：一个字段都没动
         assert _op_logs(app_client)[-1] == ("batch_import", None, "2 items", None, "tester")
+
+    def test_a_key_that_appears_twice_in_one_batch_keeps_the_last_label(self, app_client, projects, tester):
+        """一批里同一个 key 出现多次：按后者为准，只落一条。此前库里已有的 key 能认出来（只改含义），
+        新 key 认不出来——两条都当新 key 插入，撞上唯一约束，整批 409「数据不满足约束条件」"""
+        client = app_client.client
+        existing = _create(client, projects.a, "fee", "旧的含义")
+
+        response = client.post("/api/field-dictionaries/batch", json={
+            "project_id": projects.a,
+            "items": [{"key": "order_id", "label": "旧"}, {"key": "order_id", "label": "新"},
+                      {"key": " fee ", "label": "费用"}, {"key": "fee", "label": "手续费"},
+                      {"key": "bl_no", "label": "提单号"}],
+        })
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {"message": "已导入 3 条字段字典", "count": 3}
+        assert client.get("/api/field-dictionaries/map", params={"project_id": projects.a}).json() == {
+            "order_id": "新", "fee": "手续费", "bl_no": "提单号"}
+        rows = {r["key"]: r for r in _rows(app_client)}
+        assert len(rows) == 3 and rows["fee"]["id"] == existing["id"]  # 已有的那条：只改含义
+        assert [(r["created_by"], r["updated_by"]) for r in rows.values()] == [(1, 1)] * 3
+        assert _op_logs(app_client)[-1] == ("batch_import", None, "3 items", None, "tester")
+
+    @pytest.mark.parametrize("item, field", [
+        ({"key": "  ", "label": "v"}, "items.0.key"),
+        ({"key": "k", "label": ""}, "items.0.label"),
+        ({"key": "k" * 201, "label": "v"}, "items.0.key"),
+        ({"key": "k", "label": "长" * 101}, "items.0.label"),
+    ], ids=["blank-key", "blank-label", "overlong-key", "overlong-label"])
+    def test_blank_or_overlong_keys_and_labels_are_validation_errors(self, app_client, projects, item, field):
+        """一条不合格，整批不收（请求解析时就是 422）"""
+        response = app_client.client.post("/api/field-dictionaries/batch",
+                                          json={"project_id": projects.a,
+                                                "items": [item, {"key": "ok", "label": "好的"}]})
+
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error" and field in response.json()["detail"]
+        assert _rows(app_client) == []
 
     def test_an_empty_batch_is_rejected(self, app_client, projects):
         response = app_client.client.post("/api/field-dictionaries/batch",
@@ -283,6 +350,28 @@ class TestUpdate:
 
         assert response.status_code == 200, response.text
         assert response.json()["label"] == "订单ID"  # 没传的含义保持原值
+
+    @pytest.mark.parametrize("payload, fragment", [
+        ({"key": "  "}, "key: Value error, 不能为空白"),
+        ({"label": ""}, "label: Value error, 不能为空白"),
+        ({"key": None}, "key 不能为空"),
+        ({"label": None}, "label 不能为空"),
+        ({"key": "k" * 201}, "key: String should have at most 200 characters"),
+        ({"label": "长" * 101}, "label: String should have at most 100 characters"),
+    ], ids=["blank-key", "blank-label", "null-key", "null-label", "overlong-key", "overlong-label"])
+    def test_blank_null_or_overlong_values_are_rejected_and_nothing_changes(self, app_client, projects,
+                                                                           payload, fragment):
+        """空白的 key / 含义照收、显式传 null 一路落到数据库的非空约束上：都是 422"""
+        client = app_client.client
+        entry = _create(client, projects.a, "order_id", "订单ID")
+
+        response = client.put(f"/api/field-dictionaries/{entry['id']}", json=payload)
+
+        assert response.status_code == 422
+        assert fragment in response.json()["detail"]
+        assert _rows(app_client) == [{"id": entry["id"], "project_id": projects.a, "key": "order_id",
+                                      "label": "订单ID", "created_by": 1, "updated_by": 1}]
+        assert [log[0] for log in _op_logs(app_client)] == ["create"]
 
     @pytest.mark.parametrize("method", ["put", "delete"])
     def test_an_unknown_entry_is_404(self, app_client, method):

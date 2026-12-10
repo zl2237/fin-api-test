@@ -8761,7 +8761,7 @@
           "字段字典"
         ],
         "summary": "Batch Import",
-        "description": "批量导入字段字典（覆盖式：同 key 更新 label，新 key 插入）\n\n请求体示例：\n{\n  \"project_id\": 1,\n  \"items\": [\n    {\"key\": \"order_id\", \"label\": \"订单ID\"},\n    {\"key\": \"bl_no\", \"label\": \"提单号\"}\n  ]\n}",
+        "description": "批量导入字段字典（覆盖式：同 key 更新 label，新 key 插入；一批里同一个 key 出现多次按后者为准）\n\n请求体示例：\n{\n  \"project_id\": 1,\n  \"items\": [\n    {\"key\": \"order_id\", \"label\": \"订单ID\"},\n    {\"key\": \"bl_no\", \"label\": \"提单号\"}\n  ]\n}",
         "operationId": "batch_import_api_field_dictionaries_batch_post",
         "security": [
           {
@@ -10716,30 +10716,11 @@
         ],
         "title": "ApiOut"
       },
-      "ApiReorderItem": {
-        "properties": {
-          "id": {
-            "type": "integer",
-            "title": "Id"
-          },
-          "sort_order": {
-            "type": "integer",
-            "title": "Sort Order"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "sort_order"
-        ],
-        "title": "ApiReorderItem",
-        "description": "重排序单项：接口ID + 新的 sort_order"
-      },
       "ApiReorderRequest": {
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/ApiReorderItem"
+              "$ref": "#/components/schemas/ReorderItem"
             },
             "type": "array",
             "title": "Items"
@@ -11389,29 +11370,11 @@
         "title": "CaseProjectEnvIn",
         "description": "设置跨系统用例在指定项目视角的执行环境（2026-11-13）。\n\nenv_id 为 null = 清除绑定回退该项目默认环境；project_id 须为该用例派生\n归属的非原生项目，env 须属于该项目。生效范围：仅该用例内属于该项目的\n节点（节点显式绑定的环境不受影响）。"
       },
-      "CaseReorderItem": {
-        "properties": {
-          "id": {
-            "type": "integer",
-            "title": "Id"
-          },
-          "sort_order": {
-            "type": "integer",
-            "title": "Sort Order"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "sort_order"
-        ],
-        "title": "CaseReorderItem"
-      },
       "CaseReorderRequest": {
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/CaseReorderItem"
+              "$ref": "#/components/schemas/ReorderItem"
             },
             "type": "array",
             "title": "Items"
@@ -12185,8 +12148,7 @@
         "properties": {
           "items": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/ReorderItem"
             },
             "type": "array",
             "title": "Items"
@@ -12197,7 +12159,7 @@
           "items"
         ],
         "title": "EnvironmentReorderRequest",
-        "description": "批量重排序环境（拖拽排序）"
+        "description": "批量重排序环境（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500"
       },
       "EnvironmentUpdate": {
         "properties": {
@@ -13153,10 +13115,12 @@
         "properties": {
           "key": {
             "type": "string",
+            "maxLength": 200,
             "title": "Key"
           },
           "label": {
             "type": "string",
+            "maxLength": 100,
             "title": "Label"
           }
         },
@@ -13188,7 +13152,7 @@
           "items"
         ],
         "title": "FieldDictionaryBatchIn",
-        "description": "批量导入：覆盖式写入（同 key 更新 label）"
+        "description": "批量导入：覆盖式写入（同 key 更新 label；一批里同一个 key 出现多次按后者为准）"
       },
       "FieldDictionaryCreate": {
         "properties": {
@@ -13198,10 +13162,12 @@
           },
           "key": {
             "type": "string",
+            "maxLength": 200,
             "title": "Key"
           },
           "label": {
             "type": "string",
+            "maxLength": 100,
             "title": "Label"
           }
         },
@@ -13211,7 +13177,8 @@
           "key",
           "label"
         ],
-        "title": "FieldDictionaryCreate"
+        "title": "FieldDictionaryCreate",
+        "description": "新增一条"
       },
       "FieldDictionaryOut": {
         "properties": {
@@ -13314,7 +13281,8 @@
           "key": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 200
               },
               {
                 "type": "null"
@@ -13325,7 +13293,8 @@
           "label": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -13335,7 +13304,8 @@
           }
         },
         "type": "object",
-        "title": "FieldDictionaryUpdate"
+        "title": "FieldDictionaryUpdate",
+        "description": "更新一条：带的字段才改。key / label 显式传 null 是 422——此前一路落到数据库的非空约束上"
       },
       "FileBatchDeleteRequest": {
         "properties": {
@@ -14611,8 +14581,7 @@
         "properties": {
           "items": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/ReorderItem"
             },
             "type": "array",
             "title": "Items"
@@ -14623,7 +14592,7 @@
           "items"
         ],
         "title": "ProjectReorderRequest",
-        "description": "批量重排序项目（拖拽排序）"
+        "description": "批量重排序项目（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500"
       },
       "ProjectUpdate": {
         "properties": {
@@ -14815,6 +14784,25 @@
           "password"
         ],
         "title": "RegisterRequest"
+      },
+      "ReorderItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "sort_order": {
+            "type": "integer",
+            "title": "Sort Order"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "sort_order"
+        ],
+        "title": "ReorderItem",
+        "description": "重排序单项：这一项的 id + 新的 sort_order（项目 / 环境 / 接口 / 用例的排序共用）"
       },
       "ReorderResultOut": {
         "properties": {

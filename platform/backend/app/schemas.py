@@ -23,6 +23,12 @@ class MessageOut(BaseModel):
     message: str
 
 
+class ReorderItem(BaseModel):
+    """重排序单项：这一项的 id + 新的 sort_order（项目 / 环境 / 接口 / 用例的排序共用）"""
+    id: int
+    sort_order: int
+
+
 class ReorderResultOut(MessageOut):
     """reorder / batch-move 家族：消息 + 实际更新条数"""
     updated: int = 0
@@ -149,8 +155,8 @@ class ProjectUpdate(BaseModel):
 
 
 class ProjectReorderRequest(BaseModel):
-    """批量重排序项目（拖拽排序）"""
-    items: list[dict[str, Any]]
+    """批量重排序项目（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500"""
+    items: list[ReorderItem]
 
 
 class ProjectOut(ORMBase, AuditMixin):
@@ -195,8 +201,8 @@ class EnvironmentUpdate(BaseModel):
 
 
 class EnvironmentReorderRequest(BaseModel):
-    """批量重排序环境（拖拽排序）"""
-    items: list[dict[str, Any]]
+    """批量重排序环境（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500"""
+    items: list[ReorderItem]
 
 
 class CipherTestRequest(BaseModel):
@@ -365,25 +371,14 @@ class ApiBatchMove(BaseModel):
     group_id: int | None = None
 
 
-class ApiReorderItem(BaseModel):
-    """重排序单项：接口ID + 新的 sort_order"""
-    id: int
-    sort_order: int
-
-
 class ApiReorderRequest(BaseModel):
     """批量重排序接口（组内拖拽排序）"""
-    items: list[ApiReorderItem]
-
-
-class CaseReorderItem(BaseModel):
-    id: int
-    sort_order: int
+    items: list[ReorderItem]
 
 
 class CaseReorderRequest(BaseModel):
     """批量重排序用例（组内拖拽排序）"""
-    items: list[CaseReorderItem]
+    items: list[ReorderItem]
 
 
 class ApiImportRequest(BaseModel):
@@ -878,25 +873,50 @@ class TestScheduleOut(ORMBase):
 
 
 # ============ FieldDictionary 字段字典 ============
-class FieldDictItemIn(BaseModel):
+class _KeyAndLabel(BaseModel):
+    """字段名与中文含义的规矩（新增、批量导入、更新共用）。首尾空白去掉——「 order_id 」和
+    「order_id」是同一个字段；空白的不收（此前照收，字典里多出一条永远匹配不上字段的条目）。
+    列宽（200 / 100）按去掉空白之后的长度算，超了是 422（此前到 MySQL 严格模式下是 500）"""
+
+    @field_validator("key", "label", mode="before", check_fields=False)
+    @classmethod
+    def _trim(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("key", "label", check_fields=False)
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        return None if value is None else _text(value)
+
+
+class FieldDictItemIn(_KeyAndLabel):
     """批量导入单行：key=label"""
-    key: str
-    label: str
+    key: str = Field(max_length=200)
+    label: str = Field(max_length=100)
 
 
-class FieldDictionaryCreate(BaseModel):
+class FieldDictionaryCreate(_KeyAndLabel):
+    """新增一条"""
     project_id: int
-    key: str
-    label: str
+    key: str = Field(max_length=200)
+    label: str = Field(max_length=100)
 
 
-class FieldDictionaryUpdate(BaseModel):
-    key: str | None = None
-    label: str | None = None
+class FieldDictionaryUpdate(_KeyAndLabel):
+    """更新一条：带的字段才改。key / label 显式传 null 是 422——此前一路落到数据库的非空约束上"""
+    key: str | None = Field(default=None, max_length=200)
+    label: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def _required_columns_cannot_be_null(self) -> "FieldDictionaryUpdate":
+        for column in ("key", "label"):
+            if column in self.model_fields_set and getattr(self, column) is None:
+                raise ValueError(f"{column} 不能为空")
+        return self
 
 
 class FieldDictionaryBatchIn(BaseModel):
-    """批量导入：覆盖式写入（同 key 更新 label）"""
+    """批量导入：覆盖式写入（同 key 更新 label；一批里同一个 key 出现多次按后者为准）"""
     project_id: int
     items: list[FieldDictItemIn]
 

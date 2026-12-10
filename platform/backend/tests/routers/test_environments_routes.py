@@ -457,6 +457,18 @@ class TestReorder:
         assert response.status_code == 200
         assert response.json() == {"message": "已更新 0 个环境排序", "updated": 0}
 
+    @pytest.mark.parametrize("item, field", [
+        ({"id": 1}, "items.0.sort_order"),
+        ({"sort_order": 1}, "items.0.id"),
+        ([1], "items.0"),
+    ], ids=["no-sort-order", "no-id", "not-an-object"])
+    def test_an_item_that_lacks_a_field_is_a_validation_error(self, app_client, item, field):
+        """排序项缺 id / sort_order：422。此前是裸 dict，取键时才炸，回 500"""
+        response = app_client.client.post("/api/environments/reorder", json={"items": [item]})
+
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error" and field in response.json()["detail"]
+
 
 class TestCopy:
     def test_copies_the_configuration_under_a_new_name(self, app_client, project, tester, keys):

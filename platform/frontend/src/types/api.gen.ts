@@ -1892,7 +1892,7 @@ export interface paths {
         put?: never;
         /**
          * Batch Import
-         * @description 批量导入字段字典（覆盖式：同 key 更新 label，新 key 插入）
+         * @description 批量导入字段字典（覆盖式：同 key 更新 label，新 key 插入；一批里同一个 key 出现多次按后者为准）
          *
          *     请求体示例：
          *     {
@@ -2454,22 +2454,12 @@ export interface components {
             updated_by_name?: string | null;
         };
         /**
-         * ApiReorderItem
-         * @description 重排序单项：接口ID + 新的 sort_order
-         */
-        ApiReorderItem: {
-            /** Id */
-            id: number;
-            /** Sort Order */
-            sort_order: number;
-        };
-        /**
          * ApiReorderRequest
          * @description 批量重排序接口（组内拖拽排序）
          */
         ApiReorderRequest: {
             /** Items */
-            items: components["schemas"]["ApiReorderItem"][];
+            items: components["schemas"]["ReorderItem"][];
         };
         /**
          * ApiUpdate
@@ -2714,20 +2704,13 @@ export interface components {
             /** Env Id */
             env_id?: number | null;
         };
-        /** CaseReorderItem */
-        CaseReorderItem: {
-            /** Id */
-            id: number;
-            /** Sort Order */
-            sort_order: number;
-        };
         /**
          * CaseReorderRequest
          * @description 批量重排序用例（组内拖拽排序）
          */
         CaseReorderRequest: {
             /** Items */
-            items: components["schemas"]["CaseReorderItem"][];
+            items: components["schemas"]["ReorderItem"][];
         };
         /**
          * CaseSplitRequest
@@ -3103,13 +3086,11 @@ export interface components {
         };
         /**
          * EnvironmentReorderRequest
-         * @description 批量重排序环境（拖拽排序）
+         * @description 批量重排序环境（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500
          */
         EnvironmentReorderRequest: {
             /** Items */
-            items: {
-                [key: string]: unknown;
-            }[];
+            items: components["schemas"]["ReorderItem"][];
         };
         /** EnvironmentUpdate */
         EnvironmentUpdate: {
@@ -3386,7 +3367,7 @@ export interface components {
         };
         /**
          * FieldDictionaryBatchIn
-         * @description 批量导入：覆盖式写入（同 key 更新 label）
+         * @description 批量导入：覆盖式写入（同 key 更新 label；一批里同一个 key 出现多次按后者为准）
          */
         FieldDictionaryBatchIn: {
             /** Project Id */
@@ -3394,7 +3375,10 @@ export interface components {
             /** Items */
             items: components["schemas"]["FieldDictItemIn"][];
         };
-        /** FieldDictionaryCreate */
+        /**
+         * FieldDictionaryCreate
+         * @description 新增一条
+         */
         FieldDictionaryCreate: {
             /** Project Id */
             project_id: number;
@@ -3426,7 +3410,10 @@ export interface components {
             /** Updated By Name */
             updated_by_name?: string | null;
         };
-        /** FieldDictionaryUpdate */
+        /**
+         * FieldDictionaryUpdate
+         * @description 更新一条：带的字段才改。key / label 显式传 null 是 422——此前一路落到数据库的非空约束上
+         */
         FieldDictionaryUpdate: {
             /** Key */
             key?: string | null;
@@ -3915,13 +3902,11 @@ export interface components {
         };
         /**
          * ProjectReorderRequest
-         * @description 批量重排序项目（拖拽排序）
+         * @description 批量重排序项目（拖拽排序）。排序项缺 id / sort_order 是 422——此前是裸 dict，取键时才炸，回 500
          */
         ProjectReorderRequest: {
             /** Items */
-            items: {
-                [key: string]: unknown;
-            }[];
+            items: components["schemas"]["ReorderItem"][];
         };
         /** ProjectUpdate */
         ProjectUpdate: {
@@ -3986,6 +3971,16 @@ export interface components {
             password: string;
             /** Name */
             name?: string | null;
+        };
+        /**
+         * ReorderItem
+         * @description 重排序单项：这一项的 id + 新的 sort_order（项目 / 环境 / 接口 / 用例的排序共用）
+         */
+        ReorderItem: {
+            /** Id */
+            id: number;
+            /** Sort Order */
+            sort_order: number;
         };
         /**
          * ReorderResultOut

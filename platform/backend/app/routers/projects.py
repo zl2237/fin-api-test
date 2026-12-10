@@ -69,6 +69,6 @@ def delete(project_id: int, db: Session = Depends(get_db), user: models.User = D
 
 @router.post("/reorder", response_model=schemas.ReorderResultOut)
 def reorder(data: schemas.ProjectReorderRequest, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
-    items = [{"id": it["id"], "sort_order": it["sort_order"]} for it in data.items]
+    items = [it.model_dump() for it in data.items]
     updated = crud.reorder_projects(db, items, user.id)
     return {"message": f"已更新 {updated} 个项目排序", "updated": updated}

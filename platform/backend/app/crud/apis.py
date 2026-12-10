@@ -98,10 +98,10 @@ def batch_move_apis(db: Session, api_ids: list[int], group_id: int | None,
     if group_id is not None:
         group = db.get(models.ApiGroup, group_id)
         if group is not None:
-            stray = (db.query(models.ApiDefinition.id)
-                     .filter(models.ApiDefinition.id.in_(api_ids),
-                             models.ApiDefinition.project_id != group.project_id).first())
-            if stray:
+            moved = (db.query(models.ApiDefinition.id, models.ApiDefinition.project_id)
+                     .filter(models.ApiDefinition.id.in_(api_ids)).all())
+            # 在 Python 里比较：没有项目的接口（project_id 为空）同样不属于任何一个项目的分组
+            if any(project_id != group.project_id for _, project_id in moved):
                 raise AppError("目标分组不属于接口所在的项目")
     values: dict = {models.ApiDefinition.group_id: group_id}
     if user_id is not None:

@@ -363,6 +363,21 @@ class TestUpdateAndDelete:
         assert (stored["name"], stored["description"]) == ("场景A", "首套")
         assert _op_logs(app_client) == []
 
+    def test_an_overlong_name_is_rejected_and_nothing_changes(self, app_client, world):
+        """与新建同口径：名称最多 100 字符。此前改名不查——内存库里悄悄存下，MySQL 严格模式下是 500"""
+        response = app_client.client.put(f"{BASE}/{world.dataset_id}", json={"name": "长" * 101})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "名称最多 100 字符"}
+        assert _dataset(app_client, world.dataset_id)["name"] == "场景A"
+        assert _op_logs(app_client) == []
+
+    def test_a_name_of_exactly_100_characters_can_be_set(self, app_client, world):
+        response = app_client.client.put(f"{BASE}/{world.dataset_id}", json={"name": "长" * 100})
+
+        assert response.status_code == 200
+        assert response.json()["name"] == "长" * 100
+
     def test_a_bound_dataset_cannot_be_deleted(self, app_client, world):
         response = app_client.client.delete(f"{BASE}/{world.dataset_id}")
 
