@@ -7,6 +7,9 @@ DAG 拓扑执行引擎。
 - engine/functions.py            （单号 / 唯一 ID 生成器，通过内置函数调用）
 
 执行流程：
+0. 配置全部来自执行快照（engine/snapshot.py，开跑前由 runtime/snapshot.py 读出）：
+   用例、节点配置、接口定义、环境、契约模板。执行期不查库读配置——执行途中改接口定义、
+   环境配置，从下一条执行起生效
 1. 按 env 构建 HttpClient，按 variables 登录并注册 token 刷新回调
 2. 按 env.db_config 构建 DBClient（可选）
 3. 对 DAG 做拓扑排序，逐节点执行：

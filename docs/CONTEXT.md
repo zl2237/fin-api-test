@@ -23,6 +23,7 @@
 - **topo_order**（`engine/topo.py`）：DAG 拓扑序的唯一实现（Kahn + 节点 id 字典序入队），返回 (拓扑序, 环/断链未入序节点)。执行顺序（dag_executor）与收集口径（dataset_service 同名异值列取源头节点值）共用同一实现，入队稳定性两边同时生效。
 - **set_nested_value**（`engine/nested_path.py`，原名 preprocessor.py）：点号路径嵌套取/设值的唯一实现（数字段索引已存在列表），body_builder 组装请求体与类型强转共用。
 - **report_context**（`engine/report_context.py`）：报告虚拟上下文——从报告步骤拼装节点命名空间 seed 的唯一口径，重放与续跑共用；iter_body_paths（请求体路径展开）/iter_replay_paths（完整路径+末段别名、提取名优先）公开复用。
+- **ExecutionSnapshot**（数据类型 `engine/snapshot.py`，加载 `runtime/snapshot.py`）：执行快照——开跑前把用例、环境、接口定义（含字段表）、节点配置、契约模板、跨项目的「项目 → 环境」映射读成不再变化的纯数据，引擎只读它。`load_execution_snapshot(db, case_id, env_id)` 固定几条查询；跨项目节点用哪个环境（显式绑定 > 项目绑定 > 项目默认）在加载时解析定。
 - **orchestration**（`engine/orchestration.py`）：编排结构指纹——断点续跑的结构级锁定（节点/边/接口绑定，刻意不含参数）；结构变则续跑拒绝。
 
 ## 数据集（dataset）

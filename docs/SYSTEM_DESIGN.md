@@ -151,8 +151,9 @@ flowchart TB
 
 | 模块 | 职责 |
 |---|---|
-| [dag_executor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/dag_executor.py) | DAG 执行主流程:拓扑排序、逐节点执行(节点/接口缓存预载防 N+1)、统计、写记录、通知 |
-| [runner.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/runner.py) | 用例执行入口:创建执行记录、加载 TestCase/Environment、线程池提交 |
+| [dag_executor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/dag_executor.py) | DAG 执行主流程:拓扑排序、逐节点执行(配置全部读执行快照)、统计、写记录、通知 |
+| [runner.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/runner.py) | 用例执行入口:排队结束置「执行中」、加载执行快照、交给 DagExecutor |
+| [snapshot.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/snapshot.py) | 执行快照:开跑前把用例、节点配置、接口定义、环境、契约模板读成不再变化的纯数据;引擎只读它,不持有 ORM 对象 |
 | [topo.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/topo.py) | DAG 拓扑排序:入度法,按节点 ID 字典序稳定执行 |
 | [prepare_request.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/prepare_request.py) | 请求组装唯一入口:四来源参数模型执行核(骨架→参数解析→通配展开→类型强转→file 剥离→headers) |
 | [param_resolver.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/engine/param_resolver.py) | 四来源(constant/func/ref/sql)参数解析唯一定义点;`{{节点.变量}}` 占位渲染被 extractor/assertion_engine 复用 |
@@ -316,6 +317,7 @@ flowchart TB
 - 拓扑排序按节点 ID 字典序稳定执行
 - 失败节点后续节点标记为"未执行"
 - 每节点写一条 StepRecord,含请求/响应、耗时、前置/后置、提取变量、断言结果
+- 开跑前 `runtime/snapshot.py` 把配置读成一份执行快照,执行全程只读它:执行途中改接口定义、环境配置,从下一条执行起生效,不影响正在跑的这一条
 
 ### 5.2 请求组装(四来源参数模型)
 
