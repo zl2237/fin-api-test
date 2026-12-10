@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from .. import models
-from ..core.json_budget import fit_json
+from ..core.json_budget import clip_text, fit_json
 from ..crud.executions import prune_steps_from_first_unfinished
 from ..engine.events import StepResult
 
@@ -19,13 +19,18 @@ logger = logging.getLogger(__name__)
 
 SessionFactory = Callable[[], Any]
 
-# 步骤的 JSON 字段落库时的上限（字节，按存库时的 JSON 算）。请求体、响应体各 1 MiB，其余各 256 KiB：
+# 步骤的 JSON 字段落库时的上限（字节，按实际发给数据库的报文算）。请求体、响应体各 1 MiB，其余各 256 KiB：
 # 一步加起来不到 4 MiB，低于数据库单行 / 单个报文的上限。超了只留前面一部分、在截断处留标记
 # （core/json_budget.py）。断言和提取在这之前已经对完整的响应做完，不受影响；
 # 被截过的步骤不能再当续跑 / 重放的上下文（engine/report_context.py、crud/executions.py 认顶层标记）。
 # 线上最大的一条响应不到 20 KB，够用
 STEP_FIELD_LIMITS = {"request_body": 1024 * 1024, "response_body": 1024 * 1024}
 STEP_FIELD_DEFAULT_LIMIT = 256 * 1024
+# 断言记录的三个文本列（和表结构一致）：message 是 VARCHAR(500)，按字符算；
+# actual_value / expected_value 是 TEXT（最多 65535 字节），按字节算。断言打在一个大列表上时
+# 实际值能有几 MB，不截的话这一步同样落不了库
+ASSERTION_MESSAGE_MAX_CHARS = 500
+ASSERTION_VALUE_MAX_BYTES = 65_000
 
 
 class DbSink:
@@ -67,9 +72,12 @@ class DbSink:
         db.flush()
         for ar in result.assertions:
             db.add(models.AssertionRecord(
-                step_id=step.id, rule_type=ar.type, rule_config=ar.rule_config,
-                result=ar.passed, actual_value=str(ar.actual),
-                expected_value=str(ar.expected), message=ar.message,
+                step_id=step.id, rule_type=ar.type, rule_config=fit_json(ar.rule_config, STEP_FIELD_DEFAULT_LIMIT),
+                result=ar.passed,
+                # 引擎已经把默认文案写短；这里是最后一道：超宽的一样会让这一步落不了库
+                actual_value=clip_text(str(ar.actual), ASSERTION_VALUE_MAX_BYTES, by_bytes=True),
+                expected_value=clip_text(str(ar.expected), ASSERTION_VALUE_MAX_BYTES, by_bytes=True),
+                message=clip_text(ar.message, ASSERTION_MESSAGE_MAX_CHARS),
             ))
         db.commit()
 

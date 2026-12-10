@@ -377,6 +377,28 @@ class TestDefaultMessages:
         rule = {"type": kind, "sql": "select status from t", "field": "status", "path": "$.data.status"}
         assert self._message(rule, {"data": {"status": 1}}, db_rows=[{"status": 2}]) == message
 
+    def test_a_huge_value_is_summarised_so_the_message_stays_short(self):
+        """文案要落进 500 字符的列。列表接口上最常见的是「应非空」断言：实际值是整个列表，
+        整个写进去，MySQL 严格模式下这一步落不了库——用例通过了也会被判失败，这一步的记录还丢了。
+        所以值只写开头并注明原长"""
+        rows = [{"id": i, "name": f"订单{i:06d}"} for i in range(200)]
+        rules = [
+            {"type": "json_path_not_empty", "path": "$.data.list"},
+            {"type": "json_path_equals", "path": "$.data.list", "expected": rows[:3]},
+            {"type": "json_path_contains", "path": "$.data.list", "expected": "nope"},
+            {"type": "db_vs_jsonpath_equals", "sql": "select 1", "field": "n", "path": "$.data.list"},
+        ]
+        for rule in rules:
+            message = self._message(rule, {"data": {"list": rows}}, db_rows=[{"n": rows[:2]}])
+            assert len(message) <= 450 and "共 " in message and "字符）" in message, (rule["type"], message)
+
+    def test_no_message_gets_past_the_column_width(self):
+        """兜底：路径很长、或者自己填的消息很长，超过 500 字符就在这里截住"""
+        rule = {"type": "json_path_equals", "path": "$.data." + "a." * 300 + "x", "expected": "e" * 250}
+        assert len(self._message(rule, {"data": {}})) == 500
+        own = {"type": "json_path_exists", "path": "$.a", "message": "字" * 800}
+        assert len(self._message(own, {"data": {}})) == 500
+
     def test_a_message_of_your_own_wins(self):
         """填了失败消息就用填的，默认文案只在没有时补上"""
         rule = {"type": "json_path_exists", "path": "$.data.id", "message": "订单号必须返回"}

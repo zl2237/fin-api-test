@@ -363,6 +363,25 @@ class TestKeepingStepsStorable:
         assert under.response_body == just_under and not is_truncated(under.response_body)
         assert is_truncated(over.response_body) and over.response_body["data"].endswith("字符）")
 
+    def test_the_assertion_columns_respect_their_column_sizes(self, db, engine):
+        """断言记录的文案列是 500 字符、实际值 / 期望值列是 TEXT（65535 字节）：超了同样会让这一步
+        落不了库（MySQL 严格模式下，断言打在一个大列表上就会这样）。引擎那边已经把默认文案写短，
+        这里是最后一道"""
+        record = _record(db)
+        rows = [{"id": i, "name": f"订单{i:06d}"} for i in range(3000)]
+
+        DbSink(sessionmaker(bind=engine)).record_step(_result(record.id, assertions=[AssertionResult(
+            type="json_path_equals", rule_config={}, passed=False, actual=rows, expected=rows,
+            message="字" * 800)]))
+
+        db.expire_all()
+        saved = db.query(models.AssertionRecord).one()
+        assert len(saved.message) == 500 and (saved.result, saved.rule_type) == (False, "json_path_equals")
+        for column in ("actual_value", "expected_value"):
+            value = getattr(saved, column)
+            assert len(value.encode("utf-8")) <= 65_000 and value.endswith("已截断）")
+            assert value.startswith("[{'id': 0")                              # 开头还在，报告里看得到是什么
+
     def test_assertions_and_extraction_see_the_whole_response_before_anything_is_cut(self, db, engine, monkeypatch):
         """截断只发生在落库这一步：断言和提取面对的是完整响应。这里取的是 15 万条列表的
         最后一项——存下来的响应里早就没有这一项了"""
