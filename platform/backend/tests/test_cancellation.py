@@ -19,6 +19,7 @@ from app.engine import dag_executor as dag_module
 from app.engine import runner, waits
 from app.engine.dag_executor import DagExecutor
 from app.engine.runner import ExecutionSpec
+from app.engine.snapshot import snapshot_of
 from app.engine.waits import Cancellation
 from app.routers import executions as executions_router
 from app.runtime import launch
@@ -159,7 +160,7 @@ def wired(db, monkeypatch):
 
 
 def _executor(wired, cancellation=None):
-    return DagExecutor(wired.db, wired.case, wired.env, execution_record=wired.record,
+    return DagExecutor(snapshot_of(case=wired.case, env=wired.env), wired.db, execution_record=wired.record,
                        sink=_Sink(), cancellation=cancellation)
 
 
@@ -312,7 +313,7 @@ class TestSignalDelivery:
         release = threading.Event()
 
         class WaitingExecutor:
-            def __init__(self, db, case, env, **kwargs):
+            def __init__(self, snapshot, session, **kwargs):
                 self.cancellation = kwargs["cancellation"]
 
             def execute(self):

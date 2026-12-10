@@ -39,7 +39,9 @@ from .context import ExecutionContext
 from .events import AssertionResult, DbSink, ExecutionSink, StepResult
 from .extractor import Extractor, is_extract_error, soften_optional_extracts
 from .prepare_request import prepare_request
+from .orchestration import compute_structure_fingerprint
 from .report_context import iter_replay_paths
+from .snapshot import ExecutionSnapshot
 from .topo import topo_order
 from . import waits
 from .waits import Cancellation
@@ -73,17 +75,21 @@ def _assertion_events(assertion_results: list[dict]) -> list[AssertionResult]:
 
 
 class DagExecutor:
-    def __init__(self, db: Session, case: models.TestCase, env: models.Environment,
-                 execution_record: models.ExecutionRecord | None = None,
+    def __init__(self, snapshot: ExecutionSnapshot, db: Session, execution_record: models.ExecutionRecord | None = None,
                  sink: ExecutionSink | None = None,
                  dataset_row: dict[str, Any] | None = None,
                  suppress_notify: bool = False,
                  start_node: str | None = None,
                  context_seed: dict[str, Any] | None = None,
                  cancellation: Cancellation | None = None):
+        # 配置只读快照（engine/snapshot.py）：用例、节点配置、接口定义、环境、契约模板在开跑那一刻
+        # 定格。此前的「预载缓存」里放的是 ORM 对象，每步落库提交后过期、再读又重新查库——
+        # 执行途中改了接口定义或环境配置，后面的节点就用上了新配置（审计 REL-12）
+        self.snapshot = snapshot
+        self.case = snapshot.case
+        self.env = snapshot.env
+        # 落库用的会话。只用于步骤落库、续跑前清理、收尾回写和通知——读配置不走它
         self.db = db
-        self.case = case
-        self.env = env
         # 参数模型 v2：节点命名空间注册表。数据集行数据（各节点入参配置）由
         # context.dataset_vars 承载（不进注册表）；断点续跑 seed 注入各节点命名空间
         self.context = ExecutionContext(dataset_vars=dataset_row,
@@ -93,8 +99,8 @@ class DagExecutor:
         # DB 提取「查询无结果」重查配置同环境级失败重试（node_retry_count/interval）：
         # 被测系统异步落库（如发起付款需求返回后写 sys_pay_demand）瞬时查不到，重查即恢复
         self.extractor = Extractor(
-            retry=max(0, getattr(env, "node_retry_count", 0) or 0),
-            interval=max(1, getattr(env, "node_retry_interval", 1) or 1))
+            retry=max(0, getattr(self.env, "node_retry_count", 0) or 0),
+            interval=max(1, getattr(self.env, "node_retry_interval", 1) or 1))
         self.http_client: HttpClient | None = None
         self.db_client: Any = None
         # 节点级环境绑定（跨系统编排，2026-11-12）：env_id → (env, client, db_client)
@@ -113,18 +119,11 @@ class DagExecutor:
         # 取消信号的读取端：由执行主管注入（进程内，等待也能被打断）。不注入时退回查库里的
         # 终止标志——退路的旧线程池、单元测试走这条
         self._cancellation = cancellation
-        # 节点配置/接口定义预载缓存（execute() 起跑时一次性加载，消执行期
-        # 每节点 2 次查询的 N+1）。None = 未预载（直接调 _execute_node 的测试
-        # 替身路径），此时逐节点查库，与旧行为一致
-        self._node_cache: dict[str, Any] | None = None
-        self._api_cache: dict[int, Any] | None = None
         # 契约出入收集（Q3 只标注不阻断）：节点 id → {missing/extra}，
         # 执行收尾聚合进 record.summary.contract_gaps 供报告黄条展示
         self._contract_gaps: dict[str, Any] = {}
-        # 契约模板缓存（节点绑定 → key 集，同模板只查一次；None=未绑定/查询失败）
-        self._template_cache: dict[int, set[str] | None] = {}
         # 节点 id → 画布中文名：错误消息可读性（node_xxx → 「审核」）
-        dag = case.dag_config if isinstance(case.dag_config, dict) else {}
+        dag = self.case.dag_config if isinstance(self.case.dag_config, dict) else {}
         self._node_labels: dict[str, str] = {
             n.get("id", ""): ((n.get("data") or {}).get("label") or n.get("label") or n.get("id", ""))
             for n in (dag.get("nodes") or [])
@@ -242,13 +241,9 @@ class DagExecutor:
         # 断点续跑 seed 已在 ExecutionContext 构造时注入 __resume__ 命名空间
 
         # 编排结构指纹：执行时写入（结构级：节点/边/接口绑定，不含参数配置），
-        # 供续跑前重算比对；查询失败（测试替身无 all）时跳过不阻塞执行
-        try:
-            from .orchestration import collect_node_bindings, compute_structure_fingerprint
-            record.orchestration_fingerprint = compute_structure_fingerprint(
-                self.case.dag_config, collect_node_bindings(self.db, self.case.id))
-        except Exception as e:
-            print(f"[指纹写入] 跳过（查询失败）: {e}")
+        # 供续跑前重算比对。输入取自快照，和续跑前按当前配置重算的是同一口径
+        record.orchestration_fingerprint = compute_structure_fingerprint(
+            self.case.dag_config, self.snapshot.node_bindings())
 
         self.http_client = build_http_client(self.env)
         self.db_client = build_db_client(self.env)
@@ -264,8 +259,6 @@ class DagExecutor:
             dag = self.case.dag_config or {"nodes": [], "edges": []}
             order, leftover = topo_order(dag)
             nodes_map = {n["id"]: n for n in dag.get("nodes", [])}
-            # 预载节点配置/接口定义：后续逐节点执行全部走内存（消 N+1）
-            self._prime_node_cache()
 
             # 断点续跑：首个未成功节点之前的步骤都已成功——跳过不发请求，
             # 计入 passed；同时清掉该节点起的旧失败记录（本次续跑重新生成，
@@ -439,42 +432,13 @@ class DagExecutor:
                                request_body=s.request_body or {})
 
     def _resolve_node_config(self, node_id: str):
-        """节点结构配置来源：用例当前 CaseNodeConfig（编排唯一来源，无快照覆盖）。
+        """节点结构配置：快照里这个节点的 CaseNodeConfig（开跑那一刻的值，编排唯一来源）。
         仅承载结构层（接口绑定/后置提取/断言/等待）；入参配置见 _resolve_param_config。"""
-        if self._node_cache is not None:
-            # execute() 已预载全量配置：缓存未命中即该节点确实无配置行
-            return self._node_cache.get(node_id)
-        return self.db.query(models.CaseNodeConfig).filter(
-            models.CaseNodeConfig.case_id == self.case.id,
-            models.CaseNodeConfig.node_id == node_id,
-        ).first()
+        return self.snapshot.node_config(node_id)
 
-    def _resolve_api(self, api_id: int):
-        """接口定义：预载缓存命中直接取，否则逐条查库（测试替身路径）。"""
-        if self._api_cache is not None:
-            return self._api_cache.get(api_id)
-        return self.db.query(models.ApiDefinition).filter(
-            models.ApiDefinition.id == api_id).first()
-
-    def _prime_node_cache(self) -> None:
-        """一次性预载本用例全部节点配置与涉企接口定义。
-
-        消执行期 N+1（每节点 CaseNodeConfig + ApiDefinition 各一次查询）：
-        N 节点用例从 2N 次查询降为固定 2 次。查询失败（测试替身无 all）时
-        缓存保持 None，_resolve_* 回退逐节点查询，行为不变。
-        """
-        try:
-            rows = (self.db.query(models.CaseNodeConfig)
-                    .filter(models.CaseNodeConfig.case_id == self.case.id).all())
-            api_ids = sorted({r.api_id for r in rows if r.api_id is not None})
-            apis = (self.db.query(models.ApiDefinition)
-                    .filter(models.ApiDefinition.id.in_(api_ids)).all()) if api_ids else []
-            self._node_cache = {r.node_id: r for r in rows}
-            self._api_cache = {a.id: a for a in apis}
-        except Exception as e:
-            self._node_cache = None
-            self._api_cache = None
-            print(f"[配置预载] 跳过（查询失败，回退逐节点查询）: {e}")
+    def _resolve_api(self, api_id):
+        """接口定义：取自快照。"""
+        return self.snapshot.api(api_id)
 
     def _resolve_param_config(self, node_id: str):
         """节点入参配置来源：数据集行内 per-node 配置（入参收敛到数据集，
@@ -487,25 +451,9 @@ class DagExecutor:
             return None
         return SimpleNamespace(params=rc.get("params") or {})
 
-    def _template_keys(self, config: Any) -> set[str] | None:
-        """节点绑定的契约模板 key 集（契约出入检测口径）；未绑定 → None。
-
-        模板行按 id 缓存（同模板多节点只查一次）；查询失败（测试替身）
-        返回 None 退回隐式全量，不阻塞执行。
-        """
-        tpl_id = getattr(config, "contract_template_id", None)
-        if not tpl_id:
-            return None
-        if tpl_id not in self._template_cache:
-            try:
-                tpl = (self.db.query(models.ApiContractTemplate)
-                       .filter(models.ApiContractTemplate.id == tpl_id).first())
-                keys = {k for k in (tpl.field_keys or []) if isinstance(k, str)} if tpl else None
-                self._template_cache[tpl_id] = keys or None
-            except Exception as e:
-                print(f"[契约模板] 读取失败（退回全量字段口径）: {e}")
-                self._template_cache[tpl_id] = None
-        return self._template_cache[tpl_id]
+    def _template_keys(self, config: Any) -> frozenset[str] | None:
+        """节点绑定的契约模板 key 集（契约出入检测口径）；未绑定 → None。取自快照。"""
+        return self.snapshot.template_keys(getattr(config, "contract_template_id", None))
 
     def _step_event(self, execution_id: int, node_id: str, api_name: str, api_path: str,
                     api_method: str, started_at: datetime, config,
@@ -559,40 +507,23 @@ class DagExecutor:
         tail_passed = not extract_failed and all(r["pass"] for r in assertion_results)
         return extracted, assertion_results, tail_passed
 
-    def _project_binding_env_id(self, project_id: int) -> int | None:
-        """跨项目节点未显式绑环境时：项目环境绑定（case_project_envs）→ 该项目默认环境。
-        绑定与默认环境映射各查一次并缓存（执行期改绑定不影响进行中的执行）。"""
-        if not hasattr(self, "_proj_env_cache"):
-            self._proj_env_cache: dict[int, int | None] = {}
-            rows = (self.db.query(models.CaseProjectEnv.case_id, models.CaseProjectEnv.project_id,
-                                  models.CaseProjectEnv.env_id)
-                    .filter(models.CaseProjectEnv.case_id == self.case.id).all())
-            self._proj_env_cache = {p: e for _, p, e in rows}
-        if project_id in self._proj_env_cache:
-            return self._proj_env_cache[project_id]
-        env = (self.db.query(models.Environment)
-               .filter(models.Environment.project_id == project_id)
-               .order_by(models.Environment.sort_order, models.Environment.id.desc()).all())
-        default = next((e for e in env if e.is_default), env[0] if env else None)
-        env_id = default.id if default else None
-        self._proj_env_cache[project_id] = env_id
-        return env_id
-
     def _resolve_node_runtime(self, config, api=None) -> tuple[Any, HttpClient, Any]:
         """节点生效运行时（2026-11-13 优先级重定义）：
         节点显式 env_id > 接口所属项目的环境绑定（跨项目节点）> 该项目默认环境
         > 用例环境（原生节点缺省）。跨项目项目无任何环境时报错——不能静默落到
         用例环境域名上打偏请求。
 
-        额外环境按 env_id 惰性构建（HttpClient+DBClient+login）并缓存复用：
-        各环境登录态/401 重登互不影响（EnvTokenCache 本就按 env 隔离）。
-        环境被删/登录失败抛异常，由 _execute_node 记为节点失败（下游照常阻断）。
+        「项目绑定 / 项目默认」在加载快照时就解析定了（runtime/snapshot.py），
+        这里只按快照给出的环境 id 取环境。额外环境按 env_id 惰性构建
+        （HttpClient+DBClient+login）并缓存复用：各环境登录态/401 重登互不影响
+        （EnvTokenCache 本就按 env 隔离）。登录失败抛异常，由 _execute_node 记为节点失败
+        （下游照常阻断）。
         """
         env_id = getattr(config, "env_id", None) if config is not None else None
         if not env_id:
             api_project = getattr(api, "project_id", None) if api is not None else None
             if api_project is not None and api_project != self.case.project_id:
-                env_id = self._project_binding_env_id(api_project)
+                env_id = self.snapshot.bound_env_id(api_project)
                 if not env_id:
                     raise RuntimeError(
                         f"接口所属项目 #{api_project} 未配置任何环境，无法执行该跨系统节点")
@@ -603,7 +534,7 @@ class DagExecutor:
         rt = self._extra_runtimes.get(env_id)
         if rt is not None:
             return rt
-        env = self.db.get(models.Environment, env_id)
+        env = self.snapshot.env_by_id(env_id)
         if env is None:
             raise RuntimeError(f"节点绑定的环境 #{env_id} 不存在（可能已被删除）")
         client = build_http_client(env)

@@ -8,6 +8,7 @@ from datetime import datetime
 
 from .. import crud, models
 from ..database import SessionLocal
+from ..runtime.snapshot import load_execution_snapshot
 from .dag_executor import DagExecutor
 from .waits import Cancellation
 
@@ -89,7 +90,12 @@ def run_execution_background(execution_id: int, case_id: int, env_id: int | None
             from ..crud.executions import touch_case_last_exec
             touch_case_last_exec(db, record)
             return
-        DagExecutor(db, case, env, execution_record=record, dataset_row=dataset_row,
+        # 配置快照：开跑前把用例、节点配置、接口定义、环境读成一份不再变化的数据，
+        # 执行全程只读它——执行途中改接口定义、环境配置，不再影响后面的节点（审计 REL-12）
+        snapshot = load_execution_snapshot(db, case_id, env_id)
+        if snapshot is None:      # 用例和环境上面刚查到过（同一个读事务），走不到；真没了就交给兜底收尾
+            raise LookupError(f"用例或执行环境在开跑前被删除（用例 #{case_id}，环境 #{env_id}）")
+        DagExecutor(snapshot, db, execution_record=record, dataset_row=dataset_row,
                     cancellation=cancellation, **(resume or {})).execute()
     except Exception as e:
         # 兜底：任何异常都标记执行失败，避免 record 永远停在 running

@@ -32,7 +32,7 @@ OUTSIDE_REPO_MODULES = frozenset({"api", "config", "data", "db", "flows", "run",
 # ---- 棘轮基线（2026-12-08 立，批次 2 时下调）----
 PRINT_BASELINE = {
     "app/crud/executions.py": 1,
-    "app/engine/dag_executor.py": 10,
+    "app/engine/dag_executor.py": 7,
     "app/main.py": 2,  # 只剩初始管理员口令那两行：有意直接打印，不进日志
     "app/routers/files.py": 2,
     "app/services/dataset_service.py": 1,
@@ -45,7 +45,6 @@ DELAYED_IMPORT_BASELINE = {
     "app/crud/legacy.py": 1,
     "app/database.py": 5,
     "app/engine/assertion_engine.py": 1,
-    "app/engine/dag_executor.py": 1,
     "app/engine/events.py": 1,
     "app/engine/orchestration.py": 1,
     "app/engine/param_resolver.py": 1,

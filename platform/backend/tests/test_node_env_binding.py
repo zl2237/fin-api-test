@@ -4,9 +4,11 @@ A. 引擎接缝：_resolve_node_runtime 解析/缓存/缺失报错 + _execute_no
    按节点运行时发请求（不发网络——builder 全部 monkeypatch 替身）；
 B. 路由校验：_validate_node_envs（环境不存在 / 项目不匹配 → 400）；
 C. 派生归属：list_testcases 跨项目 EXISTS 过滤 + fill_involved_projects 回填。
+
+配置都放在执行快照里（engine/snapshot.py）：节点配置、接口定义、环境按 id 查；
+「跨项目节点用哪个环境」在加载快照时解析定，这里只验证执行器按快照取。
 """
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from fastapi import HTTPException
@@ -15,31 +17,19 @@ from sqlalchemy.orm import sessionmaker
 from app import models
 from app.engine.dag_executor import DagExecutor
 from app.engine.events import StepResult
+from app.engine.snapshot import snapshot_of
 
 
 # ---------- 公共替身（沿用 test_execute_node.py 风格） ----------
 
 class FakeDbGet:
-    """支持 .get(Model, id) / .query().filter().first() 的最小替身"""
-
-    def __init__(self, get_map: dict | None = None, first_results: list[Any] | None = None):
-        self._get_map = get_map or {}       # (Model, id) -> obj
-        self._firsts = list(first_results or [])
-
-    def get(self, model, pk):
-        return self._get_map.get((model, pk))
+    """最小 Session 替身：节点级测试不落库，构造执行器时只是要一个会话"""
 
     def query(self, *_a, **_kw):
-        db = self
+        return self
 
-        class _Q:
-            def filter(self, *a, **kw):
-                return self
-
-            def first(self):
-                return db._firsts.pop(0) if db._firsts else None
-
-        return _Q()
+    def first(self):
+        return None
 
 
 class MemorySink:
@@ -79,10 +69,14 @@ def _config(**over):
     return SimpleNamespace(**base)
 
 
-def _executor(db, env=None, sink=None) -> DagExecutor:
+def _executor(envs=(), nodes=(), apis=(), env=None, sink=None, project_envs=None,
+              project_id=None) -> DagExecutor:
+    """节点配置、接口定义、可能用到的环境都放进快照；落库会话用 FakeDbGet。
+    envs：环境 id → 环境；project_envs：跨项目节点未显式绑环境时「接口所属项目 → 环境」"""
     env = env or SimpleNamespace(id=1, variables={}, timeout=5)
-    case = SimpleNamespace(id=1, dag_config={"nodes": [], "edges": []})
-    return DagExecutor(db, case, env, sink=sink)
+    case = SimpleNamespace(id=1, project_id=project_id, dag_config={"nodes": [], "edges": []})
+    snapshot = snapshot_of(case=case, env=env, envs=envs, nodes=nodes, apis=apis, project_envs=project_envs)
+    return DagExecutor(snapshot, FakeDbGet(), sink=sink)
 
 
 # ---------- A. 引擎：运行时解析 ----------
@@ -90,7 +84,7 @@ def _executor(db, env=None, sink=None) -> DagExecutor:
 class TestResolveNodeRuntime:
     def test_no_env_id_falls_back_to_case_runtime(self):
         """env_id 为空 → 用例运行时（env/http_client/db_client 原样返回）"""
-        ex = _executor(FakeDbGet())
+        ex = _executor()
         ex.http_client = StubHttpClient()
         ex.db_client = object()
         env, client, db = ex._resolve_node_runtime(_config())
@@ -98,22 +92,21 @@ class TestResolveNodeRuntime:
 
     def test_env_id_equal_to_case_env_falls_back(self):
         """env_id == 用例环境 id → 同样回落用例运行时（不重复建 client）"""
-        ex = _executor(FakeDbGet())
+        ex = _executor()
         ex.http_client = StubHttpClient()
         env, _, _ = ex._resolve_node_runtime(_config(env_id=1))
         assert env is ex.env
 
     def test_case_client_missing_raises(self):
         """用例客户端未初始化（execute 前）→ 明确报错"""
-        ex = _executor(FakeDbGet())
+        ex = _executor()
         with pytest.raises(RuntimeError, match="客户端未初始化"):
             ex._resolve_node_runtime(_config())
 
     def test_node_env_builds_once_and_cached(self, monkeypatch):
         """额外环境惰性构建一次，重复解析命中缓存（build/login 各一次）"""
         node_env = SimpleNamespace(id=9, variables={}, timeout=8)
-        db = FakeDbGet(get_map={(models.Environment, 9): node_env})
-        ex = _executor(db)
+        ex = _executor(envs={9: node_env})
         ex.http_client = StubHttpClient()
         calls = {"build": 0, "db": 0, "login": 0}
 
@@ -131,20 +124,66 @@ class TestResolveNodeRuntime:
         assert (calls["build"], calls["db"], calls["login"]) == (1, 1, 1)
 
     def test_env_deleted_raises(self):
-        """环境已删（db.get 返回 None）→ RuntimeError，由节点级兜底成失败事件"""
-        ex = _executor(FakeDbGet())
+        """开跑前环境已经被删（快照里没有它）→ RuntimeError，由节点级兜底成失败事件"""
+        ex = _executor()
         ex.http_client = StubHttpClient()
         with pytest.raises(RuntimeError, match="不存在"):
             ex._resolve_node_runtime(_config(env_id=99))
+
+    def _quiet_builders(self, monkeypatch, client_for):
+        import app.engine.dag_executor as de
+        built = []
+        monkeypatch.setattr(de, "build_http_client", lambda e: built.append(e) or client_for())
+        monkeypatch.setattr(de, "build_db_client", lambda e: object())
+        monkeypatch.setattr(de, "login", lambda c, e: None)
+        return built
+
+    def test_cross_project_node_uses_the_environment_the_snapshot_resolved(self, monkeypatch):
+        """跨项目节点没显式绑环境：用快照给出的那个环境的运行时
+        （项目绑定、项目默认环境在加载快照时解析定，见 test_project_env_binding）"""
+        node_env = SimpleNamespace(id=23, variables={}, timeout=5)
+        ex = _executor(envs={23: node_env}, project_envs={3: 23})
+        built = self._quiet_builders(monkeypatch, StubHttpClient)
+
+        rt = ex._resolve_node_runtime(_config(), SimpleNamespace(project_id=3))
+
+        assert rt[0] is node_env and built == [node_env]
+
+    def test_cross_project_node_with_explicit_environment_beats_the_binding(self, monkeypatch):
+        """节点自己绑了环境：优先于项目绑定（显式例外语义）"""
+        bound, explicit = SimpleNamespace(id=23, variables={}, timeout=5), SimpleNamespace(id=24, variables={}, timeout=5)
+        ex = _executor(envs={23: bound, 24: explicit}, project_envs={3: 23})
+        built = self._quiet_builders(monkeypatch, StubHttpClient)
+
+        rt = ex._resolve_node_runtime(_config(env_id=24), SimpleNamespace(project_id=3))
+
+        assert rt[0] is explicit and built == [explicit]
+
+    def test_cross_project_project_without_any_environment_raises(self):
+        """接口所属项目一个环境都没有：明确报错，不能静默落到用例环境的域名上打偏请求"""
+        ex = _executor(project_envs={3: None})
+
+        with pytest.raises(RuntimeError, match="未配置任何环境"):
+            ex._resolve_node_runtime(_config(), SimpleNamespace(project_id=3))
+
+    def test_native_node_never_consults_project_bindings(self):
+        """原生项目的节点：不看项目绑定，直接用用例运行时"""
+        other = SimpleNamespace(id=23, variables={}, timeout=5)
+        ex = _executor(envs={23: other}, project_envs={1: 23}, project_id=1)
+        ex.http_client = StubHttpClient()
+        ex.db_client = object()
+
+        env, client, db = ex._resolve_node_runtime(_config(), SimpleNamespace(project_id=1))
+
+        assert env is ex.env and client is ex.http_client and db is ex.db_client
 
 
 class TestExecuteNodeWithNodeEnv:
     def test_node_env_failure_records_failed_step(self):
         """环境缺失 → 节点失败事件（原因可见），不冒泡"""
         config = _config(env_id=99)
-        db = FakeDbGet(first_results=[config, _api()])  # config + api 命中；Environment 缺
         sink = MemorySink()
-        ex = _executor(db, sink=sink)
+        ex = _executor(nodes={"n1": config}, apis={10: _api()}, sink=sink)   # 节点配置和接口都有，环境不在快照里
         ex.http_client = StubHttpClient()
 
         passed, wait_ms = ex._execute_node(100, "n1", {"id": "n1"})
@@ -161,10 +200,8 @@ class TestExecuteNodeWithNodeEnv:
         node_client = StubHttpClient(response={"code": 0, "msg": "跨系统OK"})
         config = _config(env_id=9)
         api = _api()
-        db = FakeDbGet(get_map={(models.Environment, 9): node_env},
-                       first_results=[config, api])
         sink = MemorySink()
-        ex = _executor(db, sink=sink)
+        ex = _executor(envs={9: node_env}, nodes={"n1": config}, apis={10: api}, sink=sink)
         ex.http_client = StubHttpClient(response={"code": -1, "msg": "用例环境不应被调用"})
         monkeypatch.setattr(de, "build_http_client", lambda e: node_client)
         monkeypatch.setattr(de, "build_db_client", lambda e: object())
@@ -195,10 +232,8 @@ class TestExecuteNodeWithNodeEnv:
                 return {"code": 0}
 
         config = _config(env_id=9)
-        db = FakeDbGet(get_map={(models.Environment, 9): node_env},
-                       first_results=[config, _api()])
         sink = MemorySink()
-        ex = _executor(db, sink=sink)
+        ex = _executor(envs={9: node_env}, nodes={"n1": config}, apis={10: _api()}, sink=sink)
         ex.http_client = StubHttpClient()
         monkeypatch.setattr(de, "build_http_client", lambda e: FlakyClient())
         monkeypatch.setattr(de, "build_db_client", lambda e: object())

@@ -3,13 +3,15 @@
 接缝：DagExecutor(sink=...) + _execute_node —— 执行产出 StepResult 事件写入 sink，
 不接触真实 DB/HTTP。断言只看事件内容与上下文状态，不看落库副作用。
 
-fake db 沿用项目现有测试风格（见 test_file_update.py）。
+配置直接放进执行快照（engine/snapshot.py）：节点配置、接口定义按节点 / id 查。
+fake db 只在跑 execute() 的测试里当落库会话的替身。
 """
 from types import SimpleNamespace
 from typing import Any
 
 from app.engine.dag_executor import DagExecutor
 from app.engine.events import StepResult
+from app.engine.snapshot import ExecutionSnapshot, snapshot_of
 
 
 class FakeDb:
@@ -62,11 +64,16 @@ class MemorySink:
         self.steps.append(result)
 
 
-def _executor(db, env=None, sink=None) -> DagExecutor:
-    """构造不触发网络/DB 的 DagExecutor"""
-    env = env or SimpleNamespace(variables={}, timeout=5)
-    case = SimpleNamespace(id=1, dag_config={"nodes": [], "edges": []})
-    return DagExecutor(db, case, env, sink=sink)
+def _executor(nodes=(), apis=(), env=None, sink=None, db=None, **more) -> DagExecutor:
+    """构造不触发网络/DB 的 DagExecutor。nodes / apis 是快照里的节点配置与接口定义
+    （映射：节点 id → 配置、接口 id → 定义）"""
+    env = env or SimpleNamespace(id=1, variables={}, timeout=5)
+    case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
+    return DagExecutor(snapshot_of(case=case, env=env, nodes=nodes, apis=apis, **more), db, sink=sink)
+
+
+def _snapshot(case, env) -> ExecutionSnapshot:
+    return snapshot_of(case=case, env=env)
 
 
 class StubHttpClient:
@@ -108,9 +115,8 @@ class TestExecuteNodeSuccess:
         """绑定接口 + 请求成功 + 无断言 → success 事件，请求/响应原样入事件"""
         config = _config(api_id=10)
         api = _api()
-        db = FakeDb(first_results=[config, api])  # 两次查询：CaseNodeConfig → ApiDefinition
         sink = MemorySink()
-        ex = _executor(db, sink=sink)
+        ex = _executor({"n1": config}, {10: api}, sink=sink)
         ex.http_client = StubHttpClient(response={"code": 200, "data": {"id": 1}})
 
         passed, wait_ms = ex._execute_node(100, "n1", {"id": "n1"})
@@ -133,9 +139,8 @@ class TestExecuteNodeAssertionFail:
             {"type": "json_path_equals", "path": "$.code", "expected": 500},
         ])
         api = _api()
-        db = FakeDb(first_results=[config, api])
         sink = MemorySink()
-        ex = _executor(db, sink=sink)
+        ex = _executor({"n1": config}, {10: api}, sink=sink)
         ex.http_client = StubHttpClient(response={"code": 200, "data": {"id": 1}})
 
         passed, _ = ex._execute_node(100, "n1", {"id": "n1"})
@@ -158,9 +163,8 @@ class TestExecuteNodePostExtract:
             {"name": "order_id", "json_path": "$.data.id"},
         ])
         api = _api()
-        db = FakeDb(first_results=[config, api])
         sink = MemorySink()
-        ex = _executor(db, sink=sink)
+        ex = _executor({"n1": config}, {10: api}, sink=sink)
         ex.http_client = StubHttpClient(response={"code": 200, "data": {"id": 42}})
 
         passed, _ = ex._execute_node(100, "n1", {"id": "n1"})
@@ -173,9 +177,8 @@ class TestExecuteNodePostExtract:
 class TestExecuteNodeUnboundApi:
     def test_unbound_node_emits_failed_step_event(self):
         """节点未绑定接口 → 产出 status=failed 的 StepResult，error 信息入 response_body"""
-        db = FakeDb(first_results=[None])  # CaseNodeConfig 查询 → None
         sink = MemorySink()
-        ex = _executor(db, sink=sink)
+        ex = _executor(sink=sink)             # 快照里没有这个节点的配置
 
         passed, wait_ms = ex._execute_node(100, "n1", {"id": "n1"})
 
@@ -209,9 +212,8 @@ class TestContractGapsCollection:
         config = _config(api_id=10)
         api = _api(fields=[SimpleNamespace(key="bl_no", field_type="string",
                                            default_value=None)])
-        db = FakeDb(first_results=[config, api])
         sink = MemorySink()
-        ex = _executor(db, sink=sink)
+        ex = _executor({"n1": config}, {10: api}, sink=sink)
         ex.http_client = StubHttpClient(response={"code": 200, "data": {"id": 1}})
         ex.context.dataset_vars = {"nodes": {"n1": {"params": {
             "body": {"ghost": {"source": "constant", "value": "x"}}}}}}
@@ -229,9 +231,8 @@ class TestContractGapsCollection:
         config = _config(api_id=10)
         api = _api(fields=[SimpleNamespace(key="bl_no", field_type="string",
                                            default_value=None)])
-        db = FakeDb(first_results=[config, api])
         sink = MemorySink()
-        ex = _executor(db, sink=sink)
+        ex = _executor({"n1": config}, {10: api}, sink=sink)
         ex.http_client = StubHttpClient(response={"code": 200})
         ex.context.dataset_vars = {"nodes": {"n1": {"params": {
             "body": {"bl_no": {"source": "constant", "value": "B1"}}}}}}
@@ -239,6 +240,26 @@ class TestContractGapsCollection:
         ex._execute_node(100, "n1", {"id": "n1"})
 
         assert ex._contract_gaps == {}
+
+    def test_bound_template_narrows_the_contract(self):
+        """节点绑了契约模板：missing / extra 都按模板的 key 集判（模板外的字段不算契约内）。
+        模板的 key 集取自快照"""
+        config = _config(api_id=10, contract_template_id=7)
+        api = _api(fields=[SimpleNamespace(key="bl_no", field_type="string", default_value=None),
+                           SimpleNamespace(key="remark", field_type="string", default_value=None)])
+        sink = MemorySink()
+        ex = _executor({"n1": config}, {10: api}, sink=sink, templates={7: frozenset({"bl_no"})})
+        ex.http_client = StubHttpClient(response={"code": 200})
+        ex.context.dataset_vars = {"nodes": {"n1": {"params": {
+            "body": {"remark": {"source": "constant", "value": "x"}}}}}}     # 只给了模板外的字段
+
+        ex._execute_node(100, "n1", {"id": "n1"})
+
+        # 模板只要 bl_no：它没给 → missing；remark 在模板外 → extra
+        assert ex._contract_gaps == {"n1": {
+            "missing": ["bl_no"],
+            "extra": [{"path": "remark", "source": "constant", "dynamic": False}],
+        }}
 
 
 class TestExecuteStartedAt:
@@ -276,7 +297,7 @@ class TestExecuteStartedAt:
         db = MergeableDb()
         env = SimpleNamespace(variables={}, timeout=5)
         case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
-        de.DagExecutor(db, case, env, execution_record=record).execute()
+        de.DagExecutor(_snapshot(case, env), db, execution_record=record).execute()
 
         # started_at 已刷新为执行时刻（距提交时刻远小于 1 小时）
         assert record.started_at > submitted_at + timedelta(minutes=59)
@@ -297,7 +318,7 @@ class TestExecuteStartedAt:
         db = FakeDb()
         env = SimpleNamespace(id=2, variables={}, timeout=5)
         case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
-        record = de.DagExecutor(db, case, env).execute()
+        record = de.DagExecutor(_snapshot(case, env), db).execute()
 
         assert record.started_at is not None
         assert record.ended_at >= record.started_at
@@ -354,7 +375,7 @@ class TestLoginFailureSurfaced:
             "token_jsonpath": token_jsonpath, "auth_header_value_template": "Bearer ${token}"})
         case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
         try:
-            de.DagExecutor(MergeableDb(), case, env, execution_record=record).execute()
+            de.DagExecutor(_snapshot(case, env), MergeableDb(), execution_record=record).execute()
         finally:
             EnvTokenCache._tokens.clear()
         return record, client
@@ -395,7 +416,7 @@ class TestPlanNotifySuppression:
 
         env = SimpleNamespace(id=2, variables={}, timeout=5)
         case = SimpleNamespace(id=1, project_id=None, dag_config={"nodes": [], "edges": []})
-        de.DagExecutor(MergeableDb(), case, env, execution_record=record).execute()
+        de.DagExecutor(_snapshot(case, env), MergeableDb(), execution_record=record).execute()
         return calls
 
     def test_plan_record_suppresses_notify(self, monkeypatch):

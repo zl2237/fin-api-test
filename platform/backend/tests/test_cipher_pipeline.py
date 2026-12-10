@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.engine.dag_executor import DagExecutor
 from app.engine.events import DbSink, StepResult
+from app.engine.snapshot import snapshot_of
 from app.services.cipher_service import (
     decrypt_from_base64,
     encrypt_json_body,
@@ -518,6 +519,13 @@ class RecordingCipherClient(CipherStubClient):
         return super().post(path, json=json, timeout=timeout)
 
 
+def _dag_executor(config, api, sink) -> DagExecutor:
+    """DAG 主链路替身：节点配置与接口定义放进执行快照，落库会话用 FakeDb"""
+    snapshot = snapshot_of(case=SimpleNamespace(id=1, dag_config={"nodes": [], "edges": []}),
+                           env=SimpleNamespace(variables={}, timeout=5), nodes={"n1": config}, apis={10: api})
+    return DagExecutor(snapshot, FakeDb(), sink=sink)
+
+
 class TestDagCipherIntegration:
     def test_node_encrypts_and_cipher_snapshot_lands(self):
         """DAG 主链路：实际发出信封体；StepResult.request_body 明文 +
@@ -525,10 +533,8 @@ class TestDagCipherIntegration:
         pub, priv = make_pair_pems()
         config = SimpleNamespace(api_id=10, post_extract=None, assertions=None, wait_after_ms=0)
         api = _api(id=10, crypto_config=REQ_ON, request_template={}, api_fields=None, fields=[])
-        db = FakeDb(first_results=[config, api])
         sink = MemorySink()
-        ex = DagExecutor(db, SimpleNamespace(id=1, dag_config={"nodes": [], "edges": []}),
-                         SimpleNamespace(variables={}, timeout=5), sink=sink)
+        ex = _dag_executor(config, api, sink)
         stub = RecordingCipherClient(resp={"code": 200, "data": {"batchNo": "CUS-B-1000"}},
                                      cipher_keys=_keys(pub, priv))
         ex.http_client = stub
@@ -554,10 +560,8 @@ class TestDagCipherIntegration:
         api = _api(id=10, crypto_config=SIGN_ON,
                    request_template={"credit_codes": ["91330100MA2B23"]},
                    api_fields=None, fields=[])
-        db = FakeDb(first_results=[config, api])
         sink = MemorySink()
-        ex = DagExecutor(db, SimpleNamespace(id=1, dag_config={"nodes": [], "edges": []}),
-                         SimpleNamespace(variables={}, timeout=5), sink=sink)
+        ex = _dag_executor(config, api, sink)
         stub = RecordingCipherClient(resp={"code": 200, "data": {}},
                                      cipher_keys=_keys(pub, priv, name="yhr"))
         ex.http_client = stub
@@ -580,10 +584,8 @@ class TestDagCipherIntegration:
         """未开加密的节点：cipher_snapshot 保持 None（不写空 dict 噪音）"""
         config = SimpleNamespace(api_id=10, post_extract=None, assertions=None, wait_after_ms=0)
         api = _api(id=10, crypto_config=None, request_template={}, api_fields=None, fields=[])
-        db = FakeDb(first_results=[config, api])
         sink = MemorySink()
-        ex = DagExecutor(db, SimpleNamespace(id=1, dag_config={"nodes": [], "edges": []}),
-                         SimpleNamespace(variables={}, timeout=5), sink=sink)
+        ex = _dag_executor(config, api, sink)
         ex.http_client = RecordingCipherClient()
         ex._execute_node(100, "n1", {"id": "n1"})
         assert sink.steps[0].cipher_snapshot is None

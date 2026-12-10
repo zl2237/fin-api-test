@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """断点续跑执行器测试：start_node 跳过前缀 / context_seed 注入 / 旧记录清理 / resumed 标记。
 
-接缝沿用 test_execute_node.py（sink=MemorySink + http 替身），db 用按查询模型
-路由的 RoutingFakeDb（execute 内部有多种查询：节点配置/接口/旧步骤/终止标记）。
+接缝沿用 test_execute_node.py（sink=MemorySink + http 替身）。节点配置与接口定义放进
+执行快照；db 用 RoutingFakeDb（execute 里剩下的查询：旧步骤、终止标记、收尾的条件更新）。
 """
 from types import SimpleNamespace
 
@@ -10,6 +10,8 @@ import pytest
 
 import app.engine.dag_executor as de
 from app.engine.dag_executor import DagExecutor
+from app.engine.orchestration import compute_structure_fingerprint
+from app.engine.snapshot import snapshot_of
 from app.models import ExecutionRecord, StepRecord
 from tests.test_execute_node import MemorySink, StubHttpClient, _api, _config
 
@@ -17,17 +19,14 @@ import app.models as models
 
 
 class RoutingFakeDb:
-    """按 query(model) 路由到不同桶的 Session 替身。
+    """Session 替身：只管旧步骤这一种查询。
 
-    - CaseNodeConfig → configs 桶（first 逐个弹）
-    - ApiDefinition → apis 桶（first 逐个弹）
-    - StepRecord → steps 桶（all 一次性返回，供 _prune_stale_steps）
-    - 其他（ExecutionRecord / 列查询）→ scalar None（未终止）
+    - StepRecord：first 给首条非成功步骤（_pick_resume_replay 只看这一条）；
+      all 一次性返回全部（_prune_stale_steps）
+    - 其他（终止标记、收尾的条件更新）：scalar None、update 返回 1
     """
 
-    def __init__(self, configs=None, apis=None, steps=None):
-        self._configs = list(configs or [])
-        self._apis = list(apis or [])
+    def __init__(self, steps=None):
         self._steps = list(steps or [])
         self.deleted: list = []
         self.commits = 0
@@ -44,12 +43,7 @@ class RoutingFakeDb:
                 return self
 
             def first(self):
-                if cls is models.CaseNodeConfig:
-                    return db._configs.pop(0) if db._configs else None
-                if cls is models.ApiDefinition:
-                    return db._apis.pop(0) if db._apis else None
                 if cls is models.StepRecord:
-                    # _pick_resume_replay：返回首条非成功步骤（测试只构造该形态）
                     return next((s for s in db._steps if s.status != "success"), None)
                 return None
 
@@ -57,11 +51,6 @@ class RoutingFakeDb:
                 if cls is models.StepRecord:
                     steps, db._steps = db._steps, []
                     return steps
-                if cls is models.CaseNodeConfig:
-                    # 返回副本不消费：指纹收集与配置预载各查一次
-                    return list(db._configs)
-                if cls is models.ApiDefinition:
-                    return list(db._apis)
                 return []
 
             def scalar(self):
@@ -116,17 +105,15 @@ def _patch_env(monkeypatch):
 
 
 def _resume_executor(start_node, context_seed=None, steps=None):
-    """构造续跑执行器：n2/n3 可执行（config+api，带 node_id 供配置预载），n1 被跳过不查询"""
-    db = RoutingFakeDb(
-        configs=[_config(api_id=10, node_id="n2"), _config(api_id=10, node_id="n3")],  # n2, n3
-        apis=[_api(), _api()],
-        steps=steps or [],
-    )
+    """构造续跑执行器：n2/n3 可执行（快照里有它们的节点配置和接口定义），n1 是跳过的前缀"""
+    db = RoutingFakeDb(steps=steps or [])
     record = ExecutionRecord(case_id=1, env_id=2, status="failed")
     sink = MemorySink()
     env = _env()
     env._stub_client = StubHttpClient(response={"code": 200, "data": {"id": 1}})
-    ex = DagExecutor(db, _case(), env, execution_record=record, sink=sink,
+    snapshot = snapshot_of(case=_case(), env=env, apis={10: _api()},
+                           nodes={"n2": _config(api_id=10), "n3": _config(api_id=10)})
+    ex = DagExecutor(snapshot, db, execution_record=record, sink=sink,
                      start_node=start_node, context_seed=context_seed,
                      suppress_notify=True)
     return ex, record, sink, db
@@ -188,24 +175,25 @@ class TestResumeExecutor:
         assert db.deleted == [fail, zombie1, zombie2]
 
     def test_fingerprint_written_on_execute(self):
-        """执行时写入结构指纹（空绑定也有确定值）"""
+        """执行时写入结构指纹：输入是快照里的节点绑定，和续跑前按当前配置重算的同口径"""
         ex, record, sink, db = _resume_executor("n2")
 
         ex.execute()
 
-        assert record.orchestration_fingerprint is not None
-        assert len(record.orchestration_fingerprint) == 32
+        assert record.orchestration_fingerprint == compute_structure_fingerprint(
+            DAG, [("n2", 10), ("n3", 10)])
 
     def test_normal_execute_not_resumed(self):
         """普通执行（无 start_node）：步骤 resumed=False，行为不变"""
-        db = RoutingFakeDb(configs=[_config(api_id=10)], apis=[_api()])
+        db = RoutingFakeDb()
         record = ExecutionRecord(case_id=1, env_id=2, status="running")
         sink = MemorySink()
         single = {"nodes": [{"id": "n1"}], "edges": []}
         env = _env()
         env._stub_client = StubHttpClient(response={"code": 200})
-        ex = DagExecutor(db, SimpleNamespace(id=1, dag_config=single, project_id=None),
-                         env, execution_record=record, sink=sink)
+        snapshot = snapshot_of(case=SimpleNamespace(id=1, dag_config=single, project_id=None), env=env,
+                               nodes={"n1": _config(api_id=10)}, apis={10: _api()})
+        ex = DagExecutor(snapshot, db, execution_record=record, sink=sink)
 
         ex.execute()
 
@@ -216,16 +204,14 @@ class TestResumeExecutor:
         """续跑提取重放场景：n2 当前配置含响应体提取规则"""
         extract_rule = [{"name": "order_id", "source": "response",
                          "json_path": "$.data.id", "sql": "", "field": ""}]
-        db = RoutingFakeDb(
-            configs=[_config(api_id=10, post_extract=extract_rule), _config(api_id=10)],
-            apis=[_api(), _api()],
-            steps=[stale_step],
-        )
         record = ExecutionRecord(case_id=1, env_id=2, status="failed")
         sink = MemorySink()
         env = _env()
         env._stub_client = StubHttpClient(response={"code": 200, "data": {"id": 1}})
-        ex = DagExecutor(db, _case(), env, execution_record=record, sink=sink,
+        snapshot = snapshot_of(case=_case(), env=env, apis={10: _api()},
+                               nodes={"n2": _config(api_id=10, post_extract=extract_rule),
+                                      "n3": _config(api_id=10)})
+        ex = DagExecutor(snapshot, RoutingFakeDb(steps=[stale_step]), execution_record=record, sink=sink,
                          start_node="n2", suppress_notify=True)
         return ex, record, sink, env
 
