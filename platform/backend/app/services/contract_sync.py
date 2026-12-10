@@ -70,7 +70,9 @@ def field_param_specs(field: Any) -> dict[str, dict]:
     - array 标量数组（有示例）：整字段 constant JSON 文本（引擎
       coerce_json_strings 会转回 list）；无示例 → 显式 []
     - string/file/int/bool：示例值还原原生类型；无示例按空占位语义
-      （string/file → ""，int/bool → None）
+      （string/file → ""，int/bool → None）。int / bool 的示例值不是这个类型能用的
+      （int 字段配了 "abc"、bool 字段配了 "是"）同样当没有示例——照搬文本的话，
+      引擎会把 bool 字段里任何不是 true 的文本悄悄当成 false 发出去
     """
     key = getattr(field, "key", None)
     if not key:
@@ -99,7 +101,29 @@ def field_param_specs(field: Any) -> dict[str, dict]:
         return {key: _const([])}
     if ft in ("string", "file"):
         return {key: _const(_scalar_from_text(dv))}
+    if ft in ("int", "bool"):
+        # 示例值还原原生类型（"5"→5、"true"→true、"0"→false）。此前这两个类型直接落到 None，
+        # 新建用例时 int / bool 入参默认发 null，示例值形同虚设
+        example = _bool_example(dv) if ft == "bool" else _int_example(dv)
+        if example is not None:
+            return {key: _const(example)}
     return {key: _const(None)}
+
+
+# bool 字段能用的示例值写法 → 布尔值（和引擎 coerce_scalar 认的那几种一致）
+_BOOL_TEXT = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
+
+
+def _bool_example(text: Any) -> bool | None:
+    if text is None:
+        return None
+    return _BOOL_TEXT.get(str(text).strip().lower())
+
+
+def _int_example(text: Any) -> int | None:
+    """int 字段的示例值：是整数才是（"5"→5；"1.5"、"abc"、true 都不算）"""
+    example = _scalar_from_text(text)
+    return example if isinstance(example, int) and not isinstance(example, bool) else None
 
 
 def _fields(api_fields: Any) -> list[Any]:

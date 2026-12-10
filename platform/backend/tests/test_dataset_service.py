@@ -302,6 +302,29 @@ class TestEnsureCaseDataset:
         assert created["rows_data"] == [{"nodes": {"n1": {"params": {
             "body": {"bl_no": {"source": "constant", "value": "BL1"}}}}}}]
 
+    def test_typed_examples_reach_the_default_dataset(self):
+        """接口字段是 int / bool 且配了示例值：默认数据集里拿到的是数字 / 布尔
+        （此前这两个类型一律初始化成 null）"""
+        api = SimpleNamespace(id=10, fields=[
+            SimpleNamespace(key="teu", field_type="int", default_value="5"),
+            SimpleNamespace(key="enabled", field_type="bool", default_value="false"),
+            SimpleNamespace(key="note", field_type="string", default_value="N/A")])
+        case = SimpleNamespace(id=5, project_id=1, case_type="normal",
+                               dag_config={"nodes": [{"id": "n1"}], "edges": []})
+        created = {}
+
+        def fake_create(db, **kw):
+            created.update(kw)
+            return SimpleNamespace(id=77, bound=False)
+
+        with patch.object(svc, "create_dataset", side_effect=fake_create),              patch.object(svc.crud, "list_bound_datasets", return_value=[]):
+            svc.ensure_case_dataset(_hook_db([_cfg("n1")], [api]), case, user_id=1)
+
+        body = created["rows_data"][0]["nodes"]["n1"]["params"]["body"]
+        assert body == {"teu": {"source": "constant", "value": 5},
+                        "enabled": {"source": "constant", "value": False},
+                        "note": {"source": "constant", "value": "N/A"}}
+
     def test_unbound_api_node_not_initialized(self):
         """未绑定接口的画布节点不初始化（无字段契约，执行时也无请求）"""
         case = SimpleNamespace(id=5, project_id=1, case_type="normal",
