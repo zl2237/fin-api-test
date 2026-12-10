@@ -111,7 +111,7 @@ flowchart TB
 flowchart TB
     ROUTERS[routers 路由层<br/>16 个路由模块] --> SERVICES[services 服务层<br/>16 个服务模块]
     SERVICES --> CRUD[crud 数据访问层<br/>8 个模块]
-    SERVICES --> ENGINE[engine 引擎层<br/>19 个模块]
+    SERVICES --> ENGINE[engine 引擎层<br/>20 个模块]
     CRUD --> MODELS[(models.py<br/>数据模型)]
     ENGINE --> SERVICES
 ```
@@ -180,6 +180,7 @@ flowchart TB
 | [snapshot.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/snapshot.py) | 开跑前把配置读成执行快照 |
 | [persistence.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/persistence.py) | 引擎的数据库出口(ExecutionStore):落步骤、看终止标志、取上传文件记录,各开各的短会话 |
 | [supervisor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/supervisor.py) / [launch.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/launch.py) | 进程内唯一的有界线程池与等待队列;提交入口 |
+| [cancel.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/cancel.py) | 取消信号的登记表(进程内):终止接口往里记,执行线程读 |
 
 ### 3.4 服务层(services/)
 
@@ -306,8 +307,8 @@ flowchart TB
     START([执行触发]) --> LAUNCHER[execution_launcher<br/>数据集行展开]
     LAUNCHER --> SPEC[组装 ExecutionSpec]
     SPEC --> POOL[执行主管<br/>有界线程池 + 等待队列]
-    POOL --> RUNNER[runner.run_execution_background<br/>排队结束,置「执行中」]
-    RUNNER --> SNAP[runtime/snapshot.py<br/>加载执行快照（短会话）]
+    POOL --> RUNNER[runtime/execution.py<br/>排队结束（短会话）]
+    RUNNER --> SNAP[runtime/snapshot.py<br/>读执行快照、续跑前的准备（短会话）]
     SNAP --> DAG[dag_executor.execute]
     DAG --> TOPO[topo.topo_order<br/>拓扑排序]
     TOPO --> LOOP{遍历节点}
