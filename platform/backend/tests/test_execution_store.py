@@ -258,7 +258,8 @@ class TestResumingStore:
 
     def test_when_no_step_lands_nothing_is_cleared(self, db, engine):
         """续跑没能跑起来（登录失败、一开跑就被终止）：一步都没落库，旧步骤原样保留——
-        报告里还找得到续跑的起点，下一次还能续跑"""
+        它们记下的请求 / 响应证据不丢。登录失败的那种报告里还找得到续跑的起点，下一次还能续跑
+        （已终止的报告入口不接受续跑）"""
         record = _record(db)
         _old_steps(db, record.id)
 

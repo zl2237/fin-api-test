@@ -89,7 +89,8 @@ class ResumingStore(ExecutionStore):
 
     清早了会出事：续跑没能跑起来（登录失败、开跑前出异常）时，旧的失败步骤已经没了、
     又没有新步骤顶替——报告里再找不到续跑的起点，这份报告就再也续不了。
-    一步都没落库就结束的（比如一开跑就被终止）同样不清，下一次还能从原起点续跑"""
+    所以一步都没落库就结束的，旧的失败步骤一律不清：它们记下的请求 / 响应证据还在，
+    记录标成失败的那几种下一次还能从原起点续跑"""
 
     def __init__(self, session_factory: SessionFactory, execution_id: int):
         super().__init__(session_factory, execution_id)
