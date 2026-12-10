@@ -13,8 +13,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError
 
-from app import models
+from app import crud, models
 from app.routers import files as files_router
 from app.services import file_helpers
 from app.services.file_helpers import build_storage_path
@@ -691,6 +693,49 @@ class TestBatchDelete:
 
         assert again.json() == {"dry_run": False, "deleted": 1, "decremented": 0, "physical_removed": 1}
         assert _file_rows(app_client) == [] and _files_on_disk(storage) == []
+
+    def test_the_whole_batch_is_one_commit(self, app_client, batch):
+        """一批一次提交：中途任何一条写不进去，整批都不删——不留「记录删了一半、已删的物理文件
+        没人清」的状态（此前逐条提交）"""
+        with app_client.factory() as db:
+            commits = []
+
+            def mark(_conn):
+                commits.append(1)
+
+            event.listen(db.get_bind(), "commit", mark)
+            try:
+                result = crud.delete_files(db, [db.get(models.TestFile, batch.f1), db.get(models.TestFile, batch.f3)])
+            finally:
+                event.remove(db.get_bind(), "commit", mark)
+
+        assert result == {"deleted": 2, "decremented": 0,
+                          "physical_paths": [build_storage_path(_sha(PDF)), build_storage_path(_sha(PNG))]}
+        assert commits == [1]
+        assert sorted(_file_ids(app_client)) == [batch.f2, batch.f4, batch.g1]
+
+    def test_when_the_database_rejects_the_delete_nothing_is_deleted(self, app_client, batch):
+        """数据库拒绝了这批删除（比如被别的数据引用）：异常原样抛出，什么都没删——已经减掉的
+        副本计数也一起回滚（同一个事务）"""
+        assert _upload(app_client.client, batch.a, content=PDF, name="again.pdf").status_code == 200   # f1 多了一份副本
+
+        with app_client.factory() as db:
+            def reject_delete(conn, cursor, statement, parameters, context, executemany):
+                if statement.lstrip().upper().startswith("DELETE FROM TEST_FILES"):
+                    raise IntegrityError(statement, parameters,
+                                         Exception("(1451, 'Cannot delete or update a parent row')"))
+
+            event.listen(db.get_bind(), "before_cursor_execute", reject_delete)
+            try:
+                rows = [db.get(models.TestFile, file_id) for file_id in (batch.f1, batch.f2, batch.f3)]
+                with pytest.raises(IntegrityError):
+                    crud.delete_files(db, rows)
+            finally:
+                event.remove(db.get_bind(), "before_cursor_execute", reject_delete)
+                db.rollback()
+
+        rows = {row["id"]: row["ref_count"] for row in _file_rows(app_client)}
+        assert rows == {batch.f1: 2, batch.f2: 1, batch.f3: 1, batch.f4: 1, batch.g1: 1}
 
     def test_a_physical_file_another_project_still_uses_is_left_alone(self, app_client, project_id, storage):
         """别的项目还有同一份内容的记录：物理文件不能删"""

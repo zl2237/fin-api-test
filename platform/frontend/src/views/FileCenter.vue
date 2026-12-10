@@ -591,12 +591,13 @@ async function saveRename() {
 
 async function confirmDeleteFile(file: TestFile) {
   try {
-    // ref_count 是同一份内容重复上传的计数：删除删的是一份，副本删完文件才从列表里消失
+    // ref_count 是同一份内容重复上传的计数：删除删的是一份，副本删完文件才从列表里消失。
+    // 最后一份删掉时，别的项目还在用同一份内容的话服务器上的文件会保留——确认框里先说清
     const consequence = (file.ref_count ?? 1) > 1
       ? `这份内容上传过 ${file.ref_count} 次，每删一次去掉一份；副本全部删完，文件才会从列表里消失`
-      : '文件将从服务器删除，此操作不可恢复'
+      : '文件将从列表里删除；没有别的项目使用同一份内容时，服务器上的文件一并删除'
     await ElMessageBox.confirm(
-      `确认删除「${file.name}」？${consequence}`,
+      `确认删除「${file.name}」？${consequence}，此操作不可恢复`,
       '删除文件',
       { type: 'warning', confirmButtonText: '删除' },
     )

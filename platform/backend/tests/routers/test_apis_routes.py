@@ -771,6 +771,22 @@ class TestUpdateApi:
         with backend.factory() as db:
             assert getattr(db.get(models.ApiDefinition, api["id"]), column) == api[column]
 
+    @pytest.mark.parametrize("column", ["name", "code", "method", "path"])
+    def test_a_blank_value_for_a_column_that_cannot_be_empty_is_rejected(self, backend, column):
+        """空白名称 / 编码 / 方法 / 路径在请求解析时就是 422。只去掉首尾空白的话，存进去的是一个
+        没有名字的接口"""
+        client = backend.client
+        project_id = _project(client)
+        api = _api(client, project_id, "a")
+
+        response = client.put(f"/api/apis/{api['id']}", json={column: "   "})
+
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error"
+        assert column in response.json()["detail"]
+        with backend.factory() as db:
+            assert getattr(db.get(models.ApiDefinition, api["id"]), column) == api[column]
+
     def test_moving_an_api_into_a_group_of_another_project_is_refused(self, backend):
         client = backend.client
         project_id = _project(client)
@@ -1454,7 +1470,11 @@ class TestBatchMove:
         _api(client, project_id, "a")
         _api(client, project_id, "b")
         _api(client, project_id, "c")
-        a_id, b_id = _id_of(client, project_id, "a"), _id_of(client, project_id, "b")
+        a_id, b_id, c_id = (_id_of(client, project_id, code) for code in ("a", "b", "c"))
+        with backend.factory() as db:
+            for api_id in (a_id, b_id, c_id):
+                db.get(models.ApiDefinition, api_id).updated_by = MEMBER_ID      # 建的人是别人
+            db.commit()
 
         moved = _ok(client.post("/api/apis/batch-move", json={
             "api_ids": [a_id, b_id], "group_id": target["id"]}))
@@ -1464,8 +1484,9 @@ class TestBatchMove:
             assert _group_ids(db) == {"a": target["id"], "b": target["id"], "c": None}
             log = _logs(db, "update", "api")[0]
             assert (log.target_id, log.target_name) == (None, "批量移动2个接口")
-            # 移动是更新：盖更新人（此前路由没把 user_id 传下去，移动过的接口看不出谁动过）
+            # 移动是更新：盖更新人（此前路由没把 user_id 传下去，移动过的接口看不出谁动过）；没被移动的不动
             assert {db.get(models.ApiDefinition, i).updated_by for i in (a_id, b_id)} == {backend.user.id}
+            assert db.get(models.ApiDefinition, c_id).updated_by == MEMBER_ID
 
     def test_moving_into_a_group_of_another_project_is_refused(self, backend):
         """目标分组必须属于接口所在的项目。此前照移——接口挂到了别的项目的分组下"""

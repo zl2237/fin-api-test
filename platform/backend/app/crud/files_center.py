@@ -112,34 +112,54 @@ class FileRemoval(NamedTuple):
     physical_path: str | None     # 记录已删、全库再没有记录指向它：可以删的物理路径；否则 None
 
 
-def delete_file(db: Session, obj: models.TestFile) -> FileRemoval:
-    """删一份引用。物理文件由调用方在提交之后删"""
+def _drop_reference(db: Session, obj: models.TestFile) -> tuple[int, str | None]:
+    """删一份引用，不提交：还有副本就只减计数；最后一份删记录，交回它的存储路径。
+    物理文件删不删，要等记录提交之后再看全库"""
     if (obj.ref_count or 1) > 1:
         obj.ref_count -= 1
-        db.commit()
-        return FileRemoval(obj.ref_count, None)
+        return obj.ref_count, None
     storage_path = obj.storage_path
     db.delete(obj)
+    return 0, storage_path
+
+
+def _paths_nobody_uses(db: Session, storage_paths: list[str]) -> list[str]:
+    """这些存储路径里，记录删掉之后全库再没有记录指向的（去重）。调用前先 flush"""
+    unique = [path for path in dict.fromkeys(storage_paths) if path]
+    if not unique:
+        return []
+    still_used = {path for (path,) in db.query(models.TestFile.storage_path)
+                  .filter(models.TestFile.storage_path.in_(unique)).all()}
+    return [path for path in unique if path not in still_used]
+
+
+def delete_file(db: Session, obj: models.TestFile) -> FileRemoval:
+    """删一份引用。物理文件由调用方在提交之后删"""
+    copies_left, storage_path = _drop_reference(db, obj)
     db.flush()                                  # 记录先从库里拿掉，再看全库还剩谁指向同一个物理文件
-    still_used = (db.query(models.TestFile.id)
-                  .filter(models.TestFile.storage_path == storage_path).first())
+    unused = _paths_nobody_uses(db, [storage_path] if storage_path else [])
     db.commit()
-    return FileRemoval(0, None if still_used else storage_path)
+    return FileRemoval(copies_left, unused[0] if unused else None)
 
 
 def delete_files(db: Session, rows: list[models.TestFile]) -> dict:
-    """批量删除，与单删同一语义。返回：删掉的记录数、只减了一份副本的记录数、可以删的物理路径（去重）"""
+    """批量删除，与单删同一语义，整批一个事务：任何一条写不进去，整批都不删——不留
+    「记录删了一半、已删的物理文件没人清」的状态（此前逐条提交）。
+    返回：删掉的记录数、只减了一份副本的记录数、可以删的物理路径（去重）"""
     deleted = decremented = 0
-    physical_paths: list[str] = []
+    storage_paths: list[str] = []
     for obj in rows:
-        removal = delete_file(db, obj)
-        if removal.copies_left:
+        copies_left, storage_path = _drop_reference(db, obj)
+        if copies_left:
             decremented += 1
         else:
             deleted += 1
-            if removal.physical_path:
-                physical_paths.append(removal.physical_path)
-    return {"deleted": deleted, "decremented": decremented, "physical_paths": list(dict.fromkeys(physical_paths))}
+            if storage_path:
+                storage_paths.append(storage_path)
+    db.flush()
+    unused = _paths_nobody_uses(db, storage_paths)
+    db.commit()
+    return {"deleted": deleted, "decremented": decremented, "physical_paths": unused}
 
 
 def query_files_for_batch(db: Session, data: schemas.FileBatchDeleteRequest) -> list[models.TestFile]:
