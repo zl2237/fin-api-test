@@ -3542,7 +3542,7 @@
           "接口定义"
         ],
         "summary": "Import Apis",
-        "description": "从 Swagger/OpenAPI JSON 导入接口定义，自动生成字段",
+        "description": "从 Swagger/OpenAPI JSON 导入接口定义，自动生成字段。\n文档的形状不对（paths / 操作 / 请求体定义不是对象）回 400，说清是哪里，整批不导入",
         "operationId": "import_apis_api_apis_import_post",
         "security": [
           {
@@ -9913,10 +9913,12 @@
           },
           "name": {
             "type": "string",
+            "maxLength": 100,
             "title": "Name"
           },
           "code": {
             "type": "string",
+            "maxLength": 100,
             "title": "Code"
           },
           "category": {
@@ -9937,6 +9939,7 @@
           },
           "path": {
             "type": "string",
+            "maxLength": 500,
             "title": "Path"
           },
           "description": {
@@ -9988,7 +9991,8 @@
           "code",
           "path"
         ],
-        "title": "ApiCreate"
+        "title": "ApiCreate",
+        "description": "新建接口。名称 / 编码 / 路径有列宽上限、不能空白（超了到 MySQL 严格模式下是 500）；\n方法统一存大写——导入的去重按方法比较，库里混着小写时同一个接口会被重复导入"
       },
       "ApiDebugRequest": {
         "properties": {
@@ -10167,6 +10171,7 @@
           },
           "name": {
             "type": "string",
+            "maxLength": 100,
             "title": "Name"
           },
           "sort_order": {
@@ -10238,7 +10243,8 @@
           "name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -10762,7 +10768,8 @@
           "name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -10773,7 +10780,8 @@
           "code": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -10806,7 +10814,8 @@
           "path": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 500
               },
               {
                 "type": "null"
@@ -10874,7 +10883,8 @@
           }
         },
         "type": "object",
-        "title": "ApiUpdate"
+        "title": "ApiUpdate",
+        "description": "更新接口：没带的字段不动。\n\nname / code / method / path 这几列不允许为空：显式传 null 或空白在这里就是 422。\n此前一路落到数据库的非空约束上，没被归类，回 500"
       },
       "AssertionRecordOut": {
         "properties": {
@@ -11528,8 +11538,7 @@
           },
           "previews": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/ImportPreviewIn"
             },
             "type": "array",
             "title": "Previews"
@@ -13787,8 +13796,7 @@
           },
           "previews": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/ImportPreviewIn"
             },
             "type": "array",
             "title": "Previews"
@@ -13940,6 +13948,87 @@
         ],
         "title": "HomeSummaryOut",
         "description": "工作台聚合（一次请求喂饱首页，替代 4 个重列表接口的全量拉取）"
+      },
+      "ImportPreviewFieldIn": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "field_type": {
+            "type": "string",
+            "title": "Field Type",
+            "default": "string"
+          },
+          "default_value": {
+            "title": "Default Value",
+            "default": ""
+          },
+          "in": {
+            "type": "string",
+            "title": "In",
+            "default": "body"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "title": "ImportPreviewFieldIn",
+        "description": "导入预览项里的一个字段（与 HAR 预览的结构一致）"
+      },
+      "ImportPreviewIn": {
+        "properties": {
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ImportPreviewFieldIn"
+            },
+            "type": "array",
+            "title": "Fields",
+            "default": []
+          },
+          "is_array_body": {
+            "type": "boolean",
+            "title": "Is Array Body",
+            "default": false
+          },
+          "content_type": {
+            "type": "string",
+            "title": "Content Type",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "method",
+          "path"
+        ],
+        "title": "ImportPreviewIn",
+        "description": "导入的预览项（与 HAR 预览的结构一致）。method / path、字段的 key 必须有：\n此前类型是裸 dict，缺了一项到解析时才炸，回 500"
       },
       "LoginRequest": {
         "properties": {

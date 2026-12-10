@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .. import schemas
-from ..services.spec_parser import path_to_code, unique_code
+from ..services.spec_parser import kind_of, path_to_code, unique_code
 
 # 静态资源后缀，导入时跳过
 _STATIC_EXTENSIONS = {
@@ -72,6 +72,10 @@ def _coerce_default_value(value: Any, field_type: str) -> str:
     return str(value)
 
 
+class HarShapeError(ValueError):
+    """HAR 内容不是它该有的形状。调用方（预览 / 导入端点）转成 400。"""
+
+
 def parse_har_to_previews(har_data: dict[str, Any]) -> list[dict[str, Any]]:
     """解析 HAR JSON，返回接口预览列表。
 
@@ -95,9 +99,16 @@ def parse_har_to_previews(har_data: dict[str, Any]) -> list[dict[str, Any]]:
         - 跳过非业务方法（OPTIONS/HEAD 等）
         - 同 method+path 去重（保留第一次出现）
     """
-    entries = har_data.get("log", {}).get("entries", [])
+    if not isinstance(har_data, dict):
+        raise HarShapeError(f"HAR 文件格式不对：最外层应是一个对象（log.entries），实际是 {kind_of(har_data)}")
+    log = har_data.get("log")
+    if not isinstance(log, dict):
+        raise HarShapeError(f"HAR 文件格式不对：log 应是一个对象，实际是 {kind_of(log)}")
+    entries = log.get("entries", [])
+    if entries is None:
+        entries = []
     if not isinstance(entries, list):
-        return []
+        raise HarShapeError(f"HAR 文件格式不对：log.entries 应是列表，实际是 {kind_of(entries)}")
 
     previews: list[dict[str, Any]] = []
     seen: set = set()  # (method, path) 去重

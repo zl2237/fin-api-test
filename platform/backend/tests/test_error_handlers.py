@@ -157,8 +157,10 @@ class TestDatabaseConstraintErrors:
         ("(1451, 'Cannot delete or update a parent row: a foreign key constraint fails')", "data_conflict"),
         ("(1452, 'Cannot add or update a child row: a foreign key constraint fails')", "referenced_not_found"),
         ("(3819, 'Check constraint is violated.')", "data_conflict"),
-        ("(1048, \"Column 'name' cannot be null\")", None),
-        # 错误号只在驱动报错的开头形态「(号,」里才算数：否则值里恰好出现的数字会被当成错误号
+        # 非空约束是请求数据的问题（必填列传了空值），不是服务器内部错误
+        ("(1048, \"Column 'name' cannot be null\")", "null_not_allowed"),
+        ("NOT NULL constraint failed: api_definitions.name", "null_not_allowed"),
+        # 错误号只在驱动报错的开头形态「(号,」里才算数：值里恰好出现的数字会被当成错误号
         ("(1062, \"Duplicate entry 'ORDER_1452' for key 'apis.code'\")", "duplicate"),
         ("(1062, \"Duplicate entry '11451' for key 'users.username'\")", "duplicate"),
         ("", None),

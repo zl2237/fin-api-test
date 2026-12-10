@@ -743,7 +743,8 @@ export interface paths {
         put?: never;
         /**
          * Import Apis
-         * @description 从 Swagger/OpenAPI JSON 导入接口定义，自动生成字段
+         * @description 从 Swagger/OpenAPI JSON 导入接口定义，自动生成字段。
+         *     文档的形状不对（paths / 操作 / 请求体定义不是对象）回 400，说清是哪里，整批不导入
          */
         post: operations["import_apis_api_apis_import_post"];
         delete?: never;
@@ -2132,7 +2133,11 @@ export interface components {
             /** Created At */
             created_at?: unknown;
         };
-        /** ApiCreate */
+        /**
+         * ApiCreate
+         * @description 新建接口。名称 / 编码 / 路径有列宽上限、不能空白（超了到 MySQL 严格模式下是 500）；
+         *     方法统一存大写——导入的去重按方法比较，库里混着小写时同一个接口会被重复导入
+         */
         ApiCreate: {
             /** Project Id */
             project_id: number;
@@ -2466,7 +2471,13 @@ export interface components {
             /** Items */
             items: components["schemas"]["ApiReorderItem"][];
         };
-        /** ApiUpdate */
+        /**
+         * ApiUpdate
+         * @description 更新接口：没带的字段不动。
+         *
+         *     name / code / method / path 这几列不允许为空：显式传 null 或空白在这里就是 422。
+         *     此前一路落到数据库的非空约束上，没被归类，回 500
+         */
         ApiUpdate: {
             /** Group Id */
             group_id?: number | null;
@@ -2775,9 +2786,7 @@ export interface components {
             /** Group Id */
             group_id?: number | null;
             /** Previews */
-            previews: {
-                [key: string]: unknown;
-            }[];
+            previews: components["schemas"]["ImportPreviewIn"][];
         };
         /**
          * CurlPreviewRequest
@@ -3578,9 +3587,7 @@ export interface components {
             /** Group Id */
             group_id?: number | null;
             /** Previews */
-            previews: {
-                [key: string]: unknown;
-            }[];
+            previews: components["schemas"]["ImportPreviewIn"][];
         };
         /**
          * HomeRecentCaseOut
@@ -3636,6 +3643,62 @@ export interface components {
              * @default []
              */
             recent_cases: components["schemas"]["HomeRecentCaseOut"][];
+        };
+        /**
+         * ImportPreviewFieldIn
+         * @description 导入预览项里的一个字段（与 HAR 预览的结构一致）
+         */
+        ImportPreviewFieldIn: {
+            /** Key */
+            key: string;
+            /**
+             * Field Type
+             * @default string
+             */
+            field_type: string;
+            /**
+             * Default Value
+             * @default
+             */
+            default_value: unknown;
+            /**
+             * In
+             * @default body
+             */
+            in: string;
+            /**
+             * Required
+             * @default false
+             */
+            required: boolean;
+        };
+        /**
+         * ImportPreviewIn
+         * @description 导入的预览项（与 HAR 预览的结构一致）。method / path、字段的 key 必须有：
+         *     此前类型是裸 dict，缺了一项到解析时才炸，回 500
+         */
+        ImportPreviewIn: {
+            /** Method */
+            method: string;
+            /** Path */
+            path: string;
+            /** Name */
+            name?: string | null;
+            /**
+             * Fields
+             * @default []
+             */
+            fields: components["schemas"]["ImportPreviewFieldIn"][];
+            /**
+             * Is Array Body
+             * @default false
+             */
+            is_array_body: boolean;
+            /**
+             * Content Type
+             * @default
+             */
+            content_type: string;
         };
         /** LoginRequest */
         LoginRequest: {

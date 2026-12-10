@@ -114,6 +114,39 @@ def coerce_default(default_value: Any, field_type: str) -> str:
     return str(default_value)
 
 
+class SpecShapeError(ValueError):
+    """OpenAPI 文档里某一项不是它该有的形状。调用方（导入端点）转成 400，说清是哪里。"""
+
+
+def kind_of(value: Any) -> str:
+    """这个值是什么形状（拼进给用户看的话里）"""
+    if value is None:
+        return "空"
+    if isinstance(value, dict):
+        return "对象"
+    if isinstance(value, list):
+        return "列表"
+    if isinstance(value, str):
+        return "字符串"
+    return type(value).__name__
+
+
+def _mapping(value: Any, what: str) -> dict:
+    """这一项应当是对象（或空）：是就原样返回，不是就报格式不对"""
+    if value is None or value == "":
+        return {}
+    if not isinstance(value, dict):
+        raise SpecShapeError(f"{what} 应是对象，实际是{kind_of(value)}")
+    return value
+
+
+def _type_name(value: Any) -> str:
+    """schema 的 type：OpenAPI 3.1 可以写成列表（可空类型 ["string", "null"]），取第一个"""
+    if isinstance(value, list):
+        value = value[0] if value else "string"
+    return value if isinstance(value, str) else "string"
+
+
 def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
     """从 OpenAPI/Swagger 操作定义中提取字段：
     1. parameters（query/path/cookie/formData，跳过 header）→ 有默认值才导入
@@ -130,7 +163,10 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
     is_array_body = False
 
     # ---- 1. 提取 parameters（query/path/cookie/formData，跳过 header）----
-    for param in info.get("parameters", []) or []:
+    parameters = info.get("parameters")
+    if parameters is not None and not isinstance(parameters, list):
+        raise SpecShapeError(f"parameters 应是列表，实际是{kind_of(parameters)}")
+    for param in parameters or []:
         if not isinstance(param, dict):
             continue
         # v3: parameter 可能 $ref 引用 #/components/parameters/{name}
@@ -147,17 +183,17 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
             continue
         # schema 来源：v3 在 param.schema（可能 $ref），v2 直接平铺在 param 上
         if is_v3:
-            pschema = param.get("schema", {}) or {}
+            pschema = _mapping(param.get("schema") or {}, f"参数 {name} 的 schema")
             if "$ref" in pschema:
                 pschema = resolve_ref(pschema["$ref"], spec)
-            swagger_type = pschema.get("type", "string")
+            swagger_type = _type_name(pschema.get("type", "string"))
             # 默认值：优先 parameter 顶层 example/examples，再回退 schema
             default_value = pick_default_value(param)
             if default_value == "":
                 default_value = pick_default_value(pschema)
         else:
             # Swagger 2.0: type/default/example 直接在 param 上
-            swagger_type = param.get("type", "string")
+            swagger_type = _type_name(param.get("type", "string"))
             default_value = pick_default_value(param)
         field_type = swagger_type_to_field_type(swagger_type)
         coerced = coerce_default(default_value, field_type)
@@ -165,6 +201,8 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
         if not coerced:
             continue
         description = param.get("description", "") or ""
+        if not isinstance(description, str):
+            description = str(description)
         fields.append(schemas.ApiFieldIn(
             key=name,
             label=description or param.get("title", ""),
@@ -181,20 +219,22 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
     schema = None
     json_content = None
     if is_v3:
-        request_body = info.get("requestBody", {}) or {}
-        content = request_body.get("content", {}) or {}
+        request_body = _mapping(info.get("requestBody"), "requestBody")
+        content = _mapping(request_body.get("content"), "requestBody.content")
         # 优先 application/json，回退第一个 media type
         json_content = content.get("application/json")
         if not json_content:
             for _mc in content.values():
                 json_content = _mc
                 break
+        if json_content is not None and not isinstance(json_content, dict):
+            raise SpecShapeError(f"requestBody 的内容定义应是对象，实际是{kind_of(json_content)}")
         if json_content:
-            schema = json_content.get("schema", {}) or {}
+            schema = _mapping(json_content.get("schema"), "requestBody 的 schema")
     else:
-        for param in info.get("parameters", []) or []:
+        for param in parameters or []:
             if isinstance(param, dict) and param.get("in") == "body":
-                schema = param.get("schema", {}) or {}
+                schema = _mapping(param.get("schema"), "请求体的 schema")
                 break
 
     if schema:
@@ -204,12 +244,13 @@ def extract_fields_from_spec(info: dict, spec: dict, is_v3: bool) -> tuple:
         # 例如：POST /api/finance/receiveInvoice/invoiceAdd 的 body 是 [{...}]
         if schema.get("type") == "array" and "items" in schema:
             is_array_body = True
-            items = schema["items"]
+            items = _mapping(schema.get("items"), "请求体数组的 items")
             if "$ref" in items:
                 items = resolve_ref(items["$ref"], spec)
             schema = items
-        properties = schema.get("properties", {}) or {}
-        required_keys = set(schema.get("required", []) or [])
+        properties = _mapping(schema.get("properties"), "schema.properties")
+        required = schema.get("required")
+        required_keys = set(required) if isinstance(required, list) else set()
         # schema 顶层 example（完整请求体示例对象）作为字段默认值回退源
         # body 是数组时，example 也可能是数组，取第一个元素作为回退源
         schema_example = schema.get("example")

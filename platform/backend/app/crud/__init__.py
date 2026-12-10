@@ -28,10 +28,14 @@ from .files_center import (  # noqa: F401  文件中心域（文件记录与分�
     update_file,
     update_file_category,
 )
-from .apis import (  # noqa: F401  接口定义域（写入：单个新增、批量新增整批一次提交）
+from .apis import (  # noqa: F401  接口定义域（写入：新增、更新、批量移动、分组；批量新增整批一次提交）
     add_api,
+    batch_move_apis,
     create_api,
+    create_api_group,
     create_apis,
+    update_api,
+    update_api_group,
 )
 from .plans import (  # noqa: F401  方案域（执行方案）
     get_plan,

@@ -2,12 +2,20 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 # ============ 通用 ============
 class ORMBase(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
+
+def _text(value: Any) -> str:
+    """去掉首尾空白；空白的不收。请求里的名称类字段都过一遍"""
+    text = str(value if value is not None else "").strip()
+    if not text:
+        raise ValueError("不能为空白")
+    return text
 
 
 class MessageOut(BaseModel):
@@ -230,14 +238,30 @@ class EnvironmentOut(ORMBase, AuditMixin):
 class ApiGroupCreate(BaseModel):
     project_id: int
     parent_id: int | None = None
-    name: str
+    name: str = Field(max_length=100)       # 列宽；空白名称在验证器里拦
     sort_order: int = 0
+
+    @field_validator("name")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError("分组名称不能为空白")
+        return text
 
 
 class ApiGroupUpdate(BaseModel):
-    name: str | None = None
+    name: str | None = Field(default=None, max_length=100)
     parent_id: int | None = None
     sort_order: int | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        text = None if value is None else str(value).strip()
+        if value is not None and not text:
+            raise ValueError("分组名称不能为空白")
+        return text
 
 
 class ApiGroupOut(ORMBase):
@@ -274,32 +298,65 @@ class ApiFieldOut(ORMBase):
 
 # ============ ApiDefinition ============
 class ApiCreate(BaseModel):
+    """新建接口。名称 / 编码 / 路径有列宽上限、不能空白（超了到 MySQL 严格模式下是 500）；
+    方法统一存大写——导入的去重按方法比较，库里混着小写时同一个接口会被重复导入"""
     project_id: int
     group_id: int | None = None
-    name: str
-    code: str
+    name: str = Field(max_length=100)
+    code: str = Field(max_length=100)
     category: str | None = None
     method: str = "POST"
-    path: str
+    path: str = Field(max_length=500)
     description: str | None = None
     request_template: Any = {}
     headers_template: dict[str, Any] = {}
     fields: list[ApiFieldIn] = []
     crypto_config: dict[str, Any] | None = None
 
+    @field_validator("name", "code", "path")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        return _text(value)
+
+    @field_validator("method")
+    @classmethod
+    def _upper(cls, value: str) -> str:
+        return _text(value).upper()
+
 
 class ApiUpdate(BaseModel):
+    """更新接口：没带的字段不动。
+
+    name / code / method / path 这几列不允许为空：显式传 null 或空白在这里就是 422。
+    此前一路落到数据库的非空约束上，没被归类，回 500"""
     group_id: int | None = None
-    name: str | None = None
-    code: str | None = None
+    name: str | None = Field(default=None, max_length=100)
+    code: str | None = Field(default=None, max_length=100)
     category: str | None = None
     method: str | None = None
-    path: str | None = None
+    path: str | None = Field(default=None, max_length=500)
     description: str | None = None
     request_template: Any | None = None
     headers_template: dict[str, Any] | None = None
     fields: list[ApiFieldIn] | None = None
     crypto_config: dict[str, Any] | None = None
+
+    @field_validator("name", "code", "path")
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        return None if value is None else _text(value)
+
+    @field_validator("method")
+    @classmethod
+    def _upper(cls, value: str | None) -> str | None:
+        return None if value is None else _text(value).upper()
+
+    @model_validator(mode="after")
+    def _required_columns_cannot_be_null(self) -> "ApiUpdate":
+        for column in ("name", "code", "method", "path"):
+            if column in self.model_fields_set and getattr(self, column) is None:
+                raise ValueError(f"{column} 不能为空")
+        return self
 
 
 class ApiBatchMove(BaseModel):
@@ -381,11 +438,33 @@ class HarPreviewResponse(BaseModel):
     previews: list[HarPreviewItem] = []
 
 
+class ImportPreviewFieldIn(BaseModel):
+    """导入预览项里的一个字段（与 HAR 预览的结构一致）"""
+    model_config = ConfigDict(populate_by_name=True)
+
+    key: str
+    field_type: str = "string"
+    default_value: Any = ""
+    in_: str = Field(default="body", alias="in")     # in 是关键字：字段名换一个，进出都用别名
+    required: bool = False
+
+
+class ImportPreviewIn(BaseModel):
+    """导入的预览项（与 HAR 预览的结构一致）。method / path、字段的 key 必须有：
+    此前类型是裸 dict，缺了一项到解析时才炸，回 500"""
+    method: str
+    path: str
+    name: str | None = None
+    fields: list[ImportPreviewFieldIn] = []
+    is_array_body: bool = False
+    content_type: str = ""
+
+
 class HarImportRequest(BaseModel):
     """HAR 导入请求：用户勾选的接口列表"""
     project_id: int
     group_id: int | None = None
-    previews: list[dict[str, Any]]  # 用户勾选的预览项（含 method/path/name/fields/is_array_body）
+    previews: list[ImportPreviewIn]  # 用户勾选的预览项（含 method/path/name/fields/is_array_body）
 
 
 class CurlPreviewRequest(BaseModel):
@@ -404,7 +483,7 @@ class CurlImportRequest(BaseModel):
     """cURL 导入请求：用户勾选的接口列表"""
     project_id: int
     group_id: int | None = None
-    previews: list[dict[str, Any]]  # 用户勾选的预览项（结构与 HAR 一致）
+    previews: list[ImportPreviewIn]  # 用户勾选的预览项（结构与 HAR 一致）
 
 
 class ApiDebugRequest(BaseModel):

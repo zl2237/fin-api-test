@@ -67,6 +67,8 @@ _FK_PARENT_MISSING = re.compile(r"\(\s*1452\s*,")
 _FK_TEXT = "foreign key constraint"
 _UNIQUE = re.compile(r"\(\s*1062\s*,|unique constraint|duplicate entry", re.IGNORECASE)
 _CHECK_TEXT = "check constraint"
+# 非空约束：MySQL 1048「... column 'x' cannot be null」，SQLite「NOT NULL constraint failed」
+_NOT_NULL = re.compile(r"\(\s*1048\s*,|cannot be null|null constraint", re.IGNORECASE)
 
 
 def classify_integrity_error(error: BaseException | None) -> tuple[int, str, str] | None:
@@ -83,6 +85,8 @@ def classify_integrity_error(error: BaseException | None) -> tuple[int, str, str
         return 409, "duplicate", "数据已存在（与现有记录重复）。请刷新后确认再试"
     if _CHECK_TEXT in text.lower():
         return 409, "data_conflict", "数据不满足约束条件。请检查后重试"
+    if _NOT_NULL.search(text):
+        return 400, "null_not_allowed", "必填的字段传了空值，请检查后重试"
     return None
 
 

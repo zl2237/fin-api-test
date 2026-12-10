@@ -177,7 +177,6 @@ OPENAPI_V3 = {
                     "type": "array", "items": {"$ref": "#/components/schemas/Order"}}}}},
             },
         },
-        "/api/order/notify": "不是对象的路径项",
     },
     "components": {
         "schemas": {"Order": ORDER_SCHEMA},
@@ -185,6 +184,11 @@ OPENAPI_V3 = {
                                      "schema": {"type": "integer", "default": 1}}},
     },
 }
+
+
+def _body(schema):
+    """路径 /x 的 post：请求体是 application/json，schema 就是给的那个"""
+    return {"/x": {"post": {"requestBody": {"content": {"application/json": {"schema": schema}}}}}}
 
 
 class TestImportSpec:
@@ -210,7 +214,7 @@ class TestImportSpec:
         ]
         with app_client.factory() as db:
             rows = {api.id: api for api in db.query(models.ApiDefinition)}
-            # 响应里的 id 就是库里的行；路径级 parameters、HEAD、非对象路径项都不产出接口
+            # 响应里的 id 就是库里的行；路径级 parameters、HEAD 都不产出接口
             assert set(rows) == {item["id"] for item in body["imported"]}
             create, listing, batch = (rows[item["id"]] for item in body["imported"])
             # 有 operationId 用它当编码，summary 当接口名，description 落库
@@ -233,6 +237,71 @@ class TestImportSpec:
             ]
             assert {api.group_id for api in rows.values()} == {group_id}
         assert _audit_trail(app_client) == [("create", "api", None, "批量导入3个接口", "tester")]
+
+    @pytest.mark.parametrize("paths, fragment", [
+        ([1], "paths 应是对象（路径 → 方法 → 操作），实际是列表"),
+        ({"/a": "x"}, "路径 /a 的内容应是对象（方法 → 操作），实际是字符串"),
+        ({"/a": {"post": "x"}}, "路径 /a 的 POST 应是对象，实际是字符串"),
+        ({"/c": {"post": {"requestBody": "x"}}}, "路径 /c 的 POST：requestBody 应是对象，实际是字符串"),
+        ({"/d": {"post": {"requestBody": {"content": "x"}}}}, "路径 /d 的 POST：requestBody.content 应是对象，实际是字符串"),
+        ({"/e": {"post": {"parameters": "oops"}}}, "路径 /e 的 POST：parameters 应是列表，实际是字符串"),
+        (_body("x"), "路径 /x 的 POST：requestBody 的 schema 应是对象，实际是字符串"),
+        (_body({"properties": "x"}), "路径 /x 的 POST：schema.properties 应是对象，实际是字符串"),
+    ])
+    def test_a_document_whose_shape_is_wrong_is_rejected_and_nothing_is_imported(self, app_client, paths, fragment):
+        """paths、操作、请求体定义不是它该有的形状：400，说清是哪里，整批不导入。
+        此前是 500「服务器内部错误」（paths / 操作不是对象直接炸）"""
+        project_id = _add_project(app_client)
+
+        response = self._import(app_client.client, project_id, spec={"openapi": "3.0.0", "paths": paths})
+
+        assert response.status_code == 400, response.text
+        assert response.json() == {"detail": f"OpenAPI 文档格式不对：{fragment}；没有导入任何接口"}
+        with app_client.factory() as db:
+            assert db.query(models.ApiDefinition).count() == 0
+
+    def test_text_that_is_not_text_is_stored_as_text(self, app_client):
+        """summary 是数字、description 是对象：转成文本照常导入，不炸"""
+        project_id = _add_project(app_client)
+
+        response = self._import(app_client.client, project_id, spec={"openapi": "3.0.0", "paths": {"/a": {"post": {
+            "summary": 5, "description": {"x": 1}}}}})
+
+        assert response.status_code == 200, response.text
+        with app_client.factory() as db:
+            api = db.query(models.ApiDefinition).one()
+            assert (api.name, api.description) == ("5", '{"x": 1}')
+
+    def test_an_api_that_cannot_be_built_is_reported_and_nothing_is_imported(self, app_client):
+        """接口名超过列宽：400，说清是哪一个接口；整批不导入（此前是 500）"""
+        project_id = _add_project(app_client)
+
+        response = self._import(app_client.client, project_id, spec={"openapi": "3.0.0", "paths": {
+            "/good": {"post": {"summary": "好的"}},
+            "/bad": {"post": {"summary": "长" * 101}}}})
+
+        assert response.status_code == 400, response.text
+        detail = response.json()["detail"]
+        assert detail.startswith("路径 /bad 的 POST 导入不了：name ") and detail.endswith("；这一批都没有导入")
+        with app_client.factory() as db:
+            assert db.query(models.ApiDefinition).count() == 0
+
+    def test_reimporting_skips_the_endpoint_however_its_method_was_stored(self, app_client):
+        """按方法比较不分大小写：库里存着小写的 delete（统一存大写之前的旧数据）时，
+        再导入同一个接口是跳过，不是当成不同接口再导入一遍"""
+        project_id = _add_project(app_client)
+        with app_client.factory() as db:
+            db.add(models.ApiDefinition(project_id=project_id, name="删单", code="order_x_delete",
+                                       method="delete", path="/api/order/x", request_template={}, headers_template={}))
+            db.commit()
+
+        response = self._import(app_client.client, project_id, spec={
+            "openapi": "3.0.0", "paths": {"/api/order/x": {"delete": {}}}})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["imported"] == [] and len(response.json()["skipped"]) == 1
+        with app_client.factory() as db:
+            assert db.query(models.ApiDefinition).filter_by(path="/api/order/x").count() == 1
 
     def test_the_batch_is_saved_whole_or_not_at_all(self, app_client, monkeypatch):
         """整批一次提交：第 2 个接口写库出错，第 1 个也不留下。此前逐个提交——第 2 个出错时
@@ -501,6 +570,20 @@ class TestHarPreview:
         assert response.json() == {"code": "validation_error", "detail": "file: Field required"}
 
 
+    @pytest.mark.parametrize("content, detail", [
+        (b"[]", "HAR 文件格式不对：最外层应是一个对象（log.entries），实际是 列表"),
+        (b'{"log": 5}', "HAR 文件格式不对：log 应是一个对象，实际是 int"),
+        (b'"abc"', "HAR 文件格式不对：最外层应是一个对象（log.entries），实际是 字符串"),
+        (b'{"log": {"entries": 5}}', "HAR 文件格式不对：log.entries 应是列表，实际是 int"),
+    ], ids=["list", "log-not-object", "string", "entries-not-list"])
+    def test_a_file_that_is_not_shaped_like_a_har_is_rejected(self, app_client, content, detail):
+        """能解析成 JSON、但不是 HAR 的形状：400，说清是哪里。此前是 500"""
+        response = _upload(app_client.client, content)
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": detail}
+
+
 class TestHarImport:
     """POST /api/apis/import-har：把勾选的预览项落库。"""
 
@@ -564,6 +647,32 @@ class TestHarImport:
         response = client.post("/api/apis/import-har", json={"project_id": project_id, "previews": previews})
 
         assert (response.status_code, batches) == (200, [3])
+
+    @pytest.mark.parametrize("preview, field", [
+        ({"path": "/x", "fields": []}, "previews.0.method"),
+        ({"method": "POST", "fields": []}, "previews.0.path"),
+        ({"method": "POST", "path": "/x", "fields": [{}]}, "previews.0.fields.0.key"),
+    ], ids=["no-method", "no-path", "field-without-key"])
+    def test_a_preview_that_lacks_a_required_item_is_a_validation_error(self, app_client, preview, field):
+        """勾选的预览项缺 method / path、字段缺 key：422。此前到解析时才炸，回 500"""
+        response = app_client.client.post("/api/apis/import-har",
+                                         json={"project_id": _add_project(app_client), "previews": [preview]})
+
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error" and field in response.json()["detail"]
+
+    def test_an_api_that_cannot_be_built_is_reported_and_nothing_is_imported(self, app_client):
+        """预览里的接口名超过列宽：400；整批不导入（此前是 500）"""
+        client = app_client.client
+        previews = _upload(client, json.dumps(CAPTURE).encode("utf-8")).json()["previews"]
+        previews[0]["name"] = "长" * 101
+
+        response = client.post("/api/apis/import-har", json={"project_id": _add_project(app_client), "previews": previews})
+
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"].startswith("导入不了：") and response.json()["detail"].endswith("；这一批都没有导入")
+        with app_client.factory() as db:
+            assert db.query(models.ApiDefinition).count() == 0
 
     def test_reimporting_the_same_endpoints_skips_them_regardless_of_method_case(self, app_client):
         project_id = _add_project(app_client)
@@ -756,6 +865,18 @@ class TestCurlImport:
         response = client.post("/api/apis/import-curl", json={"project_id": project_id, "previews": previews})
 
         assert (response.status_code, batches) == (200, [len(previews)])
+
+    @pytest.mark.parametrize("preview, field", [
+        ({"path": "/x", "fields": []}, "previews.0.method"),
+        ({"method": "POST", "path": "/x", "fields": [{"field_type": "string"}]}, "previews.0.fields.0.key"),
+    ], ids=["no-method", "field-without-key"])
+    def test_a_preview_that_lacks_a_required_item_is_a_validation_error(self, app_client, preview, field):
+        """与 HAR 导入同构：缺 method / path、字段缺 key 是 422，不是 500"""
+        response = app_client.client.post("/api/apis/import-curl",
+                                         json={"project_id": _add_project(app_client), "previews": [preview]})
+
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error" and field in response.json()["detail"]
 
     def test_selecting_the_same_preview_twice_imports_it_once(self, app_client):
         project_id = _add_project(app_client)

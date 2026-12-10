@@ -6,7 +6,6 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
-from .apis import set_api_fields
 
 T = TypeVar("T")
 
@@ -340,14 +339,6 @@ def fill_bound_datasets(db: Session, cases: list) -> None:
 
 
 # ============ ApiGroup ============
-def create_api_group(db: Session, data: schemas.ApiGroupCreate) -> models.ApiGroup:
-    obj = models.ApiGroup(**data.model_dump())
-    db.add(obj)
-    db.commit()
-    db.refresh(obj)
-    return obj
-
-
 def get_api_group(db: Session, group_id: int) -> models.ApiGroup | None:
     return db.query(models.ApiGroup).filter(models.ApiGroup.id == group_id).first()
 
@@ -358,14 +349,6 @@ def list_api_groups(db: Session, project_id: int) -> list[models.ApiGroup]:
     ).order_by(models.ApiGroup.sort_order, models.ApiGroup.id).all()
 
 
-def update_api_group(db: Session, group: models.ApiGroup, data: schemas.ApiGroupUpdate) -> models.ApiGroup:
-    for k, v in data.model_dump(exclude_unset=True).items():
-        setattr(group, k, v)
-    db.commit()
-    db.refresh(group)
-    return group
-
-
 def delete_api_group(db: Session, group: models.ApiGroup):
     # 阻止删除非空分组：有子分组或有接口时拒绝，强制用户先移走
     if group.children:
@@ -374,20 +357,6 @@ def delete_api_group(db: Session, group: models.ApiGroup):
         raise ValueError(f"分组「{group.name}」下还有 {len(group.apis)} 个接口，请先移走后再删除")
     db.delete(group)
     db.commit()
-
-
-def batch_move_apis(db: Session, api_ids: list[int], group_id: int | None, user_id: int | None = None) -> int:
-    """批量更新接口的 group_id，返回受影响行数。移动分组属于接口更新，须记录更新人"""
-    if not api_ids:
-        return 0
-    values: dict = {models.ApiDefinition.group_id: group_id}
-    if user_id is not None:
-        values.update({models.ApiDefinition.updated_by: user_id})
-    updated = db.query(models.ApiDefinition).filter(
-        models.ApiDefinition.id.in_(api_ids)
-    ).update(values, synchronize_session=False)
-    db.commit()
-    return updated
 
 
 def reorder_apis(db: Session, items: list[dict], user_id: int | None = None) -> int:
@@ -468,21 +437,6 @@ def list_apis(db: Session, project_id: int | None = None, created_by: int | None
         q = q.filter(models.ApiDefinition.updated_by == updated_by)
     # 组内按 sort_order 排序，未设置的（0/同值）再按 id 倒序保持稳定
     return q.order_by(models.ApiDefinition.sort_order, models.ApiDefinition.id.desc()).all()
-
-
-def update_api(db: Session, api: models.ApiDefinition, data: schemas.ApiUpdate, user_id: int | None = None) -> models.ApiDefinition:
-    payload = data.model_dump(exclude_unset=True)
-    fields = payload.pop("fields", None)
-    for k, v in payload.items():
-        setattr(api, k, v)
-    if user_id is not None:
-        api.updated_by = user_id
-    db.commit()
-    if fields is not None:
-        set_api_fields(db, api.id, fields)
-        db.commit()
-    db.refresh(api)
-    return api
 
 
 def delete_api(db: Session, api: models.ApiDefinition):

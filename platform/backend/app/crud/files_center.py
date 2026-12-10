@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from .. import models, schemas
 from ..core.errors import AppError, DuplicateError, ResourceInUseError
+from .tree import check_parent, descendant_ids
 
 # 两张表名称列的列宽
 NAME_MAX = 255
@@ -201,33 +202,6 @@ def _category_name(name: Any) -> str:
     return text
 
 
-def _descendant_ids(db: Session, category_id: int) -> list[int]:
-    """这个分类的全部后代 id（不含自己）"""
-    ids: list[int] = []
-    frontier = [category_id]
-    while frontier:
-        frontier = [i for (i,) in db.query(models.FileCategory.id)
-                    .filter(models.FileCategory.parent_id.in_(frontier)).all()]
-        ids += frontier
-    return ids
-
-
-def _check_parent(db: Session, project_id: int, category_id: int | None, parent_id: int | None) -> None:
-    """上级分类必须是同一个项目的，不能是自己或自己的后代（否则树就断了）。
-    上级不存在的不在这里管：落库时外键会拦（409）"""
-    if parent_id is None:
-        return
-    if parent_id == category_id:
-        raise AppError("不能把分类移到它自己或它的子分类下面")
-    parent = get_file_category(db, parent_id)
-    if parent is None:
-        return
-    if parent.project_id != project_id:
-        raise AppError("父分类不属于同一个项目")
-    if category_id is not None and parent_id in _descendant_ids(db, category_id):
-        raise AppError("不能把分类移到它自己或它的子分类下面")
-
-
 def _check_name_free(db: Session, project_id: int, parent_id: int | None, name: str,
                      *, exclude_id: int | None = None) -> None:
     """同一个项目、同一个上级下不能重名。表上的唯一约束对空的上级不生效（NULL 互不相等），
@@ -246,7 +220,8 @@ def _check_name_free(db: Session, project_id: int, parent_id: int | None, name: 
 def create_file_category(db: Session, data: schemas.FileCategoryCreate,
                          user_id: int | None = None) -> models.FileCategory:
     name = _category_name(data.name)
-    _check_parent(db, data.project_id, None, data.parent_id)
+    check_parent(db, models.FileCategory, project_id=data.project_id, node_id=None,
+                 parent_id=data.parent_id, kind="分类")
     _check_name_free(db, data.project_id, data.parent_id, name)
     obj = models.FileCategory(
         project_id=data.project_id,
@@ -265,7 +240,8 @@ def update_file_category(db: Session, obj: models.FileCategory,
     payload = data.model_dump(exclude_unset=True)
     name = _category_name(payload["name"]) if "name" in payload else obj.name
     parent_id = payload["parent_id"] if "parent_id" in payload else obj.parent_id
-    _check_parent(db, obj.project_id, obj.id, parent_id)
+    check_parent(db, models.FileCategory, project_id=obj.project_id, node_id=obj.id,
+                 parent_id=parent_id, kind="分类")
     if (name, parent_id) != (obj.name, obj.parent_id):
         _check_name_free(db, obj.project_id, parent_id, name, exclude_id=obj.id)
     if "name" in payload:
@@ -283,7 +259,7 @@ def delete_file_category(db: Session, obj: models.FileCategory) -> None:
 
     分类里（含子分类）还有文件时拒绝。此前照删：文件记录跟着级联消失，物理文件成了没人管的孤儿，
     引用这些文件的入参也随之失效（审计 DATA-16）"""
-    descendants = _descendant_ids(db, obj.id)
+    descendants = descendant_ids(db, models.FileCategory, obj.id)
     used = (db.query(models.TestFile.id)
             .filter(models.TestFile.category_id.in_([obj.id, *descendants])).count())
     if used:
