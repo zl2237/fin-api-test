@@ -35,7 +35,7 @@
 
 ## crud 域拆分
 
-- **crud/versions**（`crud/versions.py`）：项目版本域——快照（snapshot）/对比（diff）/回滚（rollback）一文件自洽。回滚是高风险机制（删当前全部接口/用例/分组后按快照重建，执行记录分离再重关联）；**归属对齐一律按用例名 join**（回滚重建必换自增 id，按 id join 的历史实现曾致连环回滚 1451/1452 断根失败；元素库类仍按原 id 重建保步骤引用存活）；对外经 crud 包显式 re-export（`crud.rollback_project_version` 等）。
+- **crud/versions**（`crud/versions.py`）：项目版本域——快照（snapshot）/对比（diff）/回滚（rollback）一文件自洽。回滚是**原地恢复**：还在的接口 / 用例 / 分组就地改回快照的内容、id 不变，快照里没有的才删、有而没有的才建；数据集、定时任务、方案成员、跨项目绑定、执行记录因此不用删了重建，画布里的接口 id 按映射跟过去。先按 id 配对、再按业务键配（老快照的 id 对不上）。开始前先拒绝三种情况（别的项目的用例绑着版本里没有的接口 / 模板、还有执行没结束、接口编码被别的项目占用），「回滚前自动快照」和恢复在同一笔事务里。对外经 crud 包显式 re-export（`crud.rollback_project_version` 等）。
 
 ## 通知（notifier）
 

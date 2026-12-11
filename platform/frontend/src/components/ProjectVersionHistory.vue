@@ -270,7 +270,7 @@ async function onCreate() {
 async function onRollback(row: ProjectVersionListItem) {
   try {
     await ElMessageBox.confirm(
-      `确认回滚到版本「v${row.version_no}（${row.name}）」？\n\n此操作会删除当前所有接口和用例，用快照数据重建。回滚前会自动保存一个「回滚前快照」以确保可恢复`,
+      `确认回滚到版本「v${row.version_no}（${row.name}）」？\n\n接口、用例、分组会恢复成这个版本的样子；版本之后新增的接口和用例会被移除，连同它们的数据集、定时任务和执行记录。回滚前会自动保存一个「回滚前快照」，可以再滚回来`,
       '提示',
       { type: 'warning', confirmButtonText: '回滚', cancelButtonText: '取消' }
     )

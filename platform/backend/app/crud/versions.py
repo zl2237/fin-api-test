@@ -1,15 +1,18 @@
 """项目版本域：快照（snapshot）/ 对比（diff）/ 回滚（rollback）。
 
-从 legacy.py 整族迁出（迁移策略见 crud/__init__.py）——回滚是高风险机制
-（删当前全部接口/用例/分组后按快照重建，执行记录分离再重关联），独立成域
-后本文件内自洽可读，可在此用假 Session 补测试。对外接口经 crud 包显式
+从 legacy.py 整族迁出（迁移策略见 crud/__init__.py），对外接口经 crud 包显式
 re-export，旧引用 `crud.rollback_project_version` 等继续可用。
+
+回滚是高风险操作，做法和理由见文件后半部分「回滚（原地恢复）」一节开头的说明。
 """
+from typing import Any
+
 from sqlalchemy import bindparam, inspect as sa_inspect, or_, text
 from sqlalchemy.orm import Session
 
 from .. import models
 from ..core.errors import ResourceInUseError
+from .executions import unfinished_executions
 from .legacy import get_user_name_map
 
 # ============ 快照构建 ============
@@ -221,22 +224,363 @@ def diff_project_versions(base: models.ProjectVersion, target: models.ProjectVer
     }
 
 
-# ============ 回滚（高风险：删当前全部接口/用例/分组后按快照重建） ============
-def _referring_case_names(db: Session, project_id: int) -> list[str]:
-    """其它项目的用例里，节点引用了本项目接口或契约模板的用例名（跨系统编排）。"""
-    api_ids = [i for (i,) in db.query(models.ApiDefinition.id)
-               .filter(models.ApiDefinition.project_id == project_id).all()]
-    if not api_ids:
-        return []
-    refs = [models.CaseNodeConfig.api_id.in_(api_ids)]
-    template_ids = [i for (i,) in db.query(models.ApiContractTemplate.id)
-                    .filter(models.ApiContractTemplate.api_id.in_(api_ids)).all()]
+# ============ 回滚（原地恢复） ============
+# 回滚把项目的接口、用例、分组恢复成某个版本快照里的样子。做法是原地恢复：还在的行就地改回去，
+# id 不变；快照里没有的才删，快照里有而现在没有的才建。挂在接口 / 用例上的东西（数据集、定时任务、
+# 方案成员、跨项目绑定、执行记录、别的项目用例的节点）因此不用再「删了重建、按名字重挂」。
+# 此前是「删光重建、id 全换」：画布里记的接口 id 回滚后失效，被别的项目引用的接口删不掉所以
+# 整个项目不让回滚，执行记录只能按用例名重挂——改过名的用例历史被删（审计 DATA-12、13、14）。
+# 「回滚前自动快照」和恢复在同一笔事务里：中途失败就一起撤销，不留半截。
+_HELD_CODE = "__rollback_{}__"      # 改回原编码之前先挪到的临时编码（编码全局唯一，直接改可能和别的行撞）
+
+
+def _listed(names, limit: int = 5) -> str:
+    names = sorted(set(names))
+    return "、".join(names[:limit]) + (" 等" if len(names) > limit else "")
+
+
+def _pair_up(items: list[dict], rows: list, row_key, item_key) -> tuple[dict[int, Any], list]:
+    """快照里的条目 ↔ 现在的行。先按 id 配对（同一行就是同一个东西，哪怕改过名 / 编码），
+    配不上的再按业务键配（接口的编码、用例的名字、模板的名字、节点的 node_id）——改动前的回滚
+    会换 id，老快照里记的 id 和现在的行对不上，只能靠业务键认。
+    返回 {快照条目的下标: 行} 和没有人认领的行（快照里没有的，回滚要删）"""
+    by_id = {row.id: row for row in rows}
+    pairs: dict[int, Any] = {}
+    claimed: set[int] = set()
+    for index, item in enumerate(items):
+        row = by_id.get(item.get("id"))
+        if row is not None and row.id not in claimed:
+            pairs[index] = row
+            claimed.add(row.id)
+    for index, item in enumerate(items):
+        if index in pairs:
+            continue
+        wanted = item_key(item)
+        for row in rows:
+            if row.id not in claimed and row_key(row) == wanted:
+                pairs[index] = row
+                claimed.add(row.id)
+                break
+    return pairs, [row for row in rows if row.id not in claimed]
+
+
+def _depth_in_snapshot(item: dict, by_id: dict) -> int:
+    """分组在快照里的层级（顶层 0）。存量数据里可能有环：见过的不再往上数"""
+    depth, seen = 0, set()
+    parent = item.get("parent_id")
+    while parent is not None and parent in by_id and parent not in seen:
+        seen.add(parent)
+        depth += 1
+        parent = by_id[parent].get("parent_id")
+    return depth
+
+
+def _restore_groups(db: Session, model, project_id, items: list[dict], pairs: dict) -> dict:
+    """分组就地恢复，返回 {快照里的分组 id: 现在的行 id}。上级在快照里的 id 用这个映射换算；
+    上级不在快照里的落到顶层。按层级从浅到深处理，上级先落定"""
+    by_id = {item["id"]: item for item in items if item.get("id") is not None}
+    mapping: dict = {}
+    order = sorted(range(len(items)), key=lambda i: (_depth_in_snapshot(items[i], by_id), i))
+    for index in order:
+        item = items[index]
+        row = pairs.get(index)
+        if row is None:
+            row = model(project_id=project_id)
+            db.add(row)
+        row.name = item["name"]
+        row.sort_order = item.get("sort_order", 0)
+        row.parent_id = mapping.get(item.get("parent_id"))
+        db.flush()                                   # 下一层要引用它的 id
+        if item.get("id") is not None:
+            mapping[item["id"]] = row.id
+    return mapping
+
+
+def _drop_groups(db: Session, model, rows: list) -> None:
+    """快照里没有的分组：先拆掉父子关系再删（和删除项目里的写法一致）"""
+    ids = [row.id for row in rows]
+    if not ids:
+        return
+    db.query(model).filter(model.id.in_(ids)).update({model.parent_id: None}, synchronize_session=False)
+    db.query(model).filter(model.id.in_(ids)).delete(synchronize_session=False)
+
+
+def _restore_fields(db: Session, api_row, items: list[dict]) -> None:
+    current = db.query(models.ApiField).filter_by(api_id=api_row.id).all()
+    pairs, extra = _pair_up(items, current, lambda f: f.key, lambda i: i["key"])
+    for index, item in enumerate(items):
+        field = pairs.get(index)
+        if field is None:
+            field = models.ApiField(api_id=api_row.id, key=item["key"])
+            db.add(field)
+        field.label = item.get("label")
+        field.field_type = item.get("field_type", "string")
+        field.required = item.get("required", False)
+        field.default_value = item.get("default_value")
+        field.remark = item.get("remark")
+        field.sort_order = item.get("sort_order", 0)
+    for field in extra:
+        db.delete(field)
+
+
+def _restore_templates(db: Session, api_row, items: list[dict], pairs: dict) -> dict:
+    """契约模板就地恢复，返回 {快照里的模板 id: 现在的行 id}"""
+    mapping: dict = {}
+    for index, item in enumerate(items):
+        template = pairs.get(index)
+        if template is None:
+            template = models.ApiContractTemplate(api_id=api_row.id, name=item["name"])
+            db.add(template)
+            db.flush()
+        template.field_keys = item.get("field_keys") or []
+        if item.get("id") is not None:
+            mapping[item["id"]] = template.id
+    return mapping
+
+
+def _restore_apis(db: Session, project_id, items: list[dict], pairs: dict, template_pairs: dict,
+                  group_map: dict, user_id) -> tuple[dict, dict, list, list]:
+    """接口就地恢复（字段、契约模板跟着各自恢复）。
+    返回 (接口 id 映射, 模板 id 映射, 快照里没有的契约模板, 改回原编码之前挪到临时编码上的 [(行, 编码)])"""
+    api_map: dict = {}
+    template_map: dict = {}
+    spare_templates: list = []
+    recodes: list = []
+    for index, item in enumerate(items):
+        row = pairs.get(index)
+        if row is None:
+            row = models.ApiDefinition(project_id=project_id, code=item["code"], created_by=user_id)
+            db.add(row)
+        elif row.code != item["code"]:
+            row.code = _HELD_CODE.format(row.id)
+            recodes.append((row, item["code"]))
+        row.updated_by = user_id
+        row.group_id = group_map.get(item.get("group_id"))
+        row.name = item["name"]
+        row.category = item.get("category")
+        row.method = item.get("method", "POST")
+        row.path = item["path"]
+        row.description = item.get("description")
+        row.request_template = item.get("request_template", {})
+        row.headers_template = item.get("headers_template", {})
+        row.crypto_config = item.get("crypto_config")
+        row.sort_order = item.get("sort_order", 0)
+        db.flush()                        # 字段、契约模板靠外键挂在这个接口上，先要有这一行
+        if item.get("id") is not None:
+            api_map[item["id"]] = row.id
+        _restore_fields(db, row, item.get("fields") or [])
+        known, spare = template_pairs.get(row.id, ({}, []))
+        template_map.update(_restore_templates(db, row, item.get("templates") or [], known))
+        spare_templates += spare
+    return api_map, template_map, spare_templates, recodes
+
+
+def _drop_apis(db: Session, spare_apis: list, spare_templates: list, recodes: list) -> None:
+    """快照里没有的接口 / 契约模板删掉，再把临时编码改回原编码。
+    可能还有节点绑着它们——本项目的用例已经按快照改写过了，剩下的是随后要删的用例的节点：
+    先解开，外键才放行。别的项目的节点绑着的情况在开始之前就整笔拒绝了"""
+    api_ids = [row.id for row in spare_apis]
+    template_ids = [row.id for row in spare_templates]
+    if api_ids:
+        db.query(models.CaseNodeConfig).filter(models.CaseNodeConfig.api_id.in_(api_ids)) \
+            .update({models.CaseNodeConfig.api_id: None}, synchronize_session=False)
     if template_ids:
-        refs.append(models.CaseNodeConfig.contract_template_id.in_(template_ids))
-    rows = db.query(models.TestCase.name).join(
-        models.CaseNodeConfig, models.CaseNodeConfig.case_id == models.TestCase.id,
-    ).filter(models.TestCase.project_id != project_id, or_(*refs)).distinct().all()
-    return sorted({n for (n,) in rows})
+        db.query(models.CaseNodeConfig).filter(models.CaseNodeConfig.contract_template_id.in_(template_ids)) \
+            .update({models.CaseNodeConfig.contract_template_id: None}, synchronize_session=False)
+    gone_templates = []
+    if api_ids:
+        gone_templates.append(models.ApiContractTemplate.api_id.in_(api_ids))
+    if template_ids:
+        gone_templates.append(models.ApiContractTemplate.id.in_(template_ids))
+    if gone_templates:
+        db.query(models.ApiContractTemplate).filter(or_(*gone_templates)).delete(synchronize_session=False)
+    if api_ids:
+        db.query(models.ApiField).filter(models.ApiField.api_id.in_(api_ids)).delete(synchronize_session=False)
+        db.query(models.ApiDefinition).filter(models.ApiDefinition.id.in_(api_ids)).delete(synchronize_session=False)
+    for row, code in recodes:
+        row.code = code
+
+
+def _resolved_api(old_api_id, api_map: dict, foreign_ids: set):
+    """快照里节点绑的接口在回滚之后是哪一行：本项目接口按映射换算，别的项目的接口原样保留，
+    已经不存在的当没绑"""
+    if old_api_id is None:
+        return None
+    if old_api_id in api_map:
+        return api_map[old_api_id]
+    return old_api_id if old_api_id in foreign_ids else None
+
+
+def _canvas_follows_the_apis(dag: Any, api_map: dict, foreign_ids: set, api_meta: dict) -> Any:
+    """画布节点上记的接口 id 跟着指向恢复后的接口（此前回滚后全部失效：运行时按节点配置取接口，
+    不受影响；编排页按画布里的 id 找接口，对不上）。接口名 / 方法 / 路径是显示用的副本，
+    按恢复后的接口刷新。api_meta：接口 id → {label, api_method, api_path}"""
+    if not isinstance(dag, dict):
+        return {"nodes": [], "edges": []}
+    nodes = []
+    for node in dag.get("nodes") or []:
+        data = node.get("data") if isinstance(node, dict) else None
+        if isinstance(data, dict) and data.get("api_id") is not None:
+            new_id = _resolved_api(data["api_id"], api_map, foreign_ids)
+            meta = api_meta.get(new_id) or {}
+            node = {**node, "data": {**data, "api_id": new_id, **meta}}
+            if meta:
+                node["label"] = meta["label"]
+        nodes.append(node)
+    return {**dag, "nodes": nodes}
+
+
+def _restore_nodes(db: Session, case_row, items: list[dict], api_map: dict, foreign_ids: set,
+                   template_map: dict, existing_envs: set) -> None:
+    """用例的节点配置就地恢复（按 node_id 对上）。快照里没有的节点删掉"""
+    current = db.query(models.CaseNodeConfig).filter_by(case_id=case_row.id).all()
+    pairs, extra = _pair_up(items, current, lambda n: n.node_id, lambda i: i["node_id"])
+    for index, cfg in enumerate(items):
+        node = pairs.get(index)
+        if node is None:
+            node = models.CaseNodeConfig(case_id=case_row.id, node_id=cfg["node_id"])
+            db.add(node)
+        node.api_id = _resolved_api(cfg.get("api_id"), api_map, foreign_ids)
+        node.post_extract = cfg.get("post_extract") or []
+        node.assertions = cfg.get("assertions") or []
+        node.wait_after_ms = cfg.get("wait_after_ms", 0) or 0
+        # 回滚期间环境可能已被删除：快照里的环境 id 只在仍然存在时才恢复绑定
+        node.env_id = cfg.get("env_id") if cfg.get("env_id") in existing_envs else None
+        node.contract_template_id = template_map.get(cfg.get("contract_template_id"))
+    for node in extra:
+        db.delete(node)
+
+
+def _restore_cases(db: Session, project_id, items: list[dict], pairs: dict, group_map: dict, api_map: dict,
+                   template_map: dict, foreign_ids: set, api_meta: dict, user_id) -> None:
+    existing_envs = {e_id for (e_id,) in db.query(models.Environment.id).all()}
+    for index, item in enumerate(items):
+        row = pairs.get(index)
+        if row is None:
+            row = models.TestCase(project_id=project_id, created_by=user_id)
+            db.add(row)
+        row.updated_by = user_id
+        row.group_id = group_map.get(item.get("group_id"))
+        row.name = item["name"]
+        row.description = item.get("description")
+        row.sort_order = item.get("sort_order", 0)
+        row.env_id = item.get("env_id") if item.get("env_id") in existing_envs else None
+        dag = item.get("dag_config")
+        row.dag_config = _canvas_follows_the_apis(
+            dag if dag is not None else {"nodes": [], "edges": []}, api_map, foreign_ids, api_meta)
+        db.flush()                        # 节点配置靠外键挂在这个用例上，先要有这一行
+        _restore_nodes(db, row, item.get("node_configs") or [], api_map, foreign_ids, template_map, existing_envs)
+    db.flush()
+
+
+def _remove_cases(db: Session, rows: list) -> None:
+    """快照里没有的用例（版本之后才加的）：连同它的数据集、定时任务、方案成员、执行记录一起删，
+    范围和用户手动删用例一致"""
+    case_ids = [row.id for row in rows]
+    if not case_ids:
+        return
+    dataset_ids = [i for (i,) in db.query(models.DataSet.id)
+                   .filter(models.DataSet.case_id.in_(case_ids)).all()]
+    if dataset_ids:
+        db.query(models.DataSetRow).filter(models.DataSetRow.dataset_id.in_(dataset_ids)) \
+            .delete(synchronize_session=False)
+        db.query(models.DataSet).filter(models.DataSet.id.in_(dataset_ids)).delete(synchronize_session=False)
+    for model in (models.TestSchedule, models.ExecutionPlanItem, models.CaseGroupOverride,
+                  models.CaseProjectEnv, models.CaseNodeConfig):
+        db.query(model).filter(model.case_id.in_(case_ids)).delete(synchronize_session=False)
+    execution_ids = [i for (i,) in db.query(models.ExecutionRecord.id)
+                     .filter(models.ExecutionRecord.case_id.in_(case_ids)).all()]
+    if execution_ids:
+        step_ids = [i for (i,) in db.query(models.StepRecord.id)
+                    .filter(models.StepRecord.execution_id.in_(execution_ids)).all()]
+        if step_ids:
+            db.query(models.AssertionRecord).filter(models.AssertionRecord.step_id.in_(step_ids)) \
+                .delete(synchronize_session=False)
+        db.query(models.StepRecord).filter(models.StepRecord.execution_id.in_(execution_ids)) \
+            .delete(synchronize_session=False)
+        db.query(models.ExecutionRecord).filter(models.ExecutionRecord.id.in_(execution_ids)) \
+            .delete(synchronize_session=False)
+    # suite_members 遗留死表（旧「套件」功能残留，无 ORM 模型 / 无代码引用）：两个外键都指向用例，
+    # 不清行会挡住用例删除。它只存在于走过旧迁移的存量库里；按当前模型新建的库（全新部署走
+    # create_all）没有这张表，无条件执行会报「表不存在」。用会话自己的连接去查：另开连接会
+    # 打断当前事务
+    if sa_inspect(db.connection()).has_table("suite_members"):
+        db.execute(
+            text("DELETE FROM suite_members WHERE suite_case_id IN :ids OR member_case_id IN :ids")
+            .bindparams(bindparam("ids", expanding=True)),
+            {"ids": case_ids},
+        )
+    db.flush()                # 会话里等着删的节点配置先落下去，再用批量语句删用例
+    db.expire_all()           # 这些行马上要被删掉：会话里别留着它们的旧状态
+    db.query(models.TestCase).filter(models.TestCase.id.in_(case_ids)).delete(synchronize_session=False)
+
+
+def _bound_from_other_projects(db: Session, project_id, api_ids, template_ids) -> tuple[set, set, set]:
+    """别的项目的用例节点绑了本项目的哪些接口 / 契约模板，以及是哪些用例（跨系统编排）"""
+    conditions = []
+    if api_ids:
+        conditions.append(models.CaseNodeConfig.api_id.in_(api_ids))
+    if template_ids:
+        conditions.append(models.CaseNodeConfig.contract_template_id.in_(template_ids))
+    if not conditions:
+        return set(), set(), set()
+    rows = (db.query(models.CaseNodeConfig.api_id, models.CaseNodeConfig.contract_template_id, models.TestCase.name)
+            .join(models.TestCase, models.TestCase.id == models.CaseNodeConfig.case_id)
+            .filter(models.TestCase.project_id != project_id, or_(*conditions)).all())
+    return ({a for a, _t, _n in rows if a is not None}, {t for _a, t, _n in rows if t is not None},
+            {n for _a, _t, n in rows})
+
+
+def _check_other_projects_bindings(db: Session, project, spare_apis: list, spare_templates: list,
+                                   current_apis: list, current_templates: list) -> set:
+    """别的项目的用例绑着本项目的接口 / 模板：它们还在这个版本里的，原地恢复、id 不变，对方的绑定
+    不受影响（此前不管在不在都整笔拒绝）；不在这个版本里、回滚要删掉的，仍然拒绝——删掉之后
+    对方的节点就无处可指。返回被绑着的接口 id（都是留得下来的）"""
+    spare_api_ids = {row.id for row in spare_apis}
+    gone_template_ids = {t.id for t in spare_templates} | {t.id for t in current_templates
+                                                          if t.api_id in spare_api_ids}
+    bound_apis, bound_templates, names = _bound_from_other_projects(
+        db, project.id, [row.id for row in current_apis], list(gone_template_ids))
+    lost_apis = [row for row in spare_apis if row.id in bound_apis]
+    lost_templates = [t for t in current_templates if t.id in bound_templates]
+    if lost_apis or lost_templates:
+        what = []
+        if lost_apis:
+            what.append(f"接口「{_listed(row.name or row.code for row in lost_apis)}」")
+        if lost_templates:
+            what.append(f"契约模板「{_listed(t.name for t in lost_templates)}」")
+        raise ResourceInUseError(
+            f"项目「{project.name}」的{'、'.join(what)}不在要回滚到的版本里，而别的项目的用例"
+            f"（{_listed(names)}）正绑着它们：回滚会删掉它们，那些用例的节点会随之失效")
+    return bound_apis
+
+
+def _check_no_execution_is_unfinished(db: Session, project, cases: list) -> None:
+    """回滚会改动这些用例：还有执行没结束（排队中 / 执行中）就拒绝，口径和删除拦截一致"""
+    going = unfinished_executions(db, case_ids=[row.id for row in cases])
+    if not going:
+        return
+    running = {record.case_id for record in going}
+    names = [row.name for row in cases if row.id in running]
+    raise ResourceInUseError(
+        f"项目「{project.name}」里正有 {len(going)} 条执行还没结束（{_listed(names)}）：回滚会改动这些用例。"
+        "请等执行结束，或到执行记录中手动终止后再回滚")
+
+
+def _check_codes_are_free(db: Session, project, snap_apis: list[dict], pairs: dict) -> None:
+    """接口编码全局唯一：快照里的编码在别的项目里已经被占用，恢复不出这个接口。
+    开始之前就说清楚（此前是重建时撞唯一约束，回 500）"""
+    wanted = [item for index, item in enumerate(snap_apis)
+              if pairs.get(index) is None or pairs[index].code != item["code"]]
+    if not wanted:
+        return
+    taken = {code for (code,) in db.query(models.ApiDefinition.code)
+             .filter(models.ApiDefinition.code.in_([item["code"] for item in wanted]),
+                     models.ApiDefinition.project_id != project.id).all()}
+    if taken:
+        raise ResourceInUseError(
+            f"接口编码「{_listed(taken)}」在别的项目里已经被占用，恢复不出这个版本里的接口"
+            f"（{_listed(item['name'] for item in wanted if item['code'] in taken)}）")
 
 
 def rollback_project_version(
@@ -244,318 +588,98 @@ def rollback_project_version(
     project: models.Project,
     version: models.ProjectVersion,
     user_id: int | None = None,
-) -> None:
-    """硬回滚项目到指定版本：删当前所有接口/用例/分组，用快照重建。
-    回滚前会自动打一个"回滚前快照"留痕，确保可恢复。
+) -> dict:
+    """把项目的接口、用例、分组恢复成这个版本快照里的样子（原地恢复，见本节开头的说明）。
+    回滚前自动打一个「回滚前自动快照」留痕，和恢复在同一笔事务里。
 
-    本项目的接口被其它项目的用例节点引用（跨系统编排）时整笔拒绝（ResourceInUseError）：
-    回滚要删掉全部接口再重建（id 换新），被引用的接口删不掉，对方节点的引用也无处可指。
-    检查放在打「回滚前快照」之前——否则每次被拒都多出一个版本。"""
-    foreign = _referring_case_names(db, project.id)
-    if foreign:
-        raise ResourceInUseError(
-            f"项目「{project.name}」的接口被其它项目的用例引用（{'、'.join(foreign[:5])}），无法回滚："
-            "回滚会删除并重建本项目的全部接口，这些用例的节点会随之失效")
+    开始之前先拒绝三种会伤到别人的情况，什么都不动：别的项目的用例绑着这个版本里没有的接口 / 模板、
+    本项目还有执行没结束、快照里的接口编码被别的项目占用。
+    返回 {apis, cases, removed_apis, removed_cases, shared_apis}：恢复了多少、移除了多少，
+    其中几个接口被别的项目的用例绑着"""
+    snap = version.snapshot or {}
+    snap_api_groups = snap.get("api_groups") or []
+    snap_case_groups = snap.get("case_groups") or []
+    snap_apis = snap.get("apis") or []
+    snap_cases = snap.get("cases") or []
 
-    # 1. 回滚前留痕
-    create_project_version(
-        db, project.id,
+    current_api_groups = db.query(models.ApiGroup).filter(models.ApiGroup.project_id == project.id).all()
+    current_case_groups = db.query(models.CaseGroup).filter(models.CaseGroup.project_id == project.id).all()
+    current_apis = db.query(models.ApiDefinition).filter(models.ApiDefinition.project_id == project.id).all()
+    current_cases = db.query(models.TestCase).filter(models.TestCase.project_id == project.id).all()
+    templates_of = {
+        api.id: db.query(models.ApiContractTemplate).filter(models.ApiContractTemplate.api_id == api.id).all()
+        for api in current_apis}
+    current_templates = [t for templates in templates_of.values() for t in templates]
+
+    api_pairs, spare_apis = _pair_up(snap_apis, current_apis, lambda a: a.code, lambda i: i["code"])
+    template_pairs = {
+        api.id: _pair_up(snap_apis[index].get("templates") or [], templates_of[api.id],
+                         lambda t: t.name, lambda i: i["name"])
+        for index, api in api_pairs.items()}
+    spare_templates = [t for _known, spare in template_pairs.values() for t in spare]
+    case_pairs, spare_cases = _pair_up(snap_cases, current_cases, lambda c: c.name, lambda i: i["name"])
+
+    bound_apis = _check_other_projects_bindings(
+        db, project, spare_apis, spare_templates, current_apis, current_templates)
+    _check_no_execution_is_unfinished(db, project, current_cases)
+    _check_codes_are_free(db, project, snap_apis, api_pairs)
+
+    # 1. 回滚前留痕：和恢复同一笔事务，中途失败一起撤销
+    db.add(models.ProjectVersion(
+        project_id=project.id,
+        version_no=_next_project_version_no(db, project.id),
         name=f"回滚前自动快照 v{version.version_no}",
         description=f"回滚到 v{version.version_no} 前的自动留痕",
-        user_id=user_id,
-    )
+        snapshot=build_project_snapshot(db, project.id),
+        created_by=user_id,
+    ))
 
-    snap = version.snapshot or {}
+    # 2. 分组（先于接口和用例：它们的分组要指向恢复后的分组）
+    pairs, spare_api_groups = _pair_up(snap_api_groups, current_api_groups,
+                                       lambda g: g.name, lambda i: i["name"])
+    api_group_map = _restore_groups(db, models.ApiGroup, project.id, snap_api_groups, pairs)
+    pairs, spare_case_groups = _pair_up(snap_case_groups, current_case_groups,
+                                        lambda g: g.name, lambda i: i["name"])
+    case_group_map = _restore_groups(db, models.CaseGroup, project.id, snap_case_groups, pairs)
 
-    # 2. 分离执行记录（不删除，回滚后重新关联到新用例）+ 删除其他数据
-    # 执行记录含 steps/assertions 子表，直接删除会导致回滚后历史执行记录丢失，
-    # 改为：先分离（case_id 置空），重建用例后再重新关联。
-    # 归属对齐一律按「用例名」：回滚重建用例会换 id（且可能已被上一轮回滚换过），
-    # id 在快照与当前状态之间没有稳定对应；名字是项目内稳定标识（2026-10-29 修复：
-    # 旧实现按 id join，首次回滚成功后当前 id 全部换新，二次回滚起数据集被丢弃→1452）
-    cur_cases = db.query(models.TestCase).filter(models.TestCase.project_id == project.id).all()
-    case_ids = [c.id for c in cur_cases]
-    # 键类型放宽到 int | None：execution_records.case_id 可空，.get(None) 返回 None 由下游跳过
-    case_name_by_id: dict[int | None, str] = {c.id: c.name for c in cur_cases}
-    exec_case_map: dict = {}  # exec_id → 当前归属用例名
-    # 定时任务/数据集快照缓存（case_ids 为空的项目也需要初始化，供重建阶段引用）
-    sched_rows: list[dict] = []
-    ds_snap: list[dict] = []
-    ds_rows_map: dict = {}
-    plan_item_rows: list[dict] = []
-    if case_ids:
-        # 定时任务/数据集同为 NOT NULL 外键引用用例：整行收集后删除，重建用例后
-        # 按归属用例名恢复（配置与数据资产不丢；数据集按原 id 重建，绑定无需转换）
-        sched_rows = [
-            {"case_name": case_name_by_id.get(s.case_id), "env_id": s.env_id,
-             "schedule_type": s.schedule_type,
-             "interval_minutes": s.interval_minutes, "daily_time": s.daily_time,
-             "enabled": s.enabled, "created_by": s.created_by}
-            for s in db.query(models.TestSchedule)
-            .filter(models.TestSchedule.case_id.in_(case_ids)).all()
-        ]
-        db.query(models.TestSchedule).filter(models.TestSchedule.case_id.in_(case_ids))\
-            .delete(synchronize_session=False)
-        ds_ids = [row[0] for row in db.query(models.DataSet.id)
-                  .filter(models.DataSet.case_id.in_(case_ids)).all()]
-        if ds_ids:
-            for r in db.query(models.DataSetRow).filter(models.DataSetRow.dataset_id.in_(ds_ids))\
-                    .order_by(models.DataSetRow.dataset_id, models.DataSetRow.row_index).all():
-                ds_rows_map.setdefault(r.dataset_id, []).append(
-                    {"row_index": r.row_index, "data": r.data})
-            ds_snap = [
-                {"id": d.id, "case_name": case_name_by_id.get(d.case_id), "name": d.name,
-                 "description": d.description, "bound": bool(d.bound),
-                 "project_id": d.project_id}
-                for d in db.query(models.DataSet).filter(models.DataSet.id.in_(ds_ids)).all()
-            ]
-            # 绑定是数据集自身 bound 标志（2026-11-12 B3 定案），随数据集行快照走，
-            # 无 test_cases.dataset_id 外键引用需要先行解绑
-            db.query(models.DataSetRow).filter(models.DataSetRow.dataset_id.in_(ds_ids))\
-                .delete(synchronize_session=False)
-            db.query(models.DataSet).filter(models.DataSet.id.in_(ds_ids))\
-                .delete(synchronize_session=False)
-        execs = db.query(models.ExecutionRecord).filter(models.ExecutionRecord.case_id.in_(case_ids)).all()
-        for e in execs:
-            exec_case_map[e.id] = case_name_by_id.get(e.case_id)
-        # 分离执行记录，避免删除用例时外键约束冲突
-        db.query(models.ExecutionRecord).filter(models.ExecutionRecord.case_id.in_(case_ids)).update(
-            {models.ExecutionRecord.case_id: None}, synchronize_session=False
-        )
-        # CaseNodeConfig 属于用例配置，需随用例一起从快照重建
-        db.query(models.CaseNodeConfig).filter(models.CaseNodeConfig.case_id.in_(case_ids)).delete(synchronize_session=False)
-        # 方案成员（execution_plan_items.case_id 外键指向用例，DB 为 CASCADE）：
-        # 整行收集后删除，重建用例后按归属用例名恢复——否则级联静默清空执行方案成员
-        plan_item_rows = [
-            {"plan_id": p.plan_id, "case_name": case_name_by_id.get(p.case_id),
-             "dataset_ids": p.dataset_ids,
-             "run_count": p.run_count, "sort_order": p.sort_order}
-            for p in db.query(models.ExecutionPlanItem)
-            .filter(models.ExecutionPlanItem.case_id.in_(case_ids)).all()
-        ]
-        db.query(models.ExecutionPlanItem).filter(models.ExecutionPlanItem.case_id.in_(case_ids))\
-            .delete(synchronize_session=False)
-        # suite_members 遗留死表（旧「套件」功能残留，无 ORM 模型/无代码引用）：
-        # 两个外键均 RESTRICT 指向用例，不清行会挡住用例删除（1451）。
-        # 它只存在于走过旧迁移的存量库里；按当前模型新建的库（全新部署走 create_all）
-        # 没有这张表，无条件执行会报「表不存在」，整个回滚失败——先判断表在不在。
-        # 用会话自己的连接去查：另开连接既多占一个连接池名额，也会打断当前事务
-        if sa_inspect(db.connection()).has_table("suite_members"):
-            db.execute(
-                text("DELETE FROM suite_members WHERE suite_case_id IN :ids OR member_case_id IN :ids")
-                .bindparams(bindparam("ids", expanding=True)),
-                {"ids": case_ids},
-            )
+    # 3. 接口（字段、契约模板跟着恢复）
+    api_map, template_map, spare_templates, recodes = _restore_apis(
+        db, project.id, snap_apis, api_pairs, template_pairs, api_group_map, user_id)
 
-    api_ids = [a.id for a in db.query(models.ApiDefinition).filter(models.ApiDefinition.project_id == project.id).all()]
-    # 旧模板 id → 新模板 id（重建节点配置时转换 contract_template_id）
-    template_id_map: dict = {}
-    if api_ids:
-        # 契约模板是接口的子资源，随接口一起删、一起按快照重建。它的外键没有 ON DELETE：
-        # 不先删，下面删接口时会撞外键约束——项目里有任何一个契约模板，回滚就整体失败。
-        # 被其它项目的节点引用的情况已在开头整笔拒绝
-        db.query(models.ApiContractTemplate).filter(models.ApiContractTemplate.api_id.in_(api_ids)) \
-            .delete(synchronize_session=False)
-        db.query(models.ApiField).filter(models.ApiField.api_id.in_(api_ids)).delete(synchronize_session=False)
+    # 跨系统节点引用的是别的项目的接口：回滚不重建对方接口，id 不变、原样保留；对方接口已经删了的当没绑
+    referenced = {cfg.get("api_id") for item in snap_cases for cfg in item.get("node_configs") or []}
+    for item in snap_cases:
+        dag = item.get("dag_config")
+        for node in (dag.get("nodes") or []) if isinstance(dag, dict) else []:
+            if isinstance(node, dict) and isinstance(node.get("data"), dict):
+                referenced.add(node["data"].get("api_id"))
+    referenced.discard(None)
+    outside = referenced - set(api_map)
+    foreign_rows = (db.query(models.ApiDefinition)
+                    .filter(models.ApiDefinition.id.in_(outside),
+                            models.ApiDefinition.project_id != project.id).all()) if outside else []
+    foreign_ids = {row.id for row in foreign_rows}
+    # 画布节点上接口名 / 方法 / 路径的显示副本按恢复后的接口刷新
+    api_meta = {api_map[item["id"]]: {"label": item["name"], "api_method": item.get("method", "POST"),
+                                      "api_path": item["path"]}
+                for item in snap_apis if item.get("id") is not None}
+    api_meta.update({row.id: {"label": row.name, "api_method": row.method, "api_path": row.path}
+                     for row in foreign_rows})
 
-    db.query(models.TestCase).filter(models.TestCase.project_id == project.id).delete(synchronize_session=False)
-    db.query(models.ApiDefinition).filter(models.ApiDefinition.project_id == project.id).delete(synchronize_session=False)
-    # 分组有自引用外键(parent_id)，批量删除前先置空 parent_id 避免约束冲突
-    db.query(models.CaseGroup).filter(models.CaseGroup.project_id == project.id).update({models.CaseGroup.parent_id: None}, synchronize_session=False)
-    db.query(models.ApiGroup).filter(models.ApiGroup.project_id == project.id).update({models.ApiGroup.parent_id: None}, synchronize_session=False)
-    db.query(models.CaseGroup).filter(models.CaseGroup.project_id == project.id).delete(synchronize_session=False)
-    db.query(models.ApiGroup).filter(models.ApiGroup.project_id == project.id).delete(synchronize_session=False)
-    # 不在此处 commit：让删除+重建+重新关联执行记录在同一事务中完成，
-    # 若重建失败可整体回滚，避免执行记录 case_id 被永久置空
+    # 4. 用例（节点配置跟着恢复）
+    _restore_cases(db, project.id, snap_cases, case_pairs, case_group_map, api_map, template_map,
+                   foreign_ids, api_meta, user_id)
 
-    # 3. 重建分组（建立 old_id -> new_id 映射；parent_id 在全部分组创建后回填）
-    api_group_map: dict = {}
-    api_group_rows: list = []
-    for g in snap.get("api_groups", []):
-        old_id = g.get("id")
-        ng = models.ApiGroup(project_id=project.id, name=g["name"], sort_order=g.get("sort_order", 0))
-        db.add(ng)
-        db.flush()
-        if old_id is not None:
-            api_group_map[old_id] = ng.id
-        api_group_rows.append((ng, g.get("parent_id")))
-
-    # 回填 parent_id（old_parent_id → new_parent_id）
-    for ng, old_parent_id in api_group_rows:
-        if old_parent_id is not None and old_parent_id in api_group_map:
-            ng.parent_id = api_group_map[old_parent_id]
-    db.flush()
-
-    case_group_map: dict = {}
-    case_group_rows: list = []
-    for g in snap.get("case_groups", []):
-        old_id = g.get("id")
-        cg = models.CaseGroup(project_id=project.id, name=g["name"], sort_order=g.get("sort_order", 0))
-        db.add(cg)
-        db.flush()
-        if old_id is not None:
-            case_group_map[old_id] = cg.id
-        case_group_rows.append((cg, g.get("parent_id")))
-
-    for ng, old_parent_id in case_group_rows:
-        if old_parent_id is not None and old_parent_id in case_group_map:
-            ng.parent_id = case_group_map[old_parent_id]
-    db.flush()
-
-    # 4. 重建接口（建立 old_api_id -> new_api_id 映射，转换 group_id）
-    api_id_map: dict = {}
-    for a in snap.get("apis", []):
-        old_id = a.get("id")
-        old_group_id = a.get("group_id")
-        new_group_id = api_group_map.get(old_group_id) if old_group_id else None
-        na = models.ApiDefinition(
-            project_id=project.id,
-            group_id=new_group_id,
-            name=a["name"],
-            code=a["code"],
-            category=a.get("category"),
-            method=a.get("method", "POST"),
-            path=a["path"],
-            description=a.get("description"),
-            request_template=a.get("request_template", {}),
-            headers_template=a.get("headers_template", {}),
-            crypto_config=a.get("crypto_config"),
-            sort_order=a.get("sort_order", 0),
-            created_by=user_id,
-            updated_by=user_id,
-        )
-        db.add(na)
-        db.flush()
-        if old_id is not None:
-            api_id_map[old_id] = na.id
-        # 重建字段
-        for f in a.get("fields", []):
-            db.add(models.ApiField(
-                api_id=na.id,
-                key=f["key"],
-                label=f.get("label"),
-                field_type=f.get("field_type", "string"),
-                required=f.get("required", False),
-                default_value=f.get("default_value"),
-                remark=f.get("remark"),
-                sort_order=f.get("sort_order", 0),
-            ))
-        # 重建契约模板（旧版本快照没有 templates 键：按空处理）
-        for t in a.get("templates") or []:
-            nt = models.ApiContractTemplate(api_id=na.id, name=t["name"], field_keys=t.get("field_keys") or [])
-            db.add(nt)
-            db.flush()
-            if t.get("id") is not None:
-                template_id_map[t["id"]] = nt.id
-
-    # 回滚期间环境可能已被删除：快照里的环境 id 只在仍然存在时才恢复绑定
-    existing_env_ids = {e_id for (e_id,) in db.query(models.Environment.id).all()}
-
-    # 跨系统节点引用的是其它项目的接口：回滚只重建本项目的接口，对方接口的 id 不变，原样保留。
-    # 不在本项目映射里就置空的话，回滚后跨系统节点全部「未绑定接口」。
-    snapshot_api_refs = {cfg.get("api_id") for c in snap.get("cases", [])
-                         for cfg in c.get("node_configs", [])} - {None}
-    kept_foreign_api_ids: set[int] = set()
-    outside_refs = snapshot_api_refs - set(api_id_map)
-    if outside_refs:
-        kept_foreign_api_ids = {
-            i for (i,) in db.query(models.ApiDefinition.id).filter(
-                models.ApiDefinition.id.in_(outside_refs),
-                models.ApiDefinition.project_id != project.id).all()}
-
-    # 5. 重建用例（转换 group_id，node_configs 的 api_id 用映射转换）
-    # 同时建立 name → new_case_id 映射：数据集/定时/方案成员/执行记录的归属
-    # 都按用例名对齐（id 会被历次回滚换掉，名字稳定——见第 2 步注释）
-    case_name_map: dict = {}
-    for c in snap.get("cases", []):
-        old_group_id = c.get("group_id")
-        new_group_id = case_group_map.get(old_group_id) if old_group_id else None
-        case_env_id = c.get("env_id")
-        nc = models.TestCase(
-            project_id=project.id,
-            group_id=new_group_id,
-            name=c["name"],
-            description=c.get("description"),
-            dag_config=c.get("dag_config", {"nodes": [], "edges": []}),
-            sort_order=c.get("sort_order", 0),
-            env_id=case_env_id if case_env_id in existing_env_ids else None,
-            created_by=user_id,
-            updated_by=user_id,
-        )
-        db.add(nc)
-        db.flush()
-        case_name_map[c["name"]] = nc.id
-        for cfg in c.get("node_configs", []):
-            old_api_id = cfg.get("api_id")
-            new_api_id = api_id_map.get(old_api_id) if old_api_id else None
-            if new_api_id is None and old_api_id in kept_foreign_api_ids:
-                new_api_id = old_api_id  # 其它项目的接口：没被重建，id 不变
-            node_env_id = cfg.get("env_id")
-            db.add(models.CaseNodeConfig(
-                case_id=nc.id,
-                node_id=cfg["node_id"],
-                api_id=new_api_id,
-                post_extract=cfg.get("post_extract", []),
-                assertions=cfg.get("assertions", []),
-                wait_after_ms=cfg.get("wait_after_ms", 0) or 0,
-                env_id=node_env_id if node_env_id in existing_env_ids else None,
-                contract_template_id=template_id_map.get(cfg.get("contract_template_id")),
-            ))
-
-    # 5.1 重建数据集（原 id 复用 → data_set_rows.dataset_id 引用零转换）：
-    # 归属按用例名对齐；归属用例不在快照中的数据集丢弃（回到快照时刻）。
-    # 绑定 = 数据集自身 bound 标志，随行快照原样恢复
-    for d in ds_snap:
-        new_cid = case_name_map.get(d["case_name"])
-        if new_cid is None:
-            continue
-        db.add(models.DataSet(
-            id=d["id"], project_id=d.get("project_id") or project.id, case_id=new_cid,
-            name=d["name"], description=d.get("description"),
-            bound=bool(d.get("bound")),
-        ))
-        for r in ds_rows_map.get(d["id"], []):
-            db.add(models.DataSetRow(dataset_id=d["id"], row_index=r["row_index"], data=r["data"]))
-    db.flush()
-
-    # 5.3 重建定时任务（配置跟随新用例；用例不在快照中的任务丢弃）
-    for s in sched_rows:
-        new_cid = case_name_map.get(s["case_name"])
-        if new_cid is None:
-            continue
-        db.add(models.TestSchedule(
-            case_id=new_cid, env_id=s["env_id"], schedule_type=s["schedule_type"],
-            interval_minutes=s["interval_minutes"], daily_time=s["daily_time"],
-            enabled=s["enabled"], created_by=s["created_by"],
-        ))
-
-    # 5.4 重建方案成员（归属按用例名对齐；用例不在快照中的成员丢弃——同定时任务语义）
-    for p in plan_item_rows:
-        new_cid = case_name_map.get(p["case_name"])
-        if new_cid is None:
-            continue
-        db.add(models.ExecutionPlanItem(
-            plan_id=p["plan_id"], case_id=new_cid, dataset_ids=p.get("dataset_ids"),
-            run_count=p["run_count"], sort_order=p["sort_order"],
-        ))
-
-    # 6. 重新关联执行记录到新用例（按用例名对齐）
-    # 快照中存在的用例：更新 case_id 到新 ID；不在快照中的用例（快照后新建）：删除其执行记录及子表
-    for exec_id, case_name in exec_case_map.items():
-        new_cid = case_name_map.get(case_name)
-        if new_cid is not None:
-            db.query(models.ExecutionRecord).filter(models.ExecutionRecord.id == exec_id).update(
-                {models.ExecutionRecord.case_id: new_cid}, synchronize_session=False
-            )
-        else:
-            # 用例不在快照中，清理其执行记录及子表
-            step_ids = [s.id for s in db.query(models.StepRecord).filter(models.StepRecord.execution_id == exec_id).all()]
-            if step_ids:
-                db.query(models.AssertionRecord).filter(models.AssertionRecord.step_id.in_(step_ids)).delete(synchronize_session=False)
-            db.query(models.StepRecord).filter(models.StepRecord.execution_id == exec_id).delete(synchronize_session=False)
-            db.query(models.ExecutionRecord).filter(models.ExecutionRecord.id == exec_id).delete(synchronize_session=False)
+    # 5. 快照里没有的删掉：先接口（用例的节点已经不再绑着它们），再用例，最后空出来的分组
+    _drop_apis(db, spare_apis, spare_templates, recodes)
+    _remove_cases(db, spare_cases)
+    _drop_groups(db, models.ApiGroup, spare_api_groups)
+    _drop_groups(db, models.CaseGroup, spare_case_groups)
 
     db.commit()
+    return {"apis": len(snap_apis), "cases": len(snap_cases),
+            "removed_apis": len(spare_apis), "removed_cases": len(spare_cases),
+            "shared_apis": len(bound_apis)}
 
 
 def delete_project_version(db: Session, version: models.ProjectVersion):
