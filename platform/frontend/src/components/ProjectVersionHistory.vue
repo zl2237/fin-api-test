@@ -193,7 +193,8 @@ import { formatTime } from '@/utils/format'
 
 const props = defineProps<{ projectId: number | null }>()
 const emit = defineEmits<{
-  rollback: []
+  /** 回滚成功：带服务端的回话。外层整页刷新，这句话要带到刷新之后显示 */
+  rollback: [message: string]
 }>()
 
 /** 弹窗显隐：defineModel 双向绑定（Vue 3.4+，替代手写 modelValue + computed get/set 样板） */
@@ -279,8 +280,8 @@ async function onRollback(row: ProjectVersionListItem) {
   }
   try {
     const res = await projectVersionApi.rollback(row.id)
-    ElMessage.success(res.message)
-    emit('rollback')
+    // 这里不弹成功提示：外层随即整页刷新，提示由刷新后的页面显示
+    emit('rollback', res.message)
     visible.value = false
   } catch (e: any) {
     ElMessage.error(e.message || '回滚失败')

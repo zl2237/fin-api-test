@@ -333,6 +333,7 @@ def _restore_templates(db: Session, api_row, items: list[dict], pairs: dict) -> 
             db.add(template)
             db.flush()
         template.field_keys = item.get("field_keys") or []
+        template.name = item["name"]              # 快照之后改过名的：名字也改回去
         if item.get("id") is not None:
             mapping[item["id"]] = template.id
     return mapping
@@ -346,14 +347,20 @@ def _restore_apis(db: Session, project_id, items: list[dict], pairs: dict, templ
     template_map: dict = {}
     spare_templates: list = []
     recodes: list = []
+    # 先把「编码要改回去」的行都挪到临时编码上，再去建新的接口：新接口的编码此刻可能正被其中
+    # 某一行占着（版本之后删了 a、把 b 改名叫 a——回滚要重建 a、把 b 改回 b，谁先谁后不能看运气）
+    for index, item in enumerate(items):
+        row = pairs.get(index)
+        if row is not None and row.code != item["code"]:
+            row.code = _HELD_CODE.format(row.id)
+            recodes.append((row, item["code"]))
+    db.flush()
+
     for index, item in enumerate(items):
         row = pairs.get(index)
         if row is None:
             row = models.ApiDefinition(project_id=project_id, code=item["code"], created_by=user_id)
             db.add(row)
-        elif row.code != item["code"]:
-            row.code = _HELD_CODE.format(row.id)
-            recodes.append((row, item["code"]))
         row.updated_by = user_id
         row.group_id = group_map.get(item.get("group_id"))
         row.name = item["name"]
@@ -375,23 +382,31 @@ def _restore_apis(db: Session, project_id, items: list[dict], pairs: dict, templ
     return api_map, template_map, spare_templates, recodes
 
 
-def _drop_apis(db: Session, spare_apis: list, spare_templates: list, recodes: list) -> None:
+def _drop_apis(db: Session, project_id, spare_apis: list, spare_templates: list, recodes: list) -> None:
     """快照里没有的接口 / 契约模板删掉，再把临时编码改回原编码。
-    可能还有节点绑着它们——本项目的用例已经按快照改写过了，剩下的是随后要删的用例的节点：
-    先解开，外键才放行。别的项目的节点绑着的情况在开始之前就整笔拒绝了"""
+    可能还有节点绑着它们——本项目的用例已经按快照改写过了，剩下的是随后要删的用例的节点
+    （包括绑着「要删的接口」名下模板的）：先解开，外键才放行。只动本项目用例的节点：
+    别的项目的节点绑着的情况在开始之前就拒绝了；检查过了之后对方才绑上的，留给外键去挡
+    （整笔撤销），不能悄悄把对方的节点解绑了再回「成功」"""
     api_ids = [row.id for row in spare_apis]
-    template_ids = [row.id for row in spare_templates]
-    if api_ids:
-        db.query(models.CaseNodeConfig).filter(models.CaseNodeConfig.api_id.in_(api_ids)) \
-            .update({models.CaseNodeConfig.api_id: None}, synchronize_session=False)
-    if template_ids:
-        db.query(models.CaseNodeConfig).filter(models.CaseNodeConfig.contract_template_id.in_(template_ids)) \
-            .update({models.CaseNodeConfig.contract_template_id: None}, synchronize_session=False)
     gone_templates = []
     if api_ids:
         gone_templates.append(models.ApiContractTemplate.api_id.in_(api_ids))
-    if template_ids:
-        gone_templates.append(models.ApiContractTemplate.id.in_(template_ids))
+    if spare_templates:
+        gone_templates.append(models.ApiContractTemplate.id.in_([row.id for row in spare_templates]))
+    unbind = []
+    if api_ids:
+        unbind.append((models.CaseNodeConfig.api_id, api_ids))
+    if gone_templates:
+        template_ids = [i for (i,) in db.query(models.ApiContractTemplate.id)
+                        .filter(or_(*gone_templates)).all()]
+        unbind.append((models.CaseNodeConfig.contract_template_id, template_ids))
+    if unbind:
+        own_cases = db.query(models.TestCase.id).filter(models.TestCase.project_id == project_id)
+        for column, ids in unbind:
+            db.query(models.CaseNodeConfig).filter(models.CaseNodeConfig.case_id.in_(own_cases),
+                                                   column.in_(ids)) \
+                .update({column: None}, synchronize_session=False)
     if gone_templates:
         db.query(models.ApiContractTemplate).filter(or_(*gone_templates)).delete(synchronize_session=False)
     if api_ids:
@@ -401,14 +416,14 @@ def _drop_apis(db: Session, spare_apis: list, spare_templates: list, recodes: li
         row.code = code
 
 
-def _resolved_api(old_api_id, api_map: dict, foreign_ids: set):
-    """快照里节点绑的接口在回滚之后是哪一行：本项目接口按映射换算，别的项目的接口原样保留，
-    已经不存在的当没绑"""
-    if old_api_id is None:
+def _resolved(old_id, mapping: dict, foreign_ids: set):
+    """快照里节点绑的接口 / 契约模板在回滚之后是哪一行：本项目的按映射换算，别的项目的原样保留
+    （对方的东西不被重建，id 不变），已经不存在的当没绑"""
+    if old_id is None:
         return None
-    if old_api_id in api_map:
-        return api_map[old_api_id]
-    return old_api_id if old_api_id in foreign_ids else None
+    if old_id in mapping:
+        return mapping[old_id]
+    return old_id if old_id in foreign_ids else None
 
 
 def _canvas_follows_the_apis(dag: Any, api_map: dict, foreign_ids: set, api_meta: dict) -> Any:
@@ -417,11 +432,14 @@ def _canvas_follows_the_apis(dag: Any, api_map: dict, foreign_ids: set, api_meta
     按恢复后的接口刷新。api_meta：接口 id → {label, api_method, api_path}"""
     if not isinstance(dag, dict):
         return {"nodes": [], "edges": []}
+    stored_nodes = dag.get("nodes")
+    if not isinstance(stored_nodes, list):
+        return dag                  # 不是前端写出来的形状：原样留着，不去猜怎么改
     nodes = []
-    for node in dag.get("nodes") or []:
+    for node in stored_nodes:
         data = node.get("data") if isinstance(node, dict) else None
         if isinstance(data, dict) and data.get("api_id") is not None:
-            new_id = _resolved_api(data["api_id"], api_map, foreign_ids)
+            new_id = _resolved(data["api_id"], api_map, foreign_ids)
             meta = api_meta.get(new_id) or {}
             node = {**node, "data": {**data, "api_id": new_id, **meta}}
             if meta:
@@ -431,7 +449,7 @@ def _canvas_follows_the_apis(dag: Any, api_map: dict, foreign_ids: set, api_meta
 
 
 def _restore_nodes(db: Session, case_row, items: list[dict], api_map: dict, foreign_ids: set,
-                   template_map: dict, existing_envs: set) -> None:
+                   template_map: dict, foreign_template_ids: set, existing_envs: set) -> None:
     """用例的节点配置就地恢复（按 node_id 对上）。快照里没有的节点删掉"""
     current = db.query(models.CaseNodeConfig).filter_by(case_id=case_row.id).all()
     pairs, extra = _pair_up(items, current, lambda n: n.node_id, lambda i: i["node_id"])
@@ -440,19 +458,21 @@ def _restore_nodes(db: Session, case_row, items: list[dict], api_map: dict, fore
         if node is None:
             node = models.CaseNodeConfig(case_id=case_row.id, node_id=cfg["node_id"])
             db.add(node)
-        node.api_id = _resolved_api(cfg.get("api_id"), api_map, foreign_ids)
+        node.api_id = _resolved(cfg.get("api_id"), api_map, foreign_ids)
         node.post_extract = cfg.get("post_extract") or []
         node.assertions = cfg.get("assertions") or []
         node.wait_after_ms = cfg.get("wait_after_ms", 0) or 0
         # 回滚期间环境可能已被删除：快照里的环境 id 只在仍然存在时才恢复绑定
         node.env_id = cfg.get("env_id") if cfg.get("env_id") in existing_envs else None
-        node.contract_template_id = template_map.get(cfg.get("contract_template_id"))
+        # 跨系统节点绑的对方模板和对方接口一样原样保留（此前一律被清成未绑定）
+        node.contract_template_id = _resolved(cfg.get("contract_template_id"), template_map, foreign_template_ids)
     for node in extra:
         db.delete(node)
 
 
 def _restore_cases(db: Session, project_id, items: list[dict], pairs: dict, group_map: dict, api_map: dict,
-                   template_map: dict, foreign_ids: set, api_meta: dict, user_id) -> None:
+                   template_map: dict, foreign_ids: set, foreign_template_ids: set, api_meta: dict,
+                   user_id) -> None:
     existing_envs = {e_id for (e_id,) in db.query(models.Environment.id).all()}
     for index, item in enumerate(items):
         row = pairs.get(index)
@@ -469,24 +489,28 @@ def _restore_cases(db: Session, project_id, items: list[dict], pairs: dict, grou
         row.dag_config = _canvas_follows_the_apis(
             dag if dag is not None else {"nodes": [], "edges": []}, api_map, foreign_ids, api_meta)
         db.flush()                        # 节点配置靠外键挂在这个用例上，先要有这一行
-        _restore_nodes(db, row, item.get("node_configs") or [], api_map, foreign_ids, template_map, existing_envs)
+        _restore_nodes(db, row, item.get("node_configs") or [], api_map, foreign_ids, template_map,
+                       foreign_template_ids, existing_envs)
     db.flush()
 
 
-def _remove_cases(db: Session, rows: list) -> None:
+def _remove_cases(db: Session, rows: list) -> int:
     """快照里没有的用例（版本之后才加的）：连同它的数据集、定时任务、方案成员、执行记录一起删，
-    范围和用户手动删用例一致"""
+    范围和用户手动删用例一致。返回删掉的定时任务数（调度器里的 job 要跟着清，调用方据此决定
+    要不要重载调度器）"""
     case_ids = [row.id for row in rows]
     if not case_ids:
-        return
+        return 0
     dataset_ids = [i for (i,) in db.query(models.DataSet.id)
                    .filter(models.DataSet.case_id.in_(case_ids)).all()]
     if dataset_ids:
         db.query(models.DataSetRow).filter(models.DataSetRow.dataset_id.in_(dataset_ids)) \
             .delete(synchronize_session=False)
         db.query(models.DataSet).filter(models.DataSet.id.in_(dataset_ids)).delete(synchronize_session=False)
-    for model in (models.TestSchedule, models.ExecutionPlanItem, models.CaseGroupOverride,
-                  models.CaseProjectEnv, models.CaseNodeConfig):
+    removed_schedules = db.query(models.TestSchedule).filter(models.TestSchedule.case_id.in_(case_ids)) \
+        .delete(synchronize_session=False)
+    for model in (models.ExecutionPlanItem, models.CaseGroupOverride, models.CaseProjectEnv,
+                  models.CaseNodeConfig):
         db.query(model).filter(model.case_id.in_(case_ids)).delete(synchronize_session=False)
     execution_ids = [i for (i,) in db.query(models.ExecutionRecord.id)
                      .filter(models.ExecutionRecord.case_id.in_(case_ids)).all()]
@@ -513,6 +537,7 @@ def _remove_cases(db: Session, rows: list) -> None:
     db.flush()                # 会话里等着删的节点配置先落下去，再用批量语句删用例
     db.expire_all()           # 这些行马上要被删掉：会话里别留着它们的旧状态
     db.query(models.TestCase).filter(models.TestCase.id.in_(case_ids)).delete(synchronize_session=False)
+    return removed_schedules
 
 
 def _bound_from_other_projects(db: Session, project_id, api_ids, template_ids) -> tuple[set, set, set]:
@@ -532,17 +557,17 @@ def _bound_from_other_projects(db: Session, project_id, api_ids, template_ids) -
 
 
 def _check_other_projects_bindings(db: Session, project, spare_apis: list, spare_templates: list,
-                                   current_apis: list, current_templates: list) -> set:
+                                   current_apis: list, current_templates: list) -> tuple[set, set]:
     """别的项目的用例绑着本项目的接口 / 模板：它们还在这个版本里的，原地恢复、id 不变，对方的绑定
     不受影响（此前不管在不在都整笔拒绝）；不在这个版本里、回滚要删掉的，仍然拒绝——删掉之后
-    对方的节点就无处可指。返回被绑着的接口 id（都是留得下来的）"""
+    对方的节点就无处可指。返回被绑着的接口 id、契约模板 id（都是留得下来的）"""
     spare_api_ids = {row.id for row in spare_apis}
     gone_template_ids = {t.id for t in spare_templates} | {t.id for t in current_templates
                                                           if t.api_id in spare_api_ids}
     bound_apis, bound_templates, names = _bound_from_other_projects(
-        db, project.id, [row.id for row in current_apis], list(gone_template_ids))
+        db, project.id, [row.id for row in current_apis], [t.id for t in current_templates])
     lost_apis = [row for row in spare_apis if row.id in bound_apis]
-    lost_templates = [t for t in current_templates if t.id in bound_templates]
+    lost_templates = [t for t in current_templates if t.id in bound_templates and t.id in gone_template_ids]
     if lost_apis or lost_templates:
         what = []
         if lost_apis:
@@ -552,7 +577,7 @@ def _check_other_projects_bindings(db: Session, project, spare_apis: list, spare
         raise ResourceInUseError(
             f"项目「{project.name}」的{'、'.join(what)}不在要回滚到的版本里，而别的项目的用例"
             f"（{_listed(names)}）正绑着它们：回滚会删掉它们，那些用例的节点会随之失效")
-    return bound_apis
+    return bound_apis, bound_templates
 
 
 def _check_no_execution_is_unfinished(db: Session, project, cases: list) -> None:
@@ -594,8 +619,9 @@ def rollback_project_version(
 
     开始之前先拒绝三种会伤到别人的情况，什么都不动：别的项目的用例绑着这个版本里没有的接口 / 模板、
     本项目还有执行没结束、快照里的接口编码被别的项目占用。
-    返回 {apis, cases, removed_apis, removed_cases, shared_apis}：恢复了多少、移除了多少，
-    其中几个接口被别的项目的用例绑着"""
+    返回 {apis, cases, removed_apis, removed_cases, removed_schedules, shared_apis, shared_templates}：
+    恢复了多少、移除了多少，其中几个接口 / 模板被别的项目的用例绑着（removed_schedules 供路由
+    决定要不要重载调度器）"""
     snap = version.snapshot or {}
     snap_api_groups = snap.get("api_groups") or []
     snap_case_groups = snap.get("case_groups") or []
@@ -619,7 +645,7 @@ def rollback_project_version(
     spare_templates = [t for _known, spare in template_pairs.values() for t in spare]
     case_pairs, spare_cases = _pair_up(snap_cases, current_cases, lambda c: c.name, lambda i: i["name"])
 
-    bound_apis = _check_other_projects_bindings(
+    bound_apis, bound_templates = _check_other_projects_bindings(
         db, project, spare_apis, spare_templates, current_apis, current_templates)
     _check_no_execution_is_unfinished(db, project, current_cases)
     _check_codes_are_free(db, project, snap_apis, api_pairs)
@@ -665,21 +691,29 @@ def rollback_project_version(
                 for item in snap_apis if item.get("id") is not None}
     api_meta.update({row.id: {"label": row.name, "api_method": row.method, "api_path": row.path}
                      for row in foreign_rows})
+    # 跨系统节点绑的对方模板同理：对方的模板不被重建，还在的就原样保留
+    referenced_templates = {cfg.get("contract_template_id") for item in snap_cases
+                            for cfg in item.get("node_configs") or []} - {None}
+    outside_templates = referenced_templates - set(template_map) - {t.id for t in current_templates}
+    foreign_template_ids = (
+        {i for (i,) in db.query(models.ApiContractTemplate.id)
+         .filter(models.ApiContractTemplate.id.in_(outside_templates)).all()}) if outside_templates else set()
 
     # 4. 用例（节点配置跟着恢复）
     _restore_cases(db, project.id, snap_cases, case_pairs, case_group_map, api_map, template_map,
-                   foreign_ids, api_meta, user_id)
+                   foreign_ids, foreign_template_ids, api_meta, user_id)
 
     # 5. 快照里没有的删掉：先接口（用例的节点已经不再绑着它们），再用例，最后空出来的分组
-    _drop_apis(db, spare_apis, spare_templates, recodes)
-    _remove_cases(db, spare_cases)
+    _drop_apis(db, project.id, spare_apis, spare_templates, recodes)
+    removed_schedules = _remove_cases(db, spare_cases)
     _drop_groups(db, models.ApiGroup, spare_api_groups)
     _drop_groups(db, models.CaseGroup, spare_case_groups)
 
     db.commit()
     return {"apis": len(snap_apis), "cases": len(snap_cases),
             "removed_apis": len(spare_apis), "removed_cases": len(spare_cases),
-            "shared_apis": len(bound_apis)}
+            "removed_schedules": removed_schedules,
+            "shared_apis": len(bound_apis), "shared_templates": len(bound_templates)}
 
 
 def delete_project_version(db: Session, version: models.ProjectVersion):

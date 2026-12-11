@@ -125,24 +125,27 @@ def rollback_version(version_id: int, db: Session = Depends(get_db), user: model
         logger.exception("项目 %s 回滚到 v%s 失败", project.id, v.version_no)
         raise RollbackFailed("回滚失败：接口和用例仍是回滚前的样子，版本列表也没有多出东西。"
                              "如持续出现，请联系管理员并提供请求 ID") from e
-    # 版本之后新增的用例被移除时，它的定时任务一起删了：调度器里对应的 job 要清掉。
-    # 整体重载一次，否则那个 job 每次触发都空转
-    from ..services.scheduler import scheduler_service
-    scheduler_service.reload()
+    # 版本之后新增的用例被移除时，它的定时任务一起删了：调度器里对应的 job 要清掉——整体重载一次，
+    # 否则那个 job 每次触发都空转。没有定时任务被删就不重载（重载会让全系统的间隔计时重新开始）
+    if result["removed_schedules"]:
+        from ..services.scheduler import scheduler_service
+        scheduler_service.reload()
     summary = _summary(result)
     crud.log_operation(db, user, "rollback", "project", project.id, f"回滚到 v{v.version_no}：{summary}")
     return {"message": f"已回滚到 v{v.version_no}：{summary}"}
 
 
 def _summary(result: dict) -> str:
-    """回滚结果的一句话：恢复了多少、移除了多少、有没有被别的项目绑着的接口"""
+    """回滚结果的一句话：恢复了多少、移除了多少、有没有被别的项目绑着的接口 / 模板"""
     parts = [f"恢复 {result['apis']} 个接口、{result['cases']} 个用例"]
     removed = [f"{result[key]} 个{what}"
                for key, what in (("removed_apis", "接口"), ("removed_cases", "用例")) if result[key]]
     if removed:
         parts.append("移除了版本之后新增的 " + "、".join(removed))
-    if result["shared_apis"]:
-        parts.append(f"其中 {result['shared_apis']} 个接口被别的项目的用例绑着，对方下次执行即用回滚后的定义")
+    shared = [f"{result[key]} 个{what}"
+              for key, what in (("shared_apis", "接口"), ("shared_templates", "契约模板")) if result[key]]
+    if shared:
+        parts.append(f"其中 {'、'.join(shared)}被别的项目的用例绑着，对方下次执行即用回滚后的定义")
     return "；".join(parts)
 
 

@@ -119,6 +119,7 @@ class TestIdsStayPut:
         second.env_id, second.contract_template_id, second.wait_after_ms = None, None, 0
         kept.dag_config = w.canvas(order)
         db.commit()
+        w.keep_ids_moving(db)
 
         versions.rollback_project_version(db, home, version, USER)
 
@@ -137,6 +138,7 @@ class TestIdsStayPut:
         v2 = w.snapshot(db, home, "v2")
         order.path = "/order/v3"
         db.commit()
+        w.keep_ids_moving(db)
 
         for target, path, cases in ((v1, "/order", ["下单链路"]),
                                     (v2, "/order/v2", ["v2 才有的用例", "下单链路"]),
@@ -156,10 +158,10 @@ class TestCanvasFollowsTheRestore:
 
     def test_canvas_nodes_still_point_at_the_apis(self, db):
         home = w.project(db)
-        w.keep_ids_moving(db)
         order = w.api(db, home, "order_create", name="下单", path="/order")
         kept = w.case(db, home, "下单链路", apis=(order,))
         version = w.snapshot(db, home)
+        w.keep_ids_moving(db)
 
         versions.rollback_project_version(db, home, version, USER)
 
@@ -228,6 +230,19 @@ class TestCanvasFollowsTheRestore:
 
         assert db.get(models.TestCase, kept.id).dag_config == {"nodes": [], "edges": []}
 
+    @pytest.mark.parametrize("dag", [{"nodes": {"n1": {}}, "edges": []}, {"nodes": "n1", "edges": []},
+                                     {"nodes": None, "edges": []}])
+    def test_a_canvas_that_is_not_the_shape_the_designer_writes_is_left_alone(self, db, dag):
+        """画布的 nodes 不是列表（只有手改导入包才会出现）：原样留着，不去猜怎么改"""
+        home = w.project(db)
+        kept = w.case(db, home, "下单链路")
+        version = w.snapshot(db, home)
+        version.snapshot["cases"][0]["dag_config"] = dag      # 只改内存里的快照（JSON 列不追踪深层改动）
+
+        versions.rollback_project_version(db, home, version, USER)
+
+        assert db.get(models.TestCase, kept.id).dag_config == dag
+
     def test_a_canvas_node_bound_to_another_projects_api_is_kept_only_while_that_api_exists(self, db):
         home = w.project(db, "本系统")
         other = w.project(db, "对方系统")
@@ -256,6 +271,7 @@ class TestApis:
         home = w.project(db)
         order = w.api(db, home, "order_create", keys=("bl_no", "amount"), templates=("精简", "全量"))
         version = w.snapshot(db, home)
+        w.keep_ids_moving(db)
         kept_field = next(f for f in db.query(models.ApiField) if f.api_id == order.id and f.key == "bl_no")
         kept_template = next(t for t in db.query(models.ApiContractTemplate) if t.name == "精简")
         kept_field.label = "改过的"
@@ -278,6 +294,74 @@ class TestApis:
         templates = {t.name: t for t in db.query(models.ApiContractTemplate).filter_by(api_id=order.id)}
         assert sorted(templates) == ["全量", "精简"]
         assert (templates["精简"].id, templates["精简"].field_keys) == (kept_template.id, ["bl_no", "amount"])
+
+    def test_templates_renamed_after_the_snapshot_get_their_names_back(self, db):
+        """契约模板原地恢复时名字也要改回去（此前只恢复了字段清单）"""
+        home = w.project(db)
+        w.api(db, home, "order_create", keys=("bl_no", "amount"), templates=("精简", "全量"))
+        version = w.snapshot(db, home)
+        kept = next(t for t in db.query(models.ApiContractTemplate) if t.name == "精简")
+        kept_id = kept.id
+        kept.name, kept.field_keys = "简洁", ["amount"]
+        db.commit()
+
+        versions.rollback_project_version(db, home, version, USER)
+
+        assert {t.name: t.id for t in db.query(models.ApiContractTemplate)} == {"精简": kept_id, "全量": kept_id + 1}
+
+    def test_a_template_renamed_into_a_deleted_siblings_name_does_not_end_up_duplicated(self, db):
+        """快照之后删掉「全量」、把「精简」改名叫「全量」：回滚后是一个「精简」一个「全量」，
+        不是两个「全量」（应用要求同一个接口下模板名唯一，重了之后哪个都保存不了）"""
+        home = w.project(db)
+        w.api(db, home, "order_create", keys=("bl_no", "amount"), templates=("精简", "全量"))
+        version = w.snapshot(db, home)
+        kept = next(t for t in db.query(models.ApiContractTemplate) if t.name == "精简")
+        db.delete(next(t for t in db.query(models.ApiContractTemplate) if t.name == "全量"))
+        db.flush()
+        kept.name = "全量"
+        db.commit()
+
+        versions.rollback_project_version(db, home, version, USER)
+
+        templates = {t.name: t for t in db.query(models.ApiContractTemplate)}
+        assert sorted(templates) == ["全量", "精简"]
+        assert templates["精简"].id == kept.id and templates["精简"].field_keys == ["bl_no", "amount"]
+
+    def test_a_new_api_whose_code_is_held_by_a_paired_row(self, db):
+        """版本之后删掉了 first_api、把 second_api 改名叫 first_api：回滚要把 second_api 的编码改回去，
+        再重建 first_api。顺序反了会撞唯一约束（此前按快照的先后处理，谁的编码先被占着看运气）"""
+        home = w.project(db)
+        first = w.api(db, home, "first_api")
+        second = w.api(db, home, "second_api")
+        version = w.snapshot(db, home)
+        w.keep_ids_moving(db)
+        w.drop_api(db, first)
+        second.code = "first_api"
+        db.commit()
+
+        versions.rollback_project_version(db, home, version, USER)
+
+        assert w.by_code(db, "second_api").id == second.id
+        assert w.by_code(db, "first_api").id not in (first.id, second.id)
+
+    def test_a_node_bound_to_another_projects_template_keeps_it(self, db):
+        """跨系统节点绑的是对方接口名下的契约模板：对方的模板不被重建、id 不变，绑定原样保留
+        （和绑对方接口同理；此前一律被清成未绑定）"""
+        home = w.project(db, "本系统")
+        other = w.project(db, "对方系统")
+        theirs = w.api(db, other, "fx_rate", keys=("k",), templates=("对方的",))
+        template = db.query(models.ApiContractTemplate).one()
+        kept = w.case(db, home, "跨系统链路", apis=(theirs,))
+        w.node_config(db, kept, "n1").contract_template_id = template.id
+        db.commit()
+        version = w.snapshot(db, home)
+        w.node_config(db, kept, "n1").contract_template_id = None     # 快照之后解除了
+        db.commit()
+
+        versions.rollback_project_version(db, home, version, USER)
+
+        node = w.node_config(db, _the_case(db, home), "n1")
+        assert (node.api_id, node.contract_template_id) == (theirs.id, template.id)
 
     def test_an_api_added_after_the_snapshot_is_removed_and_a_deleted_one_is_rebuilt(self, db):
         home = w.project(db)
@@ -358,6 +442,7 @@ class TestGroups:
         order = w.api(db, home, "order_create", group=pay)
         kept = w.case(db, home, "下单链路", apis=(order,), group=smoke)
         version = w.snapshot(db, home)
+        w.keep_ids_moving(db)
         pay.name, pay.parent_id = "付款", None
         order.group_id, kept.group_id = None, None
         w.group(db, models.ApiGroup, home, "多出来的")
@@ -456,6 +541,7 @@ class TestCasesAndNodes:
             node_env.id, template.id, 500)
         db.commit()
         version = w.snapshot(db, home)
+        w.keep_ids_moving(db)
         # 快照之后：n1 改绑 second、n2 解除了环境和模板、画布上加了节点 n3
         first_node.api_id = second.id
         second_node.env_id, second_node.contract_template_id, second_node.wait_after_ms = None, None, 0
@@ -557,4 +643,5 @@ class TestResult:
 
         result = versions.rollback_project_version(db, home, version, USER)
 
-        assert result == {"apis": 2, "cases": 1, "removed_apis": 1, "removed_cases": 1, "shared_apis": 1}
+        assert result == {"apis": 2, "cases": 1, "removed_apis": 1, "removed_cases": 1, "removed_schedules": 0,
+                          "shared_apis": 1, "shared_templates": 0}

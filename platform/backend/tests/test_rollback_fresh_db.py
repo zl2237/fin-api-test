@@ -172,11 +172,20 @@ class TestRollbackKeepsBindings:
         db.add(live)
         db.commit()
         live_id = live.id
+        # SQLite 会复用删掉的最大行号：在别的项目里放一个不动的用例和定时任务，
+        # 「重建出来的任务拿不到原来的行号」这件事才测得出来（MySQL 的自增本来就不复用）
+        other_project = db.query(models.Project).filter(models.Project.name == "对方系统").one()
+        anchor = models.TestCase(project_id=other_project.id, name="占位的用例", dag_config={"nodes": [], "edges": []})
+        db.add(anchor)
+        db.flush()
+        db.add(models.TestSchedule(case_id=anchor.id, env_id=ids["other_env_id"], schedule_type="interval",
+                                   interval_minutes=1))
+        db.commit()
 
         versions.rollback_project_version(db, project, version)
 
         kept_case = db.query(models.TestCase).filter(models.TestCase.name == "跨系统链路").one()
-        schedule = db.query(models.TestSchedule).one()
+        schedule = db.query(models.TestSchedule).filter_by(case_id=kept_case.id).one()
         # 任务行原样留着，还在原来那个用例上
         assert (schedule.id, schedule.case_id, schedule.interval_minutes) == (live_id, kept_case.id, 10)
 
@@ -297,6 +306,25 @@ class TestRollbackRoute:
 
     def test_route_reloads_scheduler_after_rollback(self, db, user, monkeypatch):
         """版本之后新增的用例被移除时定时任务跟着删：路由负责让调度器整体重载，否则那个 job 每次触发空转"""
+        project, version, ids = _rich_project(db)
+        doomed = models.TestCase(project_id=project.id, name="版本之后新增的用例",
+                                 dag_config={"nodes": [], "edges": []})
+        db.add(doomed)
+        db.flush()
+        db.add(models.TestSchedule(case_id=doomed.id, env_id=ids["native_env_id"], schedule_type="interval",
+                                   interval_minutes=10))
+        db.commit()
+        reloaded = []
+        monkeypatch.setattr(scheduler_service, "reload", lambda: reloaded.append(1))
+
+        assert versions_router.rollback_version(version.id, db, user) == {
+            "message": "已回滚到 v1：恢复 1 个接口、1 个用例；移除了版本之后新增的 1 个用例"}
+        assert reloaded == [1]
+        assert db.query(models.TestSchedule).count() == 0
+        assert db.query(models.OperationLog).filter(models.OperationLog.action == "rollback").count() == 1
+
+    def test_route_leaves_the_scheduler_alone_when_no_schedule_was_removed(self, db, user, monkeypatch):
+        """没有定时任务被删就不重载：重载会让全系统的间隔计时重新开始"""
         _project, version, _ids = _rich_project(db)
         reloaded = []
         monkeypatch.setattr(scheduler_service, "reload", lambda: reloaded.append(1))
@@ -304,7 +332,7 @@ class TestRollbackRoute:
         assert versions_router.rollback_version(version.id, db, user) == {
             "message": "已回滚到 v1：恢复 1 个接口、1 个用例"}
 
-        assert reloaded == [1]
+        assert reloaded == []
         assert db.query(models.OperationLog).filter(models.OperationLog.action == "rollback").count() == 1
 
     def test_route_maps_in_use_to_409(self, db, user, monkeypatch):

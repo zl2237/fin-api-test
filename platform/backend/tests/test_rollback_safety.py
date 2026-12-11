@@ -5,6 +5,7 @@
 改动前就有、此前没有测试的行为（数据集 / 定时任务 / 方案成员跟着用例走）在 tests/test_rollback_keeps.py。
 """
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app import models
@@ -180,6 +181,51 @@ class TestOneTransaction:
             ["下单链路", "后来加的"], ["/order/v2"])
 
 
+    def test_a_removed_case_bound_to_a_template_of_a_removed_api_does_not_block_the_rollback(self, db):
+        """版本之后加的接口带着契约模板，又加了一个用例绑着这个接口和这个模板：回滚要把它们一起删掉。
+        此前删模板时那个用例的节点还绑着它——撞外键，回 500，而且每次重试都失败，项目从此回滚不了"""
+        home = w.project(db)
+        order = w.api(db, home, "order_create")
+        w.case(db, home, "下单链路", apis=(order,))
+        version = w.snapshot(db, home)
+        late_api = w.api(db, home, "late_api", keys=("k",), templates=("附带的",))
+        template = db.query(models.ApiContractTemplate).one()
+        extra_case = w.case(db, home, "后来加的用例", apis=(late_api,))
+        w.node_config(db, extra_case, "n1").contract_template_id = template.id
+        db.commit()
+
+        versions.rollback_project_version(db, home, version)
+
+        assert w.names(db, models.TestCase, home) == ["下单链路"]
+        assert [a.code for a in w.of_project(db, models.ApiDefinition, home)] == ["order_create"]
+        assert db.query(models.ApiContractTemplate).count() == 0
+        assert [n.contract_template_id for n in db.query(models.CaseNodeConfig)] == [None]
+
+    def test_a_binding_made_by_another_project_after_the_checks_passed_is_not_silently_cleared(
+            self, db, monkeypatch):
+        """「别的项目绑着要删的接口」只在开始时查一次。检查过了之后、还没开始删之前，对方又保存了一条用例、
+        绑了本项目版本之后才加的接口：不能悄悄把对方的节点解绑了再回「成功」——留给外键去挡，整笔撤销"""
+        home = w.project(db, "本系统")
+        other = w.project(db, "对方系统")
+        w.api(db, home, "kept_api")
+        version = w.snapshot(db, home)
+        late_api = w.api(db, home, "late_api")
+        db.commit()
+        restore = versions._restore_cases
+
+        def racing(*args, **kwargs):
+            restore(*args, **kwargs)
+            w.case(db, other, "外部用例", apis=(late_api,))      # 对方在这段时间里保存的
+
+        monkeypatch.setattr(versions, "_restore_cases", racing)
+        with pytest.raises(IntegrityError):
+            versions.rollback_project_version(db, home, version)
+        db.rollback()
+        assert sorted(a.code for a in w.of_project(db, models.ApiDefinition, home)) == ["kept_api", "late_api"]
+        assert w.names(db, models.TestCase, other) == []            # 同一笔事务里的，一起撤销
+        assert w.version_names(db, home) == ["v1"]
+
+
 class TestExecutionHistory:
     """DATA-14 ②：执行记录此前按用例名重挂——快照之后改过名的用例，历史（含步骤、断言）回滚时被删"""
 
@@ -208,18 +254,21 @@ class TestExecutionHistory:
         home = w.project(db)
         order = w.api(db, home, "order_create")
         kept = w.case(db, home, "下单链路", apis=(order,))
-        w.execution(db, kept)
+        first = w.execution(db, kept, status="success")
         version = w.snapshot(db, home)
         kept.name = "改过名的"
         newcomer = w.case(db, home, "下单链路", apis=(order,))
-        w.execution(db, newcomer)
+        w.execution(db, newcomer, status="failed")
         db.commit()
+        first_id = first.id
 
         versions.rollback_project_version(db, home, version)
 
         (restored,) = w.of_project(db, models.TestCase, home)
         assert restored.id == kept.id
-        assert [r.case_id for r in db.query(models.ExecutionRecord)] == [kept.id]
+        # 留下的是原来那条用例的执行记录（成功的那条），不是后来那条用例的
+        records = db.query(models.ExecutionRecord).all()
+        assert [(r.id, r.case_id, r.status) for r in records] == [(first_id, kept.id, "success")]
 
 
 class TestRollbackWhileExecuting:
