@@ -615,6 +615,7 @@ import CommandPalette from '@/components/CommandPalette.vue'
 import ProjectVersionHistory from '@/components/ProjectVersionHistory.vue'
 import AvatarCropper from '@/components/AvatarCropper.vue'
 import { resolveMenuActive } from '@/utils/ui'
+import { stashFlashMessage, takeFlashMessage } from '@/utils/flashMessage'
 
 const route = useRoute()
 const router = useRouter()
@@ -726,10 +727,16 @@ function toggleSidebar() {
   localStorage.setItem(SIDEBAR_KEY, collapsed.value ? '1' : '0')
 }
 
-// 项目版本回滚后，项目下所有接口/用例数据已变化，刷新当前页面确保数据一致
-function onVersionRollback() {
-  ElMessage.success('项目已回滚，正在刷新页面...')
-  setTimeout(() => window.location.reload(), 800)
+// 项目版本回滚后，项目下所有接口/用例数据已变化：整页刷新，各处缓存才是新的。
+// 回话（恢复了多少、移除了多少）交给刷新后的页面显示——留在旧页面上会跟着刷新一起消失
+function onVersionRollback(message: string) {
+  stashFlashMessage(message)
+  window.location.reload()
+}
+
+function showCarriedOverMessage() {
+  const message = takeFlashMessage()
+  if (message) ElMessage.success({ message, duration: 6000 })
 }
 
 // ===== 头像 =====
@@ -837,6 +844,7 @@ function onFsChange() {
 }
 onMounted(() => {
   document.addEventListener('fullscreenchange', onFsChange)
+  showCarriedOverMessage()
 })
 onBeforeUnmount(() => {
   document.removeEventListener('fullscreenchange', onFsChange)

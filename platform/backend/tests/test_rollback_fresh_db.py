@@ -11,8 +11,12 @@
 全部在开启外键约束的 SQLite 上验证。
 
 跨系统编排（别的项目的用例节点引用了本项目的接口 / 模板，或本项目的节点引用了别项目的接口）：
-- 被引用的项目不能回滚：要删掉全部接口再重建。此前撞外键报 500，还先留下一个「回滚前自动快照」
+- 被引用的项目照样回滚：接口 / 模板原地恢复、id 不变，对方的绑定不受影响。此前是「删光重建」，
+  被引用的接口删不掉，只能整笔拒绝（更早是撞外键报 500，还先留下一个「回滚前自动快照」）
 - 本项目节点绑定的对方接口：回滚不重建对方接口，绑定原样保留。此前一律被置成「未绑定接口」
+
+回滚改成原地恢复后的完整规则（id 不变、画布跟着走、改过名的用例保留历史、整笔一个事务）
+在 tests/test_rollback_restore.py、tests/test_rollback_safety.py 里。
 """
 from types import SimpleNamespace
 
@@ -135,7 +139,7 @@ class TestRollbackOnFreshDatabase:
         db.connection().execute(text(
             "CREATE TABLE suite_members (id INTEGER PRIMARY KEY, suite_case_id INTEGER, member_case_id INTEGER)"))
         db.connection().execute(text(
-            "INSERT INTO suite_members (suite_case_id, member_case_id) VALUES (1, 1)"))
+            "INSERT INTO suite_members (suite_case_id, member_case_id) VALUES (2, 2)"))  # 绑着「版本之后新增的用例」
         db.commit()
         project, version = _seed(db)
 
@@ -160,8 +164,7 @@ class TestRollbackKeepsBindings:
         assert nodes == {"n1": (ids["other_env_id"], None), "n2": (None, template.id)}
 
     def test_schedules_present_at_rollback_time_follow_the_rebuilt_case(self, db):
-        """定时任务不进版本快照（既有设计：只随用例重挂，不随版本回退）。
-        回滚时还在的任务要挂到重建后的新用例上，id 换新——所以路由要重载调度器。"""
+        """定时任务不进版本快照（既有设计：不随版本回退）。用例是原地恢复的，任务行原样留在原处。"""
         project, version, ids = _rich_project(db)
         case = db.query(models.TestCase).filter(models.TestCase.name == "跨系统链路").one()
         live = models.TestSchedule(case_id=case.id, env_id=ids["native_env_id"], schedule_type="interval",
@@ -169,40 +172,52 @@ class TestRollbackKeepsBindings:
         db.add(live)
         db.commit()
         live_id = live.id
+        # SQLite 会复用删掉的最大行号：在别的项目里放一个不动的用例和定时任务，
+        # 「重建出来的任务拿不到原来的行号」这件事才测得出来（MySQL 的自增本来就不复用）
+        other_project = db.query(models.Project).filter(models.Project.name == "对方系统").one()
+        anchor = models.TestCase(project_id=other_project.id, name="占位的用例", dag_config={"nodes": [], "edges": []})
+        db.add(anchor)
+        db.flush()
+        db.add(models.TestSchedule(case_id=anchor.id, env_id=ids["other_env_id"], schedule_type="interval",
+                                   interval_minutes=1))
+        db.commit()
 
         versions.rollback_project_version(db, project, version)
 
-        rebuilt_case = db.query(models.TestCase).filter(models.TestCase.name == "跨系统链路").one()
-        schedule = db.query(models.TestSchedule).one()
-        # 任务行保留、挂到重建后的用例上（MySQL 自增主键下用例 id 必然换新；SQLite 可能复用行号，不断言）
-        assert (schedule.id, schedule.case_id, schedule.interval_minutes) == (live_id, rebuilt_case.id, 10)
+        kept_case = db.query(models.TestCase).filter(models.TestCase.name == "跨系统链路").one()
+        schedule = db.query(models.TestSchedule).filter_by(case_id=kept_case.id).one()
+        # 任务行原样留着，还在原来那个用例上
+        assert (schedule.id, schedule.case_id, schedule.interval_minutes) == (live_id, kept_case.id, 10)
 
-    def test_rollback_refused_while_other_projects_bind_this_projects_templates(self, db):
+    def test_rollback_restores_bound_templates_in_place_for_other_projects(self, db):
+        """本项目的模板被别的项目的节点绑着：照样回滚，模板原地恢复、id 不变，对方的绑定不受影响
+        （此前是「删光重建」，被引用的模板删不掉，只能整笔拒绝）"""
         project, version, _ids = _rich_project(db)
         versions.rollback_project_version(db, project, version)  # 先让模板回来
         template = db.query(models.ApiContractTemplate).one()
+        template_id = template.id
+        template.field_keys = ["bl_no", "后来加的"]           # 快照之后模板改了
         other_project = db.query(models.Project).filter(models.Project.name == "对方系统").one()
         foreign_case = models.TestCase(project_id=other_project.id, name="外部用例",
                                        dag_config={"nodes": [{"id": "nx"}], "edges": []})
         db.add(foreign_case)
         db.flush()
-        db.add(models.CaseNodeConfig(case_id=foreign_case.id, node_id="nx", contract_template_id=template.id))
+        node = models.CaseNodeConfig(case_id=foreign_case.id, node_id="nx", contract_template_id=template_id)
+        db.add(node)
         db.commit()
-        target = versions.create_project_version(db, project.id, "v2", "被引用时的版本")
         before_cases = sorted(c.name for c in db.query(models.TestCase))
         versions_before = db.query(models.ProjectVersion).count()
 
-        with pytest.raises(ResourceInUseError) as exc:
-            versions.rollback_project_version(db, project, target)
+        versions.rollback_project_version(db, project, version)
 
-        assert "外部用例" in str(exc.value)
-        assert db.query(models.ProjectVersion).count() == versions_before  # 被拒不留「回滚前自动快照」
-        db.rollback()  # 路由层会做同样的事：整次回滚撤销
+        restored = db.query(models.ApiContractTemplate).one()
+        assert (restored.id, restored.field_keys) == (template_id, ["bl_no"])
+        assert db.get(models.CaseNodeConfig, node.id).contract_template_id == template_id
         assert sorted(c.name for c in db.query(models.TestCase)) == before_cases
-        assert db.query(models.ApiContractTemplate).count() == 1
+        assert db.query(models.ProjectVersion).count() == versions_before + 1  # 多出的是「回滚前自动快照」
 
-    def test_rollback_refused_while_other_projects_bind_this_projects_apis(self, db):
-        """本项目的接口被别的项目的节点绑着：回滚要删掉全部接口，删不掉——整笔拒绝，不动任何数据"""
+    def test_rollback_restores_bound_apis_in_place_for_other_projects(self, db):
+        """本项目的接口被别的项目的节点绑着：照样回滚，接口原地恢复、id 不变，对方的绑定不受影响"""
         ids = _two_projects(db)
         db.add(models.TestCase(project_id=ids.home.id, name="本系统用例", dag_config={"nodes": [], "edges": []}))
         db.flush()
@@ -212,16 +227,14 @@ class TestRollbackKeepsBindings:
         db.add(foreign)
         db.flush()
         db.add(models.CaseNodeConfig(case_id=foreign.id, node_id="nx", api_id=ids.home_api.id))
+        ids.home_api.path = "/order/v2"                       # 快照之后接口改了
         db.commit()
-        versions_before = db.query(models.ProjectVersion).count()
 
-        with pytest.raises(ResourceInUseError) as exc:
-            versions.rollback_project_version(db, ids.home, version)
+        versions.rollback_project_version(db, ids.home, version)
 
-        assert "外部用例" in str(exc.value)
-        assert db.query(models.ProjectVersion).count() == versions_before
-        db.rollback()
-        assert db.query(models.ApiDefinition).filter(models.ApiDefinition.code == "order_create").count() == 1
+        restored = db.query(models.ApiDefinition).filter(models.ApiDefinition.code == "order_create").one()
+        assert (restored.id, restored.path) == (ids.home_api.id, "/order")
+        assert db.query(models.CaseNodeConfig).one().api_id == restored.id
         assert sorted(c.name for c in db.query(models.TestCase)) == ["外部用例", "本系统用例"]
 
     def test_rollback_keeps_nodes_bound_to_other_projects_apis(self, db):
@@ -292,14 +305,34 @@ class TestRollbackRoute:
         return u
 
     def test_route_reloads_scheduler_after_rollback(self, db, user, monkeypatch):
-        """回滚后定时任务换了 id：路由负责让调度器整体重载，否则要等到重启才恢复"""
+        """版本之后新增的用例被移除时定时任务跟着删：路由负责让调度器整体重载，否则那个 job 每次触发空转"""
+        project, version, ids = _rich_project(db)
+        doomed = models.TestCase(project_id=project.id, name="版本之后新增的用例",
+                                 dag_config={"nodes": [], "edges": []})
+        db.add(doomed)
+        db.flush()
+        db.add(models.TestSchedule(case_id=doomed.id, env_id=ids["native_env_id"], schedule_type="interval",
+                                   interval_minutes=10))
+        db.commit()
+        reloaded = []
+        monkeypatch.setattr(scheduler_service, "reload", lambda: reloaded.append(1))
+
+        assert versions_router.rollback_version(version.id, db, user) == {
+            "message": "已回滚到 v1：恢复 1 个接口、1 个用例；移除了版本之后新增的 1 个用例"}
+        assert reloaded == [1]
+        assert db.query(models.TestSchedule).count() == 0
+        assert db.query(models.OperationLog).filter(models.OperationLog.action == "rollback").count() == 1
+
+    def test_route_leaves_the_scheduler_alone_when_no_schedule_was_removed(self, db, user, monkeypatch):
+        """没有定时任务被删就不重载：重载会让全系统的间隔计时重新开始"""
         _project, version, _ids = _rich_project(db)
         reloaded = []
         monkeypatch.setattr(scheduler_service, "reload", lambda: reloaded.append(1))
 
-        assert versions_router.rollback_version(version.id, db, user) == {"message": "已回滚到 v1"}
+        assert versions_router.rollback_version(version.id, db, user) == {
+            "message": "已回滚到 v1：恢复 1 个接口、1 个用例"}
 
-        assert reloaded == [1]
+        assert reloaded == []
         assert db.query(models.OperationLog).filter(models.OperationLog.action == "rollback").count() == 1
 
     def test_route_maps_in_use_to_409(self, db, user, monkeypatch):

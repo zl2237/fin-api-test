@@ -7500,7 +7500,7 @@
           "项目版本"
         ],
         "summary": "Rollback Version",
-        "description": "硬回滚项目到指定版本：删当前所有接口/用例/分组，用快照重建。\n回滚前自动打一个\"回滚前快照\"留痕，确保可恢复。",
+        "description": "把项目的接口、用例、分组恢复成这个版本的样子：还在的原地改回去（id 不变），\n版本之后新增的移除。回滚前自动打一个「回滚前快照」留痕。",
         "operationId": "rollback_version_api_project_versions__version_id__rollback_post",
         "security": [
           {

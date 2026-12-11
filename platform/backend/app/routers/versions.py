@@ -14,8 +14,8 @@ router = APIRouter(tags=["项目版本"])
 
 
 class RollbackFailed(AppError):
-    """回滚中途失败：重建那一笔已撤销，接口和用例还是回滚前的样子。
-    只有「回滚前自动快照」留在了版本列表里——它在重建之前就已提交（并入同一笔事务排在批次 4，DATA-14）。
+    """回滚中途失败：恢复那一笔已撤销，接口和用例还是回滚前的样子，版本列表也没有多出东西
+    （「回滚前自动快照」和恢复在同一笔事务里）。
     数据库的原始报错只进服务端日志，响应里是通用文案和可检索的请求 ID（安全审计 REL-15）"""
 
     status_code = 500
@@ -103,8 +103,8 @@ def diff_version(
 
 @router.post("/api/project-versions/{version_id}/rollback", response_model=schemas.MessageOut)
 def rollback_version(version_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
-    """硬回滚项目到指定版本：删当前所有接口/用例/分组，用快照重建。
-    回滚前自动打一个"回滚前快照"留痕，确保可恢复。"""
+    """把项目的接口、用例、分组恢复成这个版本的样子：还在的原地改回去（id 不变），
+    版本之后新增的移除。回滚前自动打一个「回滚前快照」留痕。"""
     v = crud.get_project_version(db, version_id)
     if not v:
         raise HTTPException(404, "版本不存在")
@@ -112,24 +112,41 @@ def rollback_version(version_id: int, db: Session = Depends(get_db), user: model
     if not project:
         raise HTTPException(404, "项目不存在")
     try:
-        crud.rollback_project_version(db, project, v, user.id)
+        result = crud.rollback_project_version(db, project, v, user.id)
     except ResourceInUseError as e:
-        # 契约模板被其它项目的用例节点引用：整笔回滚已撤销
+        # 开始之前的检查没过（别的项目的用例绑着这个版本里没有的接口 / 模板、还有执行没结束、
+        # 接口编码被别的项目占用）：什么都还没动
         db.rollback()
         raise HTTPException(409, str(e))
     except Exception as e:
-        # 回滚中途失败（多半撞了数据约束）：整笔已撤销，项目数据保持原样。
+        # 回滚中途失败：整笔已撤销（连「回滚前自动快照」一起），项目数据保持原样。
         # 驱动报错和堆栈只进日志，不回给前端
         db.rollback()
         logger.exception("项目 %s 回滚到 v%s 失败", project.id, v.version_no)
-        raise RollbackFailed("回滚失败：接口和用例仍是回滚前的样子（版本列表里会多出一个「回滚前自动快照」，"
-                             "可以删掉）。如持续出现，请联系管理员并提供请求 ID") from e
-    # 回滚会删掉定时任务、再用新 id 重建：调度器里的 job 还挂在旧 id 上（每次触发空转），
-    # 新任务没有 job。整体重载一次（清孤儿 job、注册新任务），否则回滚后定时任务要等到重启才恢复
-    from ..services.scheduler import scheduler_service
-    scheduler_service.reload()
-    crud.log_operation(db, user, "rollback", "project", project.id, f"回滚到 v{v.version_no}")
-    return {"message": f"已回滚到 v{v.version_no}"}
+        raise RollbackFailed("回滚失败：接口和用例仍是回滚前的样子，版本列表也没有多出东西。"
+                             "如持续出现，请联系管理员并提供请求 ID") from e
+    # 版本之后新增的用例被移除时，它的定时任务一起删了：调度器里对应的 job 要清掉——整体重载一次，
+    # 否则那个 job 每次触发都空转。没有定时任务被删就不重载（重载会让全系统的间隔计时重新开始）
+    if result["removed_schedules"]:
+        from ..services.scheduler import scheduler_service
+        scheduler_service.reload()
+    summary = _summary(result)
+    crud.log_operation(db, user, "rollback", "project", project.id, f"回滚到 v{v.version_no}：{summary}")
+    return {"message": f"已回滚到 v{v.version_no}：{summary}"}
+
+
+def _summary(result: dict) -> str:
+    """回滚结果的一句话：恢复了多少、移除了多少、有没有被别的项目绑着的接口 / 模板"""
+    parts = [f"恢复 {result['apis']} 个接口、{result['cases']} 个用例"]
+    removed = [f"{result[key]} 个{what}"
+               for key, what in (("removed_apis", "接口"), ("removed_cases", "用例")) if result[key]]
+    if removed:
+        parts.append("移除了版本之后新增的 " + "、".join(removed))
+    shared = [f"{result[key]} 个{what}"
+              for key, what in (("shared_apis", "接口"), ("shared_templates", "契约模板")) if result[key]]
+    if shared:
+        parts.append(f"其中 {'、'.join(shared)}被别的项目的用例绑着，对方下次执行即用回滚后的定义")
+    return "；".join(parts)
 
 
 @router.delete("/api/project-versions/{version_id}", response_model=schemas.MessageOut)

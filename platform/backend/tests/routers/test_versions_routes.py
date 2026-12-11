@@ -1,14 +1,16 @@
 """项目版本路由（routers/versions.py）：快照的生成 / 列表 / 详情 / 对比 / 回滚 / 删除。
 
 真实的 app.main:app 跑在一次性 SQLite 库上（conftest 的 app_client），走完整的请求栈；
-回滚在开着外键约束的 SQLite 上真实执行（删掉全部接口 / 用例再按快照重建）。
+回滚在开着外键约束的 SQLite 上真实执行（原地恢复：还在的接口 / 用例就地改回快照的内容、id 不变；
+回滚规则本身在 tests/test_rollback_restore.py、tests/test_rollback_safety.py 里逐条验证）。
 
-只替换会跑进后台的部分：回滚后路由让调度器整体重载（定时任务随用例重建换了 id），
+只替换会跑进后台的部分：回滚后路由让调度器整体重载（版本之后新增的用例被移除时，定时任务一起删了），
 scheduler_service.reload 换成记录器——测试里调度器没有启动。
 """
 import pytest
 
 from app import models
+from app.crud import versions as crud_versions
 from app.services.scheduler import scheduler_service
 
 VERSIONS = "/api/projects/{}/versions"
@@ -326,6 +328,10 @@ class TestDiff:
 
 
 class TestRollback:
+    """回滚是原地恢复：还在的接口 / 用例就地改回快照的内容、id 不变（规则本身在
+    tests/test_rollback_restore.py、tests/test_rollback_safety.py 里逐条验证）。这里看路由这一层：
+    回话、三种拒绝、失败时整笔撤销。"""
+
     def test_unknown_version_is_404(self, app_client, reloaded):
         response = app_client.client.post(ROLLBACK.format(999))
 
@@ -333,31 +339,108 @@ class TestRollback:
         assert response.json() == {"detail": "版本不存在"}
         assert reloaded == []
 
-    def test_refused_while_another_projects_case_uses_this_projects_api(self, app_client, reloaded):
-        """本项目的接口被别的项目的用例节点绑着：回滚要删掉全部接口，删不掉——整笔拒绝，不动任何数据"""
+    def test_restores_the_snapshot_after_taking_a_safety_copy(self, app_client, reloaded):
+        with app_client.factory() as db:
+            project_id = _rich_project(db)
+        base = _snapshot(app_client.client, project_id, "v1", "首个版本")
+        with app_client.factory() as db:  # 快照之后：原有内容全删了，另建了一个用例和一个接口
+            project = db.get(models.Project, project_id)
+            _clear_project_content(db)
+            # SQLite 会复用删掉的最大行号：先在别的项目放两行占位的，新加的行才拿得到新的 id
+            # （MySQL 的自增本来就不复用）。否则新加的行会和快照里的行撞上同一个 id，被当成「改了名的同一个」
+            other = models.Project(name="别的项目")
+            db.add(other)
+            db.flush()
+            _api(db, other, "spacer_api")
+            db.add(models.TestCase(project_id=other.id, name="占位的用例", dag_config={"nodes": [], "edges": []}))
+            db.flush()
+            _case(db, project, "版本之后新增的用例")
+            _api(db, project, "refund_create")
+            db.commit()
+
+        response = app_client.client.post(ROLLBACK.format(base["id"]))
+
+        assert response.status_code == 200, response.text
+        summary = "恢复 1 个接口、1 个用例；移除了版本之后新增的 1 个接口、1 个用例"
+        assert response.json() == {"message": f"已回滚到 v1：{summary}"}
+        with app_client.factory() as db:
+            assert [(a.code, a.name) for a in db.query(models.ApiDefinition).filter_by(project_id=project_id)] == [
+                ("order_create", "下单")]
+            assert [f.key for f in db.query(models.ApiField)] == ["bl_no"]
+            assert [t.name for t in db.query(models.ApiContractTemplate)] == ["精简"]
+            assert [g.name for g in db.query(models.ApiGroup)] == ["订单组"]
+            assert [g.name for g in db.query(models.CaseGroup)] == ["冒烟组"]
+            assert [c.name for c in db.query(models.TestCase).filter_by(project_id=project_id)] == ["下单链路"]
+            restored_api = db.query(models.ApiDefinition).filter_by(code="order_create").one()
+            assert db.query(models.CaseNodeConfig).one().api_id == restored_api.id
+            # 回滚前自动留痕：把回滚前的状态（含快照之后新增的内容）存成一个新版本
+            versions = db.query(models.ProjectVersion).order_by(models.ProjectVersion.version_no).all()
+            assert [(v.version_no, v.name, v.description, v.created_by) for v in versions] == [
+                (1, "v1", "首个版本", app_client.user.id),
+                (2, "回滚前自动快照 v1", "回滚到 v1 前的自动留痕", app_client.user.id)]
+            safety = versions[1].snapshot
+            assert ([c["name"] for c in safety["cases"]], [a["code"] for a in safety["apis"]]) == (
+                ["版本之后新增的用例"], ["refund_create"])
+        assert reloaded == []  # 没有定时任务被删：不重载调度器（重载会让全系统的间隔计时重新开始）
+        assert _op_logs(app_client, "rollback", "project") == [(project_id, f"回滚到 v1：{summary}", "tester")]
+
+    def test_the_scheduler_is_reloaded_when_a_schedule_was_removed(self, app_client, reloaded):
+        """版本之后新增的用例带着定时任务：回滚移除它时任务一起删了，路由让调度器整体重载一次
+        （否则那个 job 每次触发都空转）"""
+        with app_client.factory() as db:
+            (project_id,) = _projects(db, "订单系统")
+            project = db.get(models.Project, project_id)
+            api = _api(db, project, "order_create")
+            _case(db, project, "下单链路", node_api=api)
+            db.commit()
+        base = _snapshot(app_client.client, project_id, "v1")
+        with app_client.factory() as db:
+            env = models.Environment(project_id=project_id, name="test", base_url="http://sut")
+            db.add(env)
+            db.flush()
+            extra = _case(db, db.get(models.Project, project_id), "后来加的用例")
+            db.add(models.TestSchedule(case_id=extra.id, env_id=env.id, schedule_type="interval",
+                                       interval_minutes=5))
+            db.commit()
+
+        response = app_client.client.post(ROLLBACK.format(base["id"]))
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "message": "已回滚到 v1：恢复 1 个接口、1 个用例；移除了版本之后新增的 1 个用例"}
+        with app_client.factory() as db:
+            assert db.query(models.TestSchedule).count() == 0
+        assert reloaded == [1]
+
+    def test_a_project_whose_api_is_bound_by_another_projects_case_can_roll_back(self, app_client, reloaded):
+        """本项目的接口被别的项目的用例节点绑着（跨系统编排）：照样回滚，接口原地恢复、id 不变，
+        对方的节点不受影响（此前不管在不在版本里都整笔拒绝）。回话里说明对方下次执行就用回滚后的定义"""
         with app_client.factory() as db:
             home, other = _projects(db, "本系统", "对方系统")
-            api = _api(db, db.get(models.Project, home), "order_create")
+            api = _api(db, db.get(models.Project, home), "order_create", description="版本里的描述")
             _case(db, db.get(models.Project, home), "本系统用例", node_api=api)
             db.commit()
             api_id = api.id
         base = _snapshot(app_client.client, home, "v1")
         with app_client.factory() as db:
+            db.get(models.ApiDefinition, api_id).description = "版本之后改的"
             _case(db, db.get(models.Project, other), "外部用例", node_api=db.get(models.ApiDefinition, api_id))
             db.commit()
 
         response = app_client.client.post(ROLLBACK.format(base["id"]))
 
-        assert response.status_code == 409
-        assert "外部用例" in response.json()["detail"]  # 点名是哪个用例在引用
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "message": "已回滚到 v1：恢复 1 个接口、1 个用例；"
+                       "其中 1 个接口被别的项目的用例绑着，对方下次执行即用回滚后的定义"}
         with app_client.factory() as db:
-            assert db.query(models.ApiDefinition).filter_by(code="order_create").count() == 1
+            api = db.get(models.ApiDefinition, api_id)
+            assert (api.id, api.description) == (api_id, "版本里的描述")
             assert sorted(c.name for c in db.query(models.TestCase)) == ["外部用例", "本系统用例"]
-            assert _version_rows(app_client) == [(home, 1, "v1")]  # 被拒不留「回滚前自动快照」
+            assert {n.api_id for n in db.query(models.CaseNodeConfig)} == {api_id}  # 两边的节点都还绑着它
         assert reloaded == []
-        assert _op_logs(app_client, "rollback", "project") == []
 
-    def test_refused_while_another_projects_case_uses_this_projects_template(self, app_client, reloaded):
+    def test_a_template_bound_by_another_projects_case_is_restored_in_place(self, app_client, reloaded):
         with app_client.factory() as db:
             home, other = _projects(db, "本系统", "对方系统")
             api = _api(db, db.get(models.Project, home), "order_create")
@@ -367,53 +450,50 @@ class TestRollback:
             template_id = template.id
         base = _snapshot(app_client.client, home, "v1")
         with app_client.factory() as db:
+            db.get(models.ApiContractTemplate, template_id).field_keys = ["bl_no", "amount"]
             foreign = _case(db, db.get(models.Project, other), "外部用例")
             _node(db, foreign.id).contract_template_id = template_id
+            db.commit()
+            foreign_id = foreign.id
+
+        response = app_client.client.post(ROLLBACK.format(base["id"]))
+
+        assert response.status_code == 200, response.text
+        assert response.json()["message"] == (
+            "已回滚到 v1：恢复 1 个接口、0 个用例；其中 1 个契约模板被别的项目的用例绑着，"
+            "对方下次执行即用回滚后的定义")
+        with app_client.factory() as db:
+            template = db.get(models.ApiContractTemplate, template_id)
+            assert (template.id, template.field_keys) == (template_id, ["bl_no"])
+            assert _node(db, foreign_id).contract_template_id == template_id
+
+    def test_still_refused_when_a_bound_api_is_not_in_the_version(self, app_client, reloaded):
+        """对方绑着的接口是版本之后才加的：回滚要删掉它，对方的节点会失效——仍然拒绝，什么都不动"""
+        with app_client.factory() as db:
+            home, other = _projects(db, "本系统", "对方系统")
+            _api(db, db.get(models.Project, home), "kept_api")
+            db.commit()
+        base = _snapshot(app_client.client, home, "v1")
+        with app_client.factory() as db:
+            added = _api(db, db.get(models.Project, home), "added_api")
+            db.commit()
+            added_id = added.id
+        with app_client.factory() as db:
+            _case(db, db.get(models.Project, other), "外部用例", node_api=db.get(models.ApiDefinition, added_id))
             db.commit()
 
         response = app_client.client.post(ROLLBACK.format(base["id"]))
 
         assert response.status_code == 409
-        assert "外部用例" in response.json()["detail"]
+        detail = response.json()["detail"]
+        assert "外部用例" in detail and "added_api" in detail  # 点名是哪个接口、哪个用例在绑
         with app_client.factory() as db:
-            assert [t.name for t in db.query(models.ApiContractTemplate)] == ["精简"]
-            assert _version_rows(app_client) == [(home, 1, "v1")]
+            assert sorted(a.code for a in db.query(models.ApiDefinition)) == ["added_api", "kept_api"]
+            assert _version_rows(app_client) == [(home, 1, "v1")]  # 被拒不留「回滚前自动快照」
+        assert reloaded == []
+        assert _op_logs(app_client, "rollback", "project") == []
 
-    def test_restores_the_snapshot_after_taking_a_safety_copy(self, app_client, reloaded):
-        with app_client.factory() as db:
-            project_id = _rich_project(db)
-        base = _snapshot(app_client.client, project_id, "v1", "首个版本")
-        with app_client.factory() as db:  # 快照之后：原有内容全删了，另建了一个用例和一个接口
-            project = db.get(models.Project, project_id)
-            _clear_project_content(db)
-            _case(db, project, "版本之后新增的用例")
-            _api(db, project, "refund_create")
-            db.commit()
-
-        response = app_client.client.post(ROLLBACK.format(base["id"]))
-
-        assert response.status_code == 200, response.text
-        assert response.json() == {"message": "已回滚到 v1"}
-        with app_client.factory() as db:
-            assert [(a.code, a.name) for a in db.query(models.ApiDefinition)] == [("order_create", "下单")]
-            assert [f.key for f in db.query(models.ApiField)] == ["bl_no"]
-            assert [t.name for t in db.query(models.ApiContractTemplate)] == ["精简"]
-            assert [g.name for g in db.query(models.ApiGroup)] == ["订单组"]
-            assert [g.name for g in db.query(models.CaseGroup)] == ["冒烟组"]
-            assert [c.name for c in db.query(models.TestCase)] == ["下单链路"]
-            assert db.query(models.CaseNodeConfig).one().api_id == db.query(models.ApiDefinition.id).scalar()
-            # 回滚前自动留痕：把回滚前的状态（含快照之后新增的内容）存成一个新版本
-            versions = db.query(models.ProjectVersion).order_by(models.ProjectVersion.version_no).all()
-            assert [(v.version_no, v.name, v.description, v.created_by) for v in versions] == [
-                (1, "v1", "首个版本", app_client.user.id),
-                (2, "回滚前自动快照 v1", "回滚到 v1 前的自动留痕", app_client.user.id)]
-            safety = versions[1].snapshot
-            assert ([c["name"] for c in safety["cases"]], [a["code"] for a in safety["apis"]]) == (
-                ["版本之后新增的用例"], ["refund_create"])
-        assert reloaded == [1]  # 定时任务随用例重建换了 id：路由负责让调度器整体重载
-        assert _op_logs(app_client, "rollback", "project") == [(project_id, "回滚到 v1", "tester")]
-
-    def test_execution_history_survives_and_follows_the_rebuilt_case(self, app_client, reloaded):
+    def test_execution_history_stays_with_its_case(self, app_client, reloaded):
         with app_client.factory() as db:
             (project_id,) = _projects(db, "订单系统")
             project = db.get(models.Project, project_id)
@@ -426,18 +506,22 @@ class TestRollback:
                                      request_body={}, response_body={}, pre_process=[], post_extract=[],
                                      extracted_vars={}))
             db.commit()
-            record_id = record.id
+            case_id, record_id = case.id, record.id
         base = _snapshot(app_client.client, project_id, "v1")
+        with app_client.factory() as db:
+            (other,) = _projects(db, "别的项目")                         # 占位：行号比上面几行大
+            spacer = _api(db, db.get(models.Project, other), "spacer_api")
+            _case(db, db.get(models.Project, other), "占位的用例", node_api=spacer)
+            db.commit()
 
         response = app_client.client.post(ROLLBACK.format(base["id"]))
 
         assert response.status_code == 200, response.text
         with app_client.factory() as db:
-            rebuilt = db.query(models.TestCase).one()
+            # 用例是原来那一行（id 没换），执行记录和步骤原地没动
+            assert db.get(models.TestCase, case_id).name == "下单链路"
             stored = db.get(models.ExecutionRecord, record_id)
-            # 执行记录按用例名重新挂到重建后的用例上，步骤一起保留
-            assert (rebuilt.name, stored.case_id, stored.status, len(stored.steps)) == (
-                "下单链路", rebuilt.id, "success", 1)
+            assert (stored.case_id, stored.status, len(stored.steps)) == (case_id, "success", 1)
 
     def test_nodes_pointing_at_another_projects_api_do_not_block_the_rollback(self, app_client, reloaded):
         """反过来：本项目的用例节点绑了对方接口——对方接口不被重建，绑定原样保留"""
@@ -452,24 +536,81 @@ class TestRollback:
         response = app_client.client.post(ROLLBACK.format(base["id"]))
 
         assert response.status_code == 200, response.text
+        assert response.json() == {"message": "已回滚到 v1：恢复 0 个接口、1 个用例"}
         with app_client.factory() as db:
             assert db.query(models.CaseNodeConfig).one().api_id == foreign_api_id
             assert db.get(models.ApiDefinition, foreign_api_id) is not None
-        assert reloaded == [1]
+        assert reloaded == []
 
-    def test_a_failure_during_the_rebuild_is_a_500_and_leaves_the_data_as_it_was(self, app_client, reloaded, capsys, caplog):
-        """快照里的接口编码在快照之后被别的项目占用（编码全局唯一）：重建撞唯一约束，整笔回滚撤销"""
+    @pytest.mark.parametrize("status", ["running", "queued"])
+    def test_refused_while_an_execution_has_not_finished(self, app_client, reloaded, status):
+        """回滚会改动这些用例：还有执行没结束就拒绝（和删除拦截同一个口径），什么都不动"""
+        with app_client.factory() as db:
+            (project_id,) = _projects(db, "订单系统")
+            project = db.get(models.Project, project_id)
+            api = _api(db, project, "order_create")
+            case = _case(db, project, "下单链路", node_api=api)
+            db.commit()
+            case_id = case.id
+        base = _snapshot(app_client.client, project_id, "v1")
+        with app_client.factory() as db:
+            db.query(models.ApiDefinition).one().description = "版本之后改的"
+            db.add(models.ExecutionRecord(case_id=case_id, status=status))
+            db.commit()
+
+        response = app_client.client.post(ROLLBACK.format(base["id"]))
+
+        assert response.status_code == 409
+        assert "还没结束" in response.json()["detail"] and "下单链路" in response.json()["detail"]
+        with app_client.factory() as db:
+            assert db.query(models.ApiDefinition).one().description == "版本之后改的"    # 没动
+            assert _version_rows(app_client) == [(project_id, 1, "v1")]
+        assert reloaded == []
+
+    def test_a_code_taken_by_another_project_is_refused_before_anything_changes(self, app_client, reloaded):
+        """快照之后本项目的接口删了，编码被别的项目占用（编码全局唯一）：恢复不出这个接口。
+        此前是重建时撞唯一约束，回 500，还留下一个「回滚前自动快照」"""
         with app_client.factory() as db:
             home, other = _projects(db, "本系统", "对方系统")
             api = _api(db, db.get(models.Project, home), "order_create")
-            _case(db, db.get(models.Project, home), "下单链路", node_api=api)
             db.commit()
+            api_id = api.id
         base = _snapshot(app_client.client, home, "v1")
-        with app_client.factory() as db:
-            _clear_project_content(db)
+        with app_client.factory() as db:  # 快照之后：本项目的接口删了，对方建了一个同编码的
+            db.query(models.ApiDefinition).filter(models.ApiDefinition.id == api_id).delete()
             _api(db, db.get(models.Project, other), "order_create")
             db.commit()
 
+        response = app_client.client.post(ROLLBACK.format(base["id"]))
+
+        assert response.status_code == 409
+        assert "order_create" in response.json()["detail"] and "别的项目" in response.json()["detail"]
+        with app_client.factory() as db:
+            assert [(a.code, a.project_id) for a in db.query(models.ApiDefinition)] == [("order_create", other)]
+            assert _version_rows(app_client) == [(home, 1, "v1")]
+        assert reloaded == []
+
+    def test_a_failure_during_the_restore_is_a_500_and_leaves_everything_as_it_was(
+            self, app_client, reloaded, capsys, caplog, monkeypatch):
+        """恢复做到一半出错（这里让「移除版本之后新增的用例」那一步当场抛错）：整笔回滚撤销，
+        接口和用例还是回滚前的样子，版本列表里也没有多出「回滚前自动快照」（RISK_BACKLOG DATA-14）"""
+        with app_client.factory() as db:
+            (project_id,) = _projects(db, "本系统")
+            project = db.get(models.Project, project_id)
+            api = _api(db, project, "order_create")
+            _case(db, project, "下单链路", node_api=api)
+            db.commit()
+            api_id = api.id
+        base = _snapshot(app_client.client, project_id, "v1")
+        with app_client.factory() as db:
+            _case(db, db.get(models.Project, project_id), "版本之后新增的用例")
+            db.get(models.ApiDefinition, api_id).description = "版本之后改的"
+            db.commit()
+
+        def blow_up(*_args, **_kwargs):
+            raise RuntimeError("磁盘满了")
+
+        monkeypatch.setattr(crud_versions, "_remove_cases", blow_up)
         response = app_client.client.post(ROLLBACK.format(base["id"]))
 
         assert response.status_code == 500
@@ -477,16 +618,52 @@ class TestRollback:
         assert body["code"] == "rollback_failed" and body["detail"].startswith("回滚失败")
         # 数据库的原始报错不回给前端，堆栈不打到标准输出：细节只进服务端日志，靠请求 ID 对上
         assert response.headers["x-request-id"]
-        assert "UNIQUE" not in response.text and "IntegrityError" not in response.text
+        assert "磁盘满了" not in response.text and "RuntimeError" not in response.text
         printed = capsys.readouterr()
         assert "Traceback" not in printed.out + printed.err
         assert any("回滚到 v1 失败" in record.getMessage() for record in caplog.records)
         with app_client.factory() as db:
-            assert [(a.code, a.project_id) for a in db.query(models.ApiDefinition)] == [("order_create", other)]
-            assert db.query(models.TestCase).count() == 0  # 删了一半的重建已整体撤销，回到回滚前
-            # 已知问题（RISK_BACKLOG DATA-14，留给批次 4）：回滚前自动快照在重建之前就已提交，失败后留在版本列表里
-            assert [v.name for v in db.query(models.ProjectVersion).order_by(models.ProjectVersion.id)] == [
-                "v1", "回滚前自动快照 v1"]
+            assert sorted(c.name for c in db.query(models.TestCase)) == ["下单链路", "版本之后新增的用例"]
+            assert db.get(models.ApiDefinition, api_id).description == "版本之后改的"
+            assert [v.name for v in db.query(models.ProjectVersion).order_by(models.ProjectVersion.id)] == ["v1"]
+        assert reloaded == []
+        assert _op_logs(app_client, "rollback", "project") == []
+
+    def test_a_real_database_error_halfway_through_is_a_500_without_the_raw_message(
+            self, app_client, reloaded, monkeypatch):
+        """真的撞了外键（检查过了之后别的项目才绑上要删的接口，删的时候撞上）：整笔撤销，回 500
+        通用文案——数据库的原文和 SQL 不外泄"""
+        with app_client.factory() as db:
+            home, other = _projects(db, "本系统", "对方系统")
+            _api(db, db.get(models.Project, home), "kept_api")
+            db.commit()
+        base = _snapshot(app_client.client, home, "v1")
+        with app_client.factory() as db:
+            late = _api(db, db.get(models.Project, home), "late_api")
+            db.commit()
+            late_id = late.id
+        restore = crud_versions._restore_cases
+
+        def racing(*args, **kwargs):
+            restore(*args, **kwargs)                               # 检查已经过了、还没开始删
+            session = args[0]
+            _case(session, session.get(models.Project, other), "外部用例",
+                  node_api=session.get(models.ApiDefinition, late_id))
+            session.flush()
+
+        monkeypatch.setattr(crud_versions, "_restore_cases", racing)
+        response = app_client.client.post(ROLLBACK.format(base["id"]))
+
+        assert response.status_code == 500
+        body = response.json()
+        assert body["code"] == "rollback_failed" and body["detail"].startswith("回滚失败")
+        assert response.headers["x-request-id"]
+        for leak in ("FOREIGN KEY", "IntegrityError", "DELETE", "late_api"):
+            assert leak not in response.text
+        with app_client.factory() as db:
+            assert sorted(a.code for a in db.query(models.ApiDefinition)) == ["kept_api", "late_api"]
+            assert db.query(models.TestCase).count() == 0        # 对方那条在同一笔事务里，一起撤销
+            assert _version_rows(app_client) == [(home, 1, "v1")]
         assert reloaded == []
         assert _op_logs(app_client, "rollback", "project") == []
 
