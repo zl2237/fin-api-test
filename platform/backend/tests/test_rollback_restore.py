@@ -391,6 +391,45 @@ class TestGroups:
         assert (rebuilt.name, rebuilt.id != orders.id, w.by_code(db, "order_create").group_id) == (
             "订单", True, rebuilt.id)
 
+    def test_a_child_listed_before_its_parent_in_the_snapshot_is_restored_under_it(self, db):
+        """子分组比父分组先建、后来才挂到父分组下面：快照里子分组排在前面。恢复要先落定上级"""
+        home = w.project(db)
+        pay = w.group(db, models.ApiGroup, home, "支付")             # 先建的
+        orders = w.group(db, models.ApiGroup, home, "订单")           # 后建的
+        pay.parent_id = orders.id
+        db.commit()
+        version = w.snapshot(db, home)
+        assert [g["name"] for g in version.snapshot["api_groups"]] == ["支付", "订单"]
+        pay.parent_id = None                                          # 快照之后挪到了顶层
+        db.commit()
+
+        versions.rollback_project_version(db, home, version, USER)
+
+        assert db.get(models.ApiGroup, pay.id).parent_id == orders.id
+
+    def test_things_added_after_the_snapshot_are_removed_with_what_hangs_off_them(self, db):
+        """快照之后加的一串：带子分组的接口分组、分组里的接口、绑着这个接口的新用例、
+        用例所在的用例分组——一起移除，外键上不卡壳"""
+        home = w.project(db)
+        orders = w.group(db, models.ApiGroup, home, "订单")
+        order = w.api(db, home, "order_create", group=orders)
+        w.case(db, home, "下单链路", apis=(order,))
+        version = w.snapshot(db, home)
+        extra_parent = w.group(db, models.ApiGroup, home, "多出来的")
+        extra_child = w.group(db, models.ApiGroup, home, "它的子分组", parent=extra_parent)
+        refund = w.api(db, home, "refund", group=extra_child)
+        extra_case_group = w.group(db, models.CaseGroup, home, "多余的用例分组")
+        w.case(db, home, "后来加的用例", apis=(refund,), group=extra_case_group)
+        db.commit()
+
+        versions.rollback_project_version(db, home, version, USER)
+
+        assert [g.name for g in w.of_project(db, models.ApiGroup, home)] == ["订单"]
+        assert w.of_project(db, models.CaseGroup, home) == []
+        assert [a.code for a in w.of_project(db, models.ApiDefinition, home)] == ["order_create"]
+        assert w.names(db, models.TestCase, home) == ["下单链路"]
+        assert [n.api_id for n in db.query(models.CaseNodeConfig)] == [order.id]
+
     def test_a_group_is_recognised_by_name_under_the_same_parent_when_its_id_changed(self, db):
         home = w.project(db)
         orders = w.group(db, models.ApiGroup, home, "订单")
@@ -434,6 +473,27 @@ class TestCasesAndNodes:
         assert (w.node_config(db, restored, "n1").id, again.id) == (first_node.id, second_node.id)   # 原来的行
         assert [node["id"] for node in restored.dag_config["nodes"]] == ["n1", "n2"]
 
+    def test_a_node_whose_environment_was_deleted_since_is_restored_unbound(self, db):
+        """节点级的环境绑定指向的环境在快照之后被删了：恢复不出这个绑定（当没绑），回滚本身不能因此失败"""
+        home = w.project(db)
+        test_env = w.env(db, home, "test")
+        node_env = w.env(db, home, "node")
+        order = w.api(db, home, "order_create")
+        kept = w.case(db, home, "链路", apis=(order,), env=test_env)
+        w.node_config(db, kept, "n1").env_id = node_env.id
+        db.commit()
+        version = w.snapshot(db, home)
+        w.node_config(db, kept, "n1").env_id = None            # 快照之后：先解绑，这个环境被删了
+        db.flush()
+        db.delete(node_env)
+        db.commit()
+
+        versions.rollback_project_version(db, home, version, USER)
+
+        restored = _the_case(db, home)
+        assert restored.env_id == test_env.id
+        assert w.node_config(db, restored, "n1").env_id is None
+
     def test_a_case_is_recognised_by_its_name_when_its_id_changed(self, db):
         home = w.project(db)
         order = w.api(db, home, "order_create")
@@ -445,6 +505,25 @@ class TestCasesAndNodes:
 
         assert _the_case(db, home).id == kept.id
         assert w.of_project(db, models.TestCase, home)[0].name == "下单链路"
+
+    def test_a_row_already_claimed_by_id_is_not_claimed_again_by_name(self, db):
+        """快照里的「甲」按 id 认出了现在的一行，而这一行后来改名叫「丙」，和快照里另一个用例同名：
+        同一行不能再被「丙」认一次（否则「甲」的内容被覆盖，「丙」也没有被重建）"""
+        home = w.project(db)
+        first = w.case(db, home, "甲")
+        second = w.case(db, home, "丙")
+        version = w.snapshot(db, home)
+        w.keep_ids_moving(db)                      # 让之后新建的行拿不到「丙」原来的行号
+        w.drop_case(db, second)                    # 快照之后「丙」被删了
+        later = w.case(db, home, "后来加的")
+        first.name = "丙"                          # 「甲」改了名
+        db.commit()
+        first_id, last_id = first.id, later.id
+
+        versions.rollback_project_version(db, home, version, USER)
+
+        restored = {c.name: c.id for c in w.of_project(db, models.TestCase, home)}
+        assert restored == {"甲": first_id, "丙": last_id + 1}       # 「丙」是新建的，「后来加的」被移除
 
     def test_a_case_is_recreated_under_its_former_group(self, db):
         home = w.project(db)
