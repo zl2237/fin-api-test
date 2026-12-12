@@ -14,66 +14,13 @@
 JSON 列——会话随后一旦再 commit（例如紧随其后的 log_operation），占位符就会被
 写进库，密钥当场丢失。需要下发脱敏结果时一律用 masked_environment() 构造副本。
 """
-import re
-from copy import deepcopy
 from typing import Any
 
 from .. import schemas
 
-MASK = "******"
-
-# 环境上承载凭证的五个 JSON 列（与 EnvironmentOut 字段名一致）
-SECRET_FIELDS = ("db_config", "login_config", "notify_config", "common_headers", "cipher_config")
-
-_DB_SECRET_RE = re.compile(r"pass|pwd", re.I)
-# login_config 顶层的 token_jsonpath / auth_header_name 等不是密钥，只拦明确的凭证名
-_LOGIN_TOP_SECRET_RE = re.compile(r"pass|pwd|secret|credential|private[_-]?key|access[_-]?key|api[_-]?key", re.I)
-# login_body 是被测系统登录接口的请求体，键名由对方决定，按常见口令字段名识别
-_LOGIN_BODY_SECRET_RE = re.compile(r"pass|pwd|secret|credential|token", re.I)
-_NOTIFY_TOP_SECRET_RE = re.compile(r"webhook|pass|pwd|secret|credential|token|auth[_-]?code", re.I)
-_NOTIFY_EMAIL_SECRET_RE = re.compile(r"pass|pwd|secret|credential|token|auth[_-]?code|key", re.I)
-_HEADER_SECRET_RE = re.compile(r"auth|cookie|token|secret|credential|sign|key", re.I)
-
-
-def _mask_by_key(value: Any, pattern: re.Pattern[str]) -> Any:
-    """按键名把非空字符串值替换成占位符；返回新容器，不改入参。"""
-    if isinstance(value, dict):
-        return {
-            k: (MASK if isinstance(v, str) and v and pattern.search(str(k)) else _mask_by_key(v, pattern))
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_mask_by_key(v, pattern) for v in value]
-    return value
-
-
-def mask_environment_config(field: str, value: Any) -> Any:
-    """按列的脱敏规则处理一份配置，返回可安全下发的副本。"""
-    if value is None:
-        return None
-    value = deepcopy(value)
-    if field == "db_config":
-        return _mask_by_key(value, _DB_SECRET_RE)
-    if field == "login_config":
-        out = _mask_by_key(value, _LOGIN_TOP_SECRET_RE)
-        if isinstance(out, dict) and "login_body" in out:
-            out["login_body"] = _mask_by_key(out.get("login_body"), _LOGIN_BODY_SECRET_RE)
-        return out
-    if field == "notify_config":
-        out = _mask_by_key(value, _NOTIFY_TOP_SECRET_RE)
-        if isinstance(out, dict) and isinstance(out.get("email"), dict):
-            out["email"] = _mask_by_key(out["email"], _NOTIFY_EMAIL_SECRET_RE)
-        return out
-    if field == "common_headers":
-        return _mask_by_key(value, _HEADER_SECRET_RE)
-    if field == "cipher_config":
-        if isinstance(value, dict):
-            # 公钥不是密钥，原样保留；只遮私钥
-            for pair in value.get("key_pairs") or []:
-                if isinstance(pair, dict) and pair.get("private_key"):
-                    pair["private_key"] = MASK
-        return value
-    return value
+# 哪些字段算密钥、下发时怎么遮，规则在 core/secret_fields.py——落库加密用的是同一份。
+# 这里原样转出去，调用方的导入不用改
+from ..core.secret_fields import MASK, SECRET_FIELDS, mask_environment_config  # noqa: F401
 
 
 def restore_masked(current: Any, incoming: Any) -> Any:

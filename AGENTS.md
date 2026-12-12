@@ -59,6 +59,7 @@ CI 在 Linux + Python 3.12 上跑；本机是 Windows + 3.14 时全绿不代表 
   把上一个版本的库升到最新之后与模型一致。
 - **验密码的接口**（登录、自助改密）：先 `throttle.admit(...)` 记一笔再去验，验对了 `cancel`；别写成「先查限速、
   验完再记」——并发的一批请求会全都先过查这一关。
+- **密钥落库**：承载凭证的 JSON 列用 `EncryptedJSON("列名")`（`core/encrypted_json.py`），哪些键算密钥只在 `core/secret_fields.py` 改——下发脱敏和落库加密共用这一份规则，两边才不会走样。新承载凭证的列要同时加进 `SECRET_FIELDS`
 - **出站请求**：平台对外只走四个出口（HTTP 会话的传输层 `core/http_client.py`、`core/db_client.py`、`core/wecom.py`、邮件 SMTP），都过 `core/outbound.policy`（环回 / 云元数据地址默认不连，可选白名单）。新加出口必须先过策略，不要直接 `requests.get` / 建连接
 - **项目归属**：判断「谁能管这个项目」只走 `auth.can_manage_project` / `require_project_manager`（归属为空时看创建人），界面用 `utils/permissions.ts` 的同名函数决定给不给入口。新加「会伤到整个项目」的操作接在这两个函数上，别再各写一份 `role == "admin"`，也不要不判
 - **登录令牌**：签发只走 `auth.create_token(user)`（令牌里带着账号的令牌版本）。改密码、重置密码、改角色这类「旧会话不该再有效」的地方要涨 `users.token_version`（`crud/users._retire_tokens`）；别在新接口里自己解析令牌内容。

@@ -34,6 +34,13 @@ def _as_optional_str(raw: str) -> str | None:
     return raw.strip() or None
 
 
+def _as_secrets_key(raw: str) -> str:
+    value = raw.strip()
+    if len(value) < 16:
+        raise ConfigError("SECRETS_KEY 至少 16 个字符（建议用 python -c \"import secrets; print(secrets.token_urlsafe(32))\" 生成）")
+    return value
+
+
 def _as_bool(raw: str) -> bool:
     return raw.strip().lower() in _TRUTHY
 
@@ -106,6 +113,7 @@ class Settings:
     allow_multi_worker_unsafe: bool
     outbound_allowed_targets: tuple[str, ...]
     outbound_allow_loopback: bool
+    secrets_key: str
 
     # (字段, 环境变量, 解析, 默认值, 说明)。默认值写在这里，不再散落在各处 `getenv(key, default)` 里
     _FIELDS = (
@@ -148,6 +156,10 @@ class Settings:
          "出站白名单（可选）：逗号分隔的网段或域名，配了之后平台只连这些目标，其余一律拒绝。公开实例应配置"),
         ("outbound_allow_loopback", "OUTBOUND_ALLOW_LOOPBACK", _as_bool, False,
          "被测服务就跑在同一台机器上时放开环回地址（云元数据地址仍然拒绝）"),
+        ("secrets_key", "SECRETS_KEY", _as_secrets_key, "",
+         "环境里密钥落库加密的口令（AES-GCM，至少 16 个字符），生成：python -c \"import secrets; "
+         "print(secrets.token_urlsafe(32))\"。不配则密钥照旧明文落库；配了要保管好——丢了或换了，"
+         "库里已加密的密钥就解不开"),
     )
 
     @classmethod

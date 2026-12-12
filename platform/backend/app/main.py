@@ -30,6 +30,7 @@ from . import crud, models
 from .core import APP_VERSION
 from .core.errors import register_error_handlers
 from .core.settings import settings
+from .core import secret_box
 from .crud import executions as exec_domain
 from .crud.executions import (
     STOPPED_IN_QUEUE,
@@ -257,6 +258,9 @@ async def lifespan(_: FastAPI):
     停机放进 finally：服务期间出异常、或者进程被强制退出（事件循环收尾时取消这个任务），
     也照样停调度器、收尾在途执行——和 on_event 的默认行为一致。不这样做的话，这些场景下
     在途的执行没人收尾，只能等下次启动对账"""
+    if not secret_box.box.enabled:
+        logger.warning("[安全] 没有配置 SECRETS_KEY：环境里的数据库密码、登录口令等仍以明文落库"
+                        "（配置方法见 docs/DEPLOYMENT.md「密钥落库加密」）")
     await run_in_threadpool(on_startup)
     try:
         yield

@@ -28,6 +28,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
+from .core.encrypted_json import EncryptedJSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -100,12 +101,13 @@ class Environment(Base):
     project_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("projects.id"), comment="所属项目ID")
     name: Mapped[str] = mapped_column(String(50), nullable=False, comment="环境名称：dev/test/pre/prod")
     base_url: Mapped[str] = mapped_column(String(500), nullable=False, comment="接口基础地址，如 https://api.example.com")
-    db_config: Mapped[Any] = mapped_column(JSON, default=dict, comment="MySQL 连接配置：{host, port, user, password, database}")
-    login_config: Mapped[Any] = mapped_column(JSON, default=dict, comment="登录配置：{enabled(缺省true=启用，false=免登录跳过), login_path, login_body, token_jsonpath, auth_header_name}")
-    notify_config: Mapped[Any] = mapped_column(JSON, default=dict, comment="通知配置：{wecom_webhook, enable_on_failure, enable_on_success, email:{smtp_host, smtp_port, use_ssl, from_addr, auth_code, recipients[], enable_on_failure, enable_on_success}}")
+    # 五个承载密钥的 JSON 列：写库时密钥值加密、读出来时解开（core/encrypted_json.py，审计 SEC-03）
+    db_config: Mapped[Any] = mapped_column(EncryptedJSON("db_config"), default=dict, comment="MySQL 连接配置：{host, port, user, password, database}")
+    login_config: Mapped[Any] = mapped_column(EncryptedJSON("login_config"), default=dict, comment="登录配置：{enabled(缺省true=启用，false=免登录跳过), login_path, login_body, token_jsonpath, auth_header_name}")
+    notify_config: Mapped[Any] = mapped_column(EncryptedJSON("notify_config"), default=dict, comment="通知配置：{wecom_webhook, enable_on_failure, enable_on_success, email:{smtp_host, smtp_port, use_ssl, from_addr, auth_code, recipients[], enable_on_failure, enable_on_success}}")
     variables: Mapped[Any] = mapped_column(JSON, default=dict, comment="已退役：原业务变量（测试数据来源已统一为数据集变量池，不再注入执行变量池）")
-    common_headers: Mapped[Any] = mapped_column(JSON, default=dict, comment="公共请求头，每个接口请求都会携带")
-    cipher_config: Mapped[dict | None] = mapped_column(JSON, nullable=True,
+    common_headers: Mapped[Any] = mapped_column(EncryptedJSON("common_headers"), default=dict, comment="公共请求头，每个接口请求都会携带")
+    cipher_config: Mapped[dict | None] = mapped_column(EncryptedJSON("cipher_config"), nullable=True,
                         comment="加密配置：{key_pairs:[{name,public_key,private_key}]}——接口级传输加解密密钥库"
                                 "（名称多对，如 customs/cfca；测试/生产密钥分环境录入，禁止共用）")
     timeout: Mapped[int] = mapped_column(Integer, default=15, comment="接口请求超时时间（秒）")

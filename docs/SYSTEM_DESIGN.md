@@ -697,6 +697,12 @@ flowchart TB
 ### 8.6 被测系统的凭证
 
 - 环境配置里的凭证(数据库密码、登录口令、私钥)下发时脱敏
+- 落库加密(`core/secret_box.py`、`core/encrypted_json.py`,审计 SEC-03):环境上承载凭证的五个 JSON 列
+  (`db_config` / `login_config` / `notify_config` / `common_headers` / `cipher_config`)写库时把密钥值
+  用 AES-GCM 加密(密文 `enc:v1:<nonce>:<密文>`),读出来时解开。哪些值算密钥和下发脱敏是同一份规则
+  (`core/secret_fields.py`),挂在列类型上,读写这些列的代码不用改。存量明文照样读得出来,谁下次保存
+  这条环境时自动变成密文;`scripts/encrypt_secrets.py` 可以一次性全转(试运行 / 备份 / 解密 / 从备份恢复)。
+  口令 `SECRETS_KEY` 没配时加密关着;库里已有密文而口令不对时,读出来原样是密文并记错误日志(下发仍是 ******)
 - 「测试登录」(`POST /api/environments/{id}/test-login`)只回一句结论:不回显被测系统的 token 或 Cookie 值。
   此前成功响应里带鉴权头的前 20 个字符,任何登录用户都拿得到(审计 SEC-13)
 
