@@ -1,13 +1,13 @@
 """auth 域：登录安全策略 / 注册 / 自助改密 / 头像校验。
 
 不变量（从 routers/auth.py 下沉）：
-- 登录锁定：连续失败 5 次锁定 15 分钟；锁定期间拒绝登录并提示剩余分钟
+- 登录：密码不对一律 401，不说是用户名还是密码错；不存在的账号也走一遍同样的密码计算。
+  限速不在这里（按来源地址数，在 core/login_throttle.py）
 - 注册：首个用户自动 admin，其余 member；重名拒绝
 - 改密：新密码不得与当前相同；成功清除 must_change_password
 - 头像：base64 data URL（jpeg/png/webp），上限 200KB
 """
 import re
-from datetime import datetime, timedelta
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -15,9 +15,8 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..auth import hash_password, validate_password_strength, verify_password
 
-# 登录安全策略：连续失败 5 次锁定 15 分钟
-LOGIN_MAX_FAILS = 5
-LOGIN_LOCK_MINUTES = 15
+# 不存在的账号也拿它算一遍密码：和「密码错了」花同样的时间，从响应时间上分不出账号存不存在
+DUMMY_PASSWORD_HASH = hash_password("not-a-real-password")
 
 # 头像校验：base64 data URL，支持 jpeg/png/webp，上限 200KB（base64 后约 270KB 字符）
 _AVATAR_DATA_URL_RE = re.compile(r"^data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$")
@@ -33,33 +32,19 @@ def get_user_by_id(db: Session, user_id: int) -> models.User | None:
 
 
 def authenticate_user(db: Session, username: str, password: str) -> models.User:
-    """校验用户名密码。通过返回 user（计数已清零），否则抛 HTTPException。
+    """校验用户名密码。通过返回 user，否则抛 HTTPException（401）。不往库里写任何东西。
 
-    锁定检查在密码校验之前，避免泄露用户是否存在。
+    此前这里是账号级的硬锁定（连续失败 5 次锁 15 分钟、计数不衰减）：任何人对着 admin
+    连错 5 次就能把管理员反复锁在外面，而且只有真实存在的账号才会被锁（403）、不存在的
+    永远 401——账号名可以被枚举出来（审计 SEC-08）。限速改按来源地址数，由路由调用
+    core/login_throttle.py；旧机制留在库里的 failed_count / locked_until 不再读。
     """
     user = get_user_by_username(db, username)
-    if not user:
+    if user is None:
+        verify_password(password, DUMMY_PASSWORD_HASH)
         raise HTTPException(401, "用户名或密码错误")
-
-    if user.locked_until and user.locked_until > datetime.now():
-        remain = int((user.locked_until - datetime.now()).total_seconds() / 60) + 1
-        raise HTTPException(403, f"账号已锁定，请 {remain} 分钟后重试")
-
-    if not user or not verify_password(password, user.password_hash):
-        # 登录失败：累加失败计数，达到阈值则锁定
-        if user:
-            user.failed_count = (user.failed_count or 0) + 1
-            if user.failed_count >= LOGIN_MAX_FAILS:
-                user.locked_until = datetime.now() + timedelta(minutes=LOGIN_LOCK_MINUTES)
-                db.commit()
-                raise HTTPException(403, f"连续登录失败 {LOGIN_MAX_FAILS} 次，账号已锁定 {LOGIN_LOCK_MINUTES} 分钟")
-            db.commit()
+    if not verify_password(password, user.password_hash):
         raise HTTPException(401, "用户名或密码错误")
-
-    # 登录成功：清空失败计数和锁定状态
-    user.failed_count = 0
-    user.locked_until = None
-    db.commit()
     return user
 
 

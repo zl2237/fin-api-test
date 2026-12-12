@@ -1,10 +1,9 @@
 """auth 域函数单测（router 内联 ORM 收敛后的接缝）。
 
 已知事实独立复述自 auth.py 路由现行为：
-- 锁定账号登录 → 403 提示剩余分钟
-- 连续失败 5 次 → 锁定 15 分钟并 403
-- 用户名或密码错误 → 401
-- 登录成功 → 清零 failed_count / locked_until
+- 用户名或密码错误 → 401（不存在的账号也算一遍密码，响应时间上分不出来）；不往库里写任何东西
+- 旧机制留在库里的锁定（failed_count / locked_until）不再拦登录——限速改按来源地址数，
+  在 core/login_throttle.py
 - 注册：重名 400；首个用户 admin，其余 member
 - 改密：与当前密码相同 400；成功清除 must_change_password
 - 头像：非法格式 400；超过 200KB 400
@@ -62,42 +61,49 @@ def _user(**over):
 
 
 class TestAuthenticateUser:
-    def test_locked_account_raises_403_with_remaining_minutes(self):
-        u = _user(locked_until=datetime.now() + timedelta(minutes=10))
+    def test_a_lock_left_by_the_old_mechanism_no_longer_blocks_login(self):
+        """旧实现是账号级的硬锁定（连续错 5 次锁 15 分钟）：库里的 locked_until 还在也不再拦。
+        那套锁定任何人都触发得了——对着 admin 连错 5 次，管理员就被锁在外面（审计 SEC-08）"""
+        u = _user(failed_count=5, locked_until=datetime.now() + timedelta(minutes=10))
         db = FakeDb(first_results=[u])
-        with pytest.raises(HTTPException) as e:
-            auth_domain.authenticate_user(db, "u1", PWD)
-        assert e.value.status_code == 403
-        assert "锁定" in e.value.detail
+        assert auth_domain.authenticate_user(db, "u1", PWD) is u
 
-    def test_wrong_password_401_and_increments_fail_count(self):
+    def test_wrong_password_is_401_and_touches_nothing(self):
+        """失败不再往库里写计数：限速改在 core/login_throttle.py，按来源地址数"""
         u = _user(failed_count=2)
         db = FakeDb(first_results=[u])
+
         with pytest.raises(HTTPException) as e:
             auth_domain.authenticate_user(db, "u1", "wrong-password")
-        assert e.value.status_code == 401
-        assert u.failed_count == 3
 
-    def test_fifth_failure_locks_account(self):
-        u = _user(failed_count=4)
-        db = FakeDb(first_results=[u])
-        with pytest.raises(HTTPException) as e:
-            auth_domain.authenticate_user(db, "u1", "wrong-password")
-        assert e.value.status_code == 403
-        assert u.locked_until is not None and u.locked_until > datetime.now()
+        assert (e.value.status_code, e.value.detail) == (401, "用户名或密码错误")
+        assert u.failed_count == 2 and db.committed == 0
 
-    def test_unknown_user_401_without_commit(self):
+    def test_unknown_user_is_401_and_costs_the_same_as_a_wrong_password(self, monkeypatch):
+        """不存在的账号也走一遍同样的密码计算：不然从响应时间上就看得出账号存不存在"""
+        verified_against = []
+        real_verify = auth_domain.verify_password
+
+        def spy(password, stored):
+            verified_against.append(stored)
+            return real_verify(password, stored)
+
+        monkeypatch.setattr(auth_domain, "verify_password", spy)
         db = FakeDb(first_results=[None])
+
         with pytest.raises(HTTPException) as e:
             auth_domain.authenticate_user(db, "ghost", PWD)
-        assert e.value.status_code == 401
 
-    def test_success_resets_counters(self):
-        u = _user(failed_count=3, locked_until=datetime.now() - timedelta(minutes=1))
+        assert (e.value.status_code, e.value.detail) == (401, "用户名或密码错误")
+        assert verified_against == [auth_domain.DUMMY_PASSWORD_HASH]
+        assert db.committed == 0
+
+    def test_success_writes_nothing(self):
+        u = _user(failed_count=3)
         db = FakeDb(first_results=[u])
-        got = auth_domain.authenticate_user(db, "u1", PWD)
-        assert got is u
-        assert u.failed_count == 0 and u.locked_until is None
+
+        assert auth_domain.authenticate_user(db, "u1", PWD) is u
+        assert db.committed == 0
 
 
 class TestRegisterUser:

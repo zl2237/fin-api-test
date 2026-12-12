@@ -13,9 +13,11 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import auth, models
 from app.auth import PASSWORD_CHANGE_REQUIRED_REASON
+from app.core import login_throttle
 from app.routers import auth as auth_router
 
 PASSWORD = "Passw0rd123"
@@ -62,6 +64,15 @@ def _login(client, username, password=PASSWORD):
     return response.json()
 
 
+def _wrong(client, username, password="wrong-pass1"):
+    return client.post("/api/auth/login", json={"username": username, "password": password})
+
+
+def _elsewhere(app_client, ip="203.0.113.9"):
+    """同一个应用的另一个来源地址（限速按来源地址数）"""
+    return TestClient(app_client.app, client=(ip, 50000))
+
+
 def _bearer(token):
     return {"Authorization": f"Bearer {token}"}
 
@@ -94,48 +105,113 @@ class TestLogin:
         assert (me.status_code, me.json()) == (200, body["user"])
         assert anon.client.get("/api/projects", headers=_bearer(body["token"])).status_code == 200
 
-    def test_success_clears_the_failure_counter_and_an_expired_lock(self, anon):
-        _add_user(anon, "alice", failed_count=3, locked_until=datetime.now() - timedelta(minutes=1))
+    def test_a_lock_left_by_the_old_mechanism_no_longer_blocks_login(self, anon):
+        """旧实现是账号级的硬锁定（连续错 5 次锁 15 分钟）：库里的锁定还没到期也不再拦，
+        这两列不再读、也不再写。那套锁定任何人都触发得了——对着 admin 连错 5 次，
+        管理员就被锁在外面（审计 SEC-08）"""
+        _add_user(anon, "alice", failed_count=9, locked_until=datetime.now() + timedelta(minutes=14))
 
         response = anon.client.post("/api/auth/login", json={"username": "alice", "password": PASSWORD})
 
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
         stored = _stored_user(anon, "alice")
-        assert (stored.failed_count, stored.locked_until) == (0, None)
+        assert stored.failed_count == 9 and stored.locked_until is not None
 
-    @pytest.mark.parametrize("username, password, failures_after", [
-        ("alice", "wrong-pass1", 3), ("ghost", PASSWORD, 2)],
+    @pytest.mark.parametrize("username, password", [
+        ("alice", "wrong-pass1"), ("ghost", PASSWORD)],
         ids=["wrong-password", "unknown-user"])
-    def test_bad_credentials_share_one_message_and_do_not_reveal_which_part_was_wrong(
-            self, anon, username, password, failures_after):
-        _add_user(anon, "alice", failed_count=2)
+    def test_bad_credentials_share_one_message(self, anon, username, password):
+        _add_user(anon, "alice")
 
         response = anon.client.post("/api/auth/login", json={"username": username, "password": password})
 
         assert response.status_code == 401
         assert response.json() == {"detail": "用户名或密码错误"}
-        # 已有账号：失败计数 +1；不存在的账号：什么都不写
-        assert _stored_user(anon, "alice").failed_count == failures_after
 
-    def test_the_fifth_consecutive_failure_locks_the_account_for_fifteen_minutes(self, anon):
-        _add_user(anon, "alice", failed_count=4)
-        just_before = datetime.now()
+    def test_five_failures_from_one_address_lock_that_address_out_of_that_account_only(self, anon):
+        """同一个来源连错 5 次：这个来源暂时登不了这个账号（密码对了也不行）——别的地址照常能登。
+        此前是账号级的硬锁定，任何人对着 admin 连错 5 次就能把管理员锁 15 分钟"""
+        _add_user(anon, "alice")
+        for _ in range(4):
+            assert _wrong(anon.client, "alice").status_code == 401
 
-        response = anon.client.post("/api/auth/login", json={"username": "alice", "password": "wrong-pass1"})
+        fifth = _wrong(anon.client, "alice")
 
-        assert response.status_code == 403
-        assert response.json() == {"detail": "连续登录失败 5 次，账号已锁定 15 分钟"}
-        assert _stored_user(anon, "alice").failed_count == 5
-        assert timedelta(minutes=14) < _stored_user(anon, "alice").locked_until - just_before < timedelta(minutes=16)
+        assert fifth.status_code == 403
+        assert fifth.json() == {"detail": "连续登录失败 5 次，请 15 分钟后再试"}
+        assert fifth.headers["retry-after"] == "900"
+        # 这个来源即使密码对了也登不上；被挡的尝试不记作新的失败
+        blocked = anon.client.post("/api/auth/login", json={"username": "alice", "password": PASSWORD})
+        assert (blocked.status_code, blocked.json()["detail"]) == (403, "连续登录失败 5 次，请 15 分钟后再试")
+        # 大小写、首尾空白不同也算同一个账号
+        assert _wrong(anon.client, " Alice ").status_code == 403
+        # 别的地址照常能登
+        assert _login(_elsewhere(anon), "alice")["user"]["username"] == "alice"
 
-    def test_a_locked_account_is_refused_before_the_password_is_checked(self, anon):
-        _add_user(anon, "alice", failed_count=5, locked_until=datetime.now() + timedelta(minutes=10, seconds=30))
+    def test_an_unknown_username_is_refused_exactly_like_an_existing_one(self, anon):
+        """连错 5 次之后，不存在的账号也回同样的 403：看不出账号存不存在。
+        此前只有真实存在的账号才会被锁（403），不存在的永远 401——账号名可以被枚举出来"""
+        _add_user(anon, "alice")
+        for _ in range(4):
+            assert _wrong(anon.client, "ghost").status_code == 401
 
-        response = anon.client.post("/api/auth/login", json={"username": "alice", "password": PASSWORD})
+        fifth = _wrong(anon.client, "ghost")
 
-        assert response.status_code == 403
-        assert response.json() == {"detail": "账号已锁定，请 11 分钟后重试"}
-        assert _stored_user(anon, "alice").failed_count == 5, "锁定期间的尝试不再累加"
+        assert fifth.status_code == 403
+        assert fifth.json() == {"detail": "连续登录失败 5 次，请 15 分钟后再试"}
+
+    def test_ten_failures_from_one_address_stop_it_for_every_account(self, anon):
+        """同一个地址 15 分钟内失败 10 次（分散在不同账号上也算）：这个地址暂时登不了任何账号"""
+        _add_user(anon, "alice")
+        for index in range(9):
+            assert _wrong(anon.client, f"ghost-{index}").status_code == 401
+
+        tenth = _wrong(anon.client, "ghost-9")
+
+        assert tenth.status_code == 429
+        assert tenth.json() == {"detail": "登录尝试过于频繁，请 15 分钟后再试"}
+        assert tenth.headers["retry-after"] == "900"
+        limited = anon.client.post("/api/auth/login", json={"username": "alice", "password": PASSWORD})
+        assert (limited.status_code, limited.json()["detail"]) == (429, "登录尝试过于频繁，请 15 分钟后再试")
+        assert _login(_elsewhere(anon), "alice")["user"]["username"] == "alice"
+
+    def test_limits_are_counted_per_address(self, anon):
+        _add_user(anon, "alice")
+        elsewhere = _elsewhere(anon)
+        for _ in range(5):
+            assert _wrong(anon.client, "alice").status_code in (401, 403)
+
+        for _ in range(4):
+            assert _wrong(elsewhere, "alice").status_code == 401
+        assert _wrong(elsewhere, "alice").status_code == 403
+        assert _wrong(_elsewhere(anon, "203.0.113.10"), "alice").status_code == 401
+
+    def test_retry_after_shrinks_as_the_window_passes(self, anon, monkeypatch):
+        _add_user(anon, "alice")
+        now = [5000.0]
+        monkeypatch.setattr(login_throttle.throttle, "_clock", lambda: now[0])
+        for index in range(5):
+            now[0] = 5000.0 + index * 60          # 每 60 秒错一次
+            _wrong(anon.client, "alice")
+        now[0] = 5240.0                            # 最早那次失败是 240 秒前：再过 660 秒出窗口
+
+        blocked = anon.client.post("/api/auth/login", json={"username": "alice", "password": PASSWORD})
+
+        assert (blocked.status_code, blocked.headers["retry-after"]) == (403, "660")
+        assert blocked.json() == {"detail": "连续登录失败 5 次，请 11 分钟后再试"}
+
+    def test_failures_age_out_without_a_successful_login(self, anon, monkeypatch):
+        """只算最近 15 分钟的失败：过了窗口自动放行（此前计数不衰减，错满 5 次之后每错一次就再锁 15 分钟）"""
+        _add_user(anon, "alice")
+        now = [5000.0]
+        monkeypatch.setattr(login_throttle.throttle, "_clock", lambda: now[0])
+        for _ in range(5):
+            _wrong(anon.client, "alice")
+        assert _wrong(anon.client, "alice").status_code == 403
+
+        now[0] += 901
+
+        assert _login(anon.client, "alice")["user"]["username"] == "alice"
 
     def test_a_pending_password_change_is_flagged_and_limits_the_token(self, anon):
         _add_user(anon, "bootstrap", must_change_password=True)

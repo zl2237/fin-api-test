@@ -182,12 +182,13 @@ flowchart TB
 | [supervisor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/supervisor.py) / [launch.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/launch.py) | 进程内唯一的有界线程池与等待队列;提交入口 |
 | [cancel.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/cancel.py) | 取消信号的登记表(进程内):终止接口往里记,执行线程读 |
 
-核心基础设施(`core/`,不依赖业务模块;执行链路用到的两个):
+核心基础设施(`core/`,不依赖业务模块;与执行链路、登录有关的三个):
 
 | 模块 | 职责 |
 |---|---|
 | [http_client.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/http_client.py) | 出站 HTTP 客户端:鉴权失效重登、业务码校验;2xx 算成功,`last_status_code` 记着真实状态码 |
 | [json_budget.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/json_budget.py) | 把超大的 JSON 值压到落库上限以内(按数据库实际编码算字节):保留结构和前面的内容,截断处留标记;另有给定宽的文本列用的 clip_text |
+| [login_throttle.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/login_throttle.py) | 登录限速:按来源地址、按「账号 + 来源地址」分别数最近 15 分钟内的失败,状态在进程内存里 |
 
 ### 3.4 服务层(services/)
 
@@ -651,9 +652,14 @@ flowchart TB
 
 ### 8.2 登录安全
 
-参考 [crud/auth.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/crud/auth.py):
-- 登录失败计数,5 次连续失败锁定 15 分钟
-- 统一提示"用户名或密码错误",避免泄露用户是否存在
+参考 [crud/auth.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/crud/auth.py) 与
+[core/login_throttle.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/login_throttle.py):
+- 登录限速按来源地址数,只算最近 15 分钟内的失败:同一个「账号 + 来源地址」失败 5 次,这个地址暂时登不了这个账号(403);
+  同一个来源地址失败 10 次,这个地址暂时登不了任何账号(429)。提示和 `Retry-After` 里带还要等多久
+- 不锁账号:别的地址照常能登,别人连错多少次都锁不到管理员。此前是账号级的硬锁定(连续失败 5 次锁 15 分钟、计数不衰减),
+  任何人对着 admin 连错 5 次就能把管理员反复锁在外面;只有真实存在的账号才会被锁(403),账号名可以被枚举出来
+- 登录失败不往库里写;`users` 表的 `failed_count` / `locked_until` 两列不再读写(保留,待后续迁移清理)
+- 统一提示"用户名或密码错误",避免泄露用户是否存在;不存在的账号也走一遍同样的密码计算,响应时间上分不出来
 - 密码强度:长度 8-64 字符,必须同时包含字母和数字
 - 首次登录强制改密
 
@@ -691,7 +697,7 @@ flowchart TB
 | 执行异步 | execute API 立即返回 running 状态,后台 ThreadPoolExecutor(max_workers=4)执行 |
 | 前端轮询 | 每 2s 轮询 GET /executions/{id},最长 5 分钟 |
 | 密码强度 | 8-64 字符,字母+数字 |
-| 登录锁定 | 5 次连续失败锁 15 分钟 |
+| 登录限速 | 按来源地址数,不锁账号:同一个「账号 + 来源地址」15 分钟内 5 次、同一个来源地址 10 次;只算窗口内的失败 |
 | 环境变量加载 | python-dotenv 从 .env 加载 |
 | OpenAPI 导入 | 跳过 header 参数(由环境配置管理) |
 | 参数导入规则 | query/path/cookie 需有默认值才导入,body 字段全量导入 |

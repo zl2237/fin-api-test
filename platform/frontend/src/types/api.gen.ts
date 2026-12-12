@@ -30,7 +30,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Login */
+        /**
+         * Login
+         * @description 登录。限速按来源地址数（同一个来源登同一个账号 15 分钟内 5 次、整个来源 10 次），
+         *     不锁账号：别人连错多少次都锁不到管理员。来源地址取连接对端的地址，不自己解析转发头
+         */
         post: operations["login_api_auth_login_post"];
         delete?: never;
         options?: never;

@@ -1,12 +1,14 @@
 """鉴权路由：登录 / 注册 / 获取当前用户 / 头像管理
 
-登录锁定策略 / 首管理员规则 / 改密不变量 / 头像校验在 app.crud.auth 域模块；本层只管 HTTP 语义。
+首管理员规则 / 改密不变量 / 头像校验在 app.crud.auth 域模块；登录限速在 core/login_throttle.py；
+本层只管 HTTP 语义。
 """
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
 from ..auth import create_token, get_current_user
+from ..core.login_throttle import LoginLimited, throttle
 from ..core.settings import settings
 from ..crud import auth as auth_domain
 from ..database import get_db
@@ -17,9 +19,29 @@ router = APIRouter(prefix="/api/auth", tags=["鉴权"])
 # 需要临时开放（如新环境初始化首账号）时在 .env 置 REGISTER_ENABLED=1 并重启
 
 
+def _refuse_if_limited(ip: str, username: str) -> None:
+    """这个来源登这个账号失败太多次：窗口空出名额之前不受理（403 / 429，带 Retry-After）"""
+    try:
+        throttle.check(ip, username)
+    except LoginLimited as e:
+        raise HTTPException(e.status_code, e.detail, headers={"Retry-After": str(e.retry_after)})
+
+
 @router.post("/login", response_model=schemas.LoginResponse)
-def login(data: schemas.LoginRequest, db: Session = Depends(get_db)):
-    user = auth_domain.authenticate_user(db, data.username, data.password)
+def login(data: schemas.LoginRequest, request: Request, db: Session = Depends(get_db)):
+    """登录。限速按来源地址数（同一个来源登同一个账号 15 分钟内 5 次、整个来源 10 次），
+    不锁账号：别人连错多少次都锁不到管理员。来源地址取连接对端的地址，不自己解析转发头
+    """
+    ip = request.client.host if request.client else ""
+    _refuse_if_limited(ip, data.username)
+    try:
+        user = auth_domain.authenticate_user(db, data.username, data.password)
+    except HTTPException as e:
+        if e.status_code != 401:
+            raise
+        throttle.record_failure(ip, data.username)
+        _refuse_if_limited(ip, data.username)      # 这次失败刚好用满名额：回限速的提示
+        raise
     token = create_token(user.id, user.username, user.role)
     return schemas.LoginResponse(
         token=token,
