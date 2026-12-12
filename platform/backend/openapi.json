@@ -554,7 +554,7 @@
           "API密钥"
         ],
         "summary": "Delete Key",
-        "description": "吊销密钥：本人自删或管理员删任意；删除即失效。",
+        "description": "吊销密钥：本人自删；项目的创建人、管理员可以删本项目的任何密钥。删除即失效。",
         "operationId": "delete_key_api_api_keys__key_id__delete",
         "security": [
           {
@@ -1578,6 +1578,7 @@
           "项目"
         ],
         "summary": "Delete",
+        "description": "删除项目：只有管理员或项目的创建人能做（此前任何一个成员都能删任何项目）",
         "operationId": "delete_api_projects__project_id__delete",
         "security": [
           {
@@ -2005,6 +2006,7 @@
           "环境"
         ],
         "summary": "Delete",
+        "description": "删除环境：只有管理员或它所属项目的创建人能做（此前任何一个成员都能删任何环境）",
         "operationId": "delete_api_environments__env_id__delete",
         "security": [
           {
@@ -8014,7 +8016,7 @@
           "执行"
         ],
         "summary": "Cleanup Executions",
-        "description": "手动清理指定天数前的执行记录（含步骤和断言），仅管理员可操作。需在 /{exec_id} 之前注册。",
+        "description": "手动清理指定天数前的执行记录（含步骤和断言）。需在 /{exec_id} 之前注册。\n\n不带 project_id：清理所有项目，仅管理员可操作。\n带 project_id：只清理这个项目的记录（按执行记录所属的用例归到项目上），管理员或项目的创建人可操作。",
         "operationId": "cleanup_executions_api_executions_cleanup_delete",
         "security": [
           {
@@ -8030,6 +8032,22 @@
               "type": "integer",
               "default": 30,
               "title": "Days"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
             }
           },
           {
@@ -14582,6 +14600,17 @@
             "type": "integer",
             "title": "Sort Order",
             "default": 0
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "updated_by": {
             "anyOf": [

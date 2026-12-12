@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from .. import crud, models, schemas
-from ..auth import get_current_user
+from ..auth import get_current_user, require_project_manager
 from ..core.errors import ResourceInUseError
 from ..database import get_db
 from ..services import deletion_service
@@ -48,9 +48,11 @@ def update(project_id: int, data: schemas.ProjectUpdate, db: Session = Depends(g
 
 @router.delete("/{project_id}", response_model=schemas.MessageOut)
 def delete(project_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """删除项目：只有管理员或项目的创建人能做（此前任何一个成员都能删任何项目）"""
     obj = crud.get_project(db, project_id)
     if not obj:
         raise HTTPException(404, "项目不存在")
+    require_project_manager(user, obj, "删除项目")
     project_id, project_name = obj.id, obj.name
     try:
         result = deletion_service.delete_project(db, obj)

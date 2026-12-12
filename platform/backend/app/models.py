@@ -79,6 +79,10 @@ class Project(Base):
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=datetime.now, comment="创建时间")
     created_by: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="创建人 user_id")
     updated_by: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="更新人 user_id")
+    # 项目创建人：删除项目 / 环境、管理项目的 API 密钥、清理项目的执行记录，只有管理员或他能做。
+    # 存量项目在迁移里按 created_by 回填；为空时应用按 created_by 兜底
+    owner_id: Mapped[int | None] = mapped_column(Integer, nullable=True,
+                                                 comment="项目创建人 user_id：只有管理员或创建人能删除项目、管理它的 API 密钥和执行记录")
 
     environments: Mapped[list["Environment"]] = relationship("Environment", back_populates="project", cascade="all, delete-orphan")
     api_groups: Mapped[list["ApiGroup"]] = relationship("ApiGroup", back_populates="project", cascade="all, delete-orphan")

@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from .. import crud, models, schemas
-from ..auth import get_current_user
+from ..auth import can_manage_project, get_current_user
 from ..core.db_client import DBClient
 from ..core.errors import ResourceInUseError
 from ..core.exceptions import CipherError
@@ -57,9 +57,13 @@ def update(env_id: int, data: schemas.EnvironmentUpdate, db: Session = Depends(g
 
 @router.delete("/{env_id}", response_model=schemas.MessageOut)
 def delete(env_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """删除环境：只有管理员或它所属项目的创建人能做（此前任何一个成员都能删任何环境）"""
     obj = crud.get_environment(db, env_id)
     if not obj:
         raise HTTPException(404, "环境不存在")
+    project = crud.get_project(db, obj.project_id) if obj.project_id else None
+    if not can_manage_project(user, project):
+        raise HTTPException(403, "只有管理员或项目的创建人能删除环境")
     env_id, env_name = obj.id, obj.name
     try:
         # 定时任务、历史执行记录的外键、用例级绑定在同一个事务里处理。

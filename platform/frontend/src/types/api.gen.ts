@@ -186,7 +186,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Key
-         * @description 吊销密钥：本人自删或管理员删任意；删除即失效。
+         * @description 吊销密钥：本人自删；项目的创建人、管理员可以删本项目的任何密钥。删除即失效。
          */
         delete: operations["delete_key_api_api_keys__key_id__delete"];
         options?: never;
@@ -357,7 +357,10 @@ export interface paths {
         /** Update */
         put: operations["update_api_projects__project_id__put"];
         post?: never;
-        /** Delete */
+        /**
+         * Delete
+         * @description 删除项目：只有管理员或项目的创建人能做（此前任何一个成员都能删任何项目）
+         */
         delete: operations["delete_api_projects__project_id__delete"];
         options?: never;
         head?: never;
@@ -411,7 +414,10 @@ export interface paths {
         /** Update */
         put: operations["update_api_environments__env_id__put"];
         post?: never;
-        /** Delete */
+        /**
+         * Delete
+         * @description 删除环境：只有管理员或它所属项目的创建人能做（此前任何一个成员都能删任何环境）
+         */
         delete: operations["delete_api_environments__env_id__delete"];
         options?: never;
         head?: never;
@@ -1687,7 +1693,10 @@ export interface paths {
         post?: never;
         /**
          * Cleanup Executions
-         * @description 手动清理指定天数前的执行记录（含步骤和断言），仅管理员可操作。需在 /{exec_id} 之前注册。
+         * @description 手动清理指定天数前的执行记录（含步骤和断言）。需在 /{exec_id} 之前注册。
+         *
+         *     不带 project_id：清理所有项目，仅管理员可操作。
+         *     带 project_id：只清理这个项目的记录（按执行记录所属的用例归到项目上），管理员或项目的创建人可操作。
          */
         delete: operations["cleanup_executions_api_executions_cleanup_delete"];
         options?: never;
@@ -3922,6 +3931,8 @@ export interface components {
              * @default 0
              */
             sort_order: number;
+            /** Owner Id */
+            owner_id?: number | null;
             /** Updated By */
             updated_by?: number | null;
             /** Updated By Name */
@@ -8340,6 +8351,7 @@ export interface operations {
         parameters: {
             query?: {
                 days?: number;
+                project_id?: number | null;
             };
             header?: {
                 "X-API-Key"?: string | null;

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from .. import crud, models, schemas
-from ..auth import get_current_user
+from ..auth import get_current_user, require_project_manager
 from ..crud import executions as exec_domain
 from ..database import get_db
 from ..services.execution_launcher import (
@@ -169,14 +169,25 @@ def execution_stats(days: int = 7, project_id: int | None = None,
 
 
 @router.delete("/executions/cleanup", response_model=schemas.CleanupResultOut)
-def cleanup_executions(days: int = 30, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
-    """手动清理指定天数前的执行记录（含步骤和断言），仅管理员可操作。需在 /{exec_id} 之前注册。"""
-    if user.role != "admin":
-        raise HTTPException(403, "需要管理员权限")
+def cleanup_executions(days: int = 30, project_id: int | None = None, db: Session = Depends(get_db),
+                       user: models.User = Depends(get_current_user)):
+    """手动清理指定天数前的执行记录（含步骤和断言）。需在 /{exec_id} 之前注册。
+
+    不带 project_id：清理所有项目，仅管理员可操作。
+    带 project_id：只清理这个项目的记录（按执行记录所属的用例归到项目上），管理员或项目的创建人可操作。
+    """
+    if project_id is None:
+        if user.role != "admin":
+            raise HTTPException(403, "需要管理员权限")
+    else:
+        project = crud.get_project(db, project_id)
+        if project is None:
+            raise HTTPException(404, "项目不存在")
+        require_project_manager(user, project, "清理这个项目的执行记录")
     if days < 1:
         raise HTTPException(400, "天数必须大于 0")
     cutoff = datetime.now() - timedelta(days=days)
-    count = exec_domain.cleanup_old_records(db, cutoff)
+    count = exec_domain.cleanup_old_records(db, cutoff, project_id=project_id)
     return {"message": f"已清理 {count} 条 {days} 天前的执行记录", "deleted": count, "days": days}
 
 

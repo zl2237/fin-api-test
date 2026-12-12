@@ -242,3 +242,21 @@ def get_optional_user(
     if user is None or not _is_current(payload, user):
         return None
     return user
+
+
+# ============ 项目归属（两档权限的第一档） ============
+# 此前授权只有「登录 / 管理员」两级：任何一个成员都能删任何项目、任何环境（审计 SEC-04）。
+# 现在「会伤到整个项目」的事只有管理员和项目的创建人能做，其它操作所有成员不变
+def project_owner_id(project: models.Project) -> int | None:
+    """项目的创建人：以 owner_id 为准。它为空（迁移之后、重启之前旧代码建的项目）时退回看 created_by"""
+    return project.owner_id or project.created_by
+
+
+def can_manage_project(user: models.User, project: models.Project | None) -> bool:
+    """管理员，或这个项目的创建人。项目不存在（环境没有归属项目）时只有管理员"""
+    return user.role == "admin" or (project is not None and project_owner_id(project) == user.id)
+
+
+def require_project_manager(user: models.User, project: models.Project | None, action: str) -> None:
+    if not can_manage_project(user, project):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"只有管理员或项目的创建人能{action}")

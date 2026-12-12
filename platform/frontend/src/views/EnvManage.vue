@@ -107,7 +107,9 @@
               <el-tooltip content="复制" placement="top">
                 <el-button link type="primary" size="small" :icon="CopyDocument" @click="onCopy(row)" />
               </el-tooltip>
-              <el-tooltip content="删除" placement="top">
+              <!-- 删除环境：只有管理员或它所属项目的创建人（后端同口径） -->
+              <el-tooltip v-if="canManageProject(store.projects.find((p) => p.id === row.project_id))"
+                          content="删除" placement="top">
                 <el-button link type="danger" size="small" :icon="Delete" @click="onRemove(row)" />
               </el-tooltip>
             </template>
@@ -141,6 +143,7 @@ import { useClientSort } from '@/composables/useClientSort'
 import EmptyState from '@/components/EmptyState.vue'
 import EnvBadge from '@/components/EnvBadge.vue'
 import { envTone } from '@/utils/envTone'
+import { canManageProject } from '@/utils/permissions'
 
 const store = useAppStore()
 const router = useRouter()

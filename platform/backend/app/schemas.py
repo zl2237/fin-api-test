@@ -195,6 +195,8 @@ class ProjectOut(ORMBase, AuditMixin):
     name: str
     description: str | None = None
     sort_order: int = 0
+    # 项目创建人：删除项目 / 环境、管理本项目的 API 密钥和执行记录，只有管理员或他能做
+    owner_id: int | None = None
     updated_by: int | None = None
     updated_by_name: str | None = None
 

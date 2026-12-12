@@ -59,6 +59,7 @@ CI 在 Linux + Python 3.12 上跑；本机是 Windows + 3.14 时全绿不代表 
   把上一个版本的库升到最新之后与模型一致。
 - **验密码的接口**（登录、自助改密）：先 `throttle.admit(...)` 记一笔再去验，验对了 `cancel`；别写成「先查限速、
   验完再记」——并发的一批请求会全都先过查这一关。
+- **项目归属**：判断「谁能管这个项目」只走 `auth.can_manage_project` / `require_project_manager`（归属为空时看创建人），界面用 `utils/permissions.ts` 的同名函数决定给不给入口。新加「会伤到整个项目」的操作接在这两个函数上，别再各写一份 `role == "admin"`，也不要不判
 - **登录令牌**：签发只走 `auth.create_token(user)`（令牌里带着账号的令牌版本）。改密码、重置密码、改角色这类「旧会话不该再有效」的地方要涨 `users.token_version`（`crud/users._retire_tokens`）；别在新接口里自己解析令牌内容。
 - **上传文件**：类型只由 `services/file_helpers.content_type_for` 按扩展名定，别信客户端声明的 Content-Type；能预览的只有位图图片和 PDF，往 `IMAGE_TYPES` / `CONTENT_TYPES` 里加类型前先想清楚它能不能带脚本。
 - **依赖**：`app/` 直接 import 的第三方包必须写进 `requirements.txt`；不 import 仓库外的任何本地模块。

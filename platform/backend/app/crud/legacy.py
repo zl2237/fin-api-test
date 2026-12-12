@@ -136,7 +136,8 @@ def log_operation(
 
 # ============ Project ============
 def create_project(db: Session, data: schemas.ProjectCreate, user_id: int | None = None) -> models.Project:
-    obj = models.Project(name=data.name, description=data.description, created_by=user_id, updated_by=user_id)
+    obj = models.Project(name=data.name, description=data.description, created_by=user_id, updated_by=user_id,
+                        owner_id=user_id)          # 新建的项目归创建人
     db.add(obj)
     db.commit()
     db.refresh(obj)

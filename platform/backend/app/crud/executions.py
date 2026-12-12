@@ -109,11 +109,16 @@ def unfinished_executions(db: Session, *, case_ids: Sequence[int] = (),
             .all())
 
 
-def cleanup_old_records(db: Session, cutoff: datetime) -> int:
-    """删除 started_at 早于 cutoff 的执行记录（Step/Assertion 级联），返回删除数"""
-    old_execs = db.query(models.ExecutionRecord).filter(
-        models.ExecutionRecord.started_at < cutoff
-    ).all()
+def cleanup_old_records(db: Session, cutoff: datetime, project_id: int | None = None) -> int:
+    """删除 started_at 早于 cutoff 的执行记录（Step/Assertion 级联），返回删除数。
+
+    给了 project_id 只删这个项目的：执行记录靠它所属的用例归到项目上，用例已经没了的记录不算在内
+    """
+    query = db.query(models.ExecutionRecord).filter(models.ExecutionRecord.started_at < cutoff)
+    if project_id is not None:
+        own_cases = db.query(models.TestCase.id).filter(models.TestCase.project_id == project_id)
+        query = query.filter(models.ExecutionRecord.case_id.in_(own_cases))
+    old_execs = query.all()
     for exec_obj in old_execs:
         db.delete(exec_obj)
     db.commit()

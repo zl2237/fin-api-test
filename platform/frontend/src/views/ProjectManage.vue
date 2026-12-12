@@ -90,7 +90,8 @@
               <el-tooltip content="编辑" placement="top">
                 <el-button link type="primary" size="small" :icon="EditPen" @click="onEdit(row)" />
               </el-tooltip>
-              <el-tooltip content="删除" placement="top">
+              <!-- 删除项目：只有管理员或项目的创建人（后端同口径） -->
+              <el-tooltip v-if="canManageProject(row)" content="删除" placement="top">
                 <el-button link type="danger" size="small" :icon="Delete" @click="onRemove(row)" />
               </el-tooltip>
             </template>
@@ -136,6 +137,7 @@ import { Rank, WarningFilled, Flag, EditPen, Delete } from '@element-plus/icons-
 import { projectApi, userApi, type Project, type SimpleUser } from '@/api'
 import { useAppStore } from '@/stores'
 import { formatTime, formatRelativeTime } from '@/utils/format'
+import { canManageProject } from '@/utils/permissions'
 
 // ===== 首字徽章：固定品牌色板 + 名字 hash 取色（同名恒色，切换/刷新不跳变） =====
 const AVATAR_PALETTE = ['#0f7285', '#3d6fb5', '#b57f2a', '#7a5fb5', '#b5475f', '#3f8a5f']

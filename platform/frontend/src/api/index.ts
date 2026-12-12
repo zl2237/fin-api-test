@@ -801,7 +801,8 @@ export const execApi = {
   // 报告导出（后端组装：csv=Excel 兼容 BOM+CRLF；html=自包含单文件报告）
   exportReport: (id: number, format: 'csv' | 'html') =>
     http.get<Blob>(`/reports/executions/${id}/export`, { responseType: 'blob', params: { format } }).then((r) => r.data),
-  cleanup: (days: number) => http.delete<{ message: string; deleted: number; days: number }>('/executions/cleanup', { params: { days } }).then((r) => r.data),
+  // 带 projectId 只清理这个项目（项目的创建人也能做）；不带是全部项目，仅管理员
+  cleanup: (days: number, projectId?: number) => http.delete<{ message: string; deleted: number; days: number }>('/executions/cleanup', { params: { days, project_id: projectId } }).then((r) => r.data),
   // 报告页节点重放：bodyOverride 为编辑后的请求体（null=用原快照重发一次）。
   // 断点续跑配套：同口径跑断言与提取，passed=断言全过且请求成功（通过时后端打 replay_passed_at）
   replayStep: (stepId: number, bodyOverride: unknown) =>

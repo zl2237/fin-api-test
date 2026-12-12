@@ -1,0 +1,101 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { createApp } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+
+/**
+ * 项目管理页的删除入口（审计 SEC-04）：此前任何一个成员都能删任何项目。现在只有管理员或
+ * 项目的创建人看得到删除按钮——后端同样会拦（403），这里只是不给人一个点了就失败的按钮。
+ */
+
+// 真实挂载整页视图 + Element Plus 全量注册，首个用例独自承担冷启动的依赖图转换：整文件放宽
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
+
+vi.mock('@/api', () => ({
+  projectApi: { list: vi.fn() },
+  userApi: { simple: vi.fn() },
+  getToken: vi.fn(), setToken: vi.fn(), clearToken: vi.fn(),
+}))
+
+import { projectApi, userApi } from '@/api'
+
+const NOW = '2026-12-12 10:00:00'
+const row = (id: number, name: string, owner_id: number | null) => ({
+  id, name, description: null, sort_order: 0, owner_id, created_by: owner_id, created_by_name: 'someone',
+  updated_by: null, updated_by_name: null, created_at: NOW,
+})
+const PROJECTS = [
+  row(1, '我建的', 2),
+  row(2, '别人建的', 3),
+  { ...row(3, '没记归属、是我建的', null), created_by: 2 },      // 归属为空时看创建人
+]
+
+async function waitFor(cond: () => boolean, ms = 10_000) {
+  const t0 = Date.now()
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error('waitFor 超时：条件未在时限内成立')
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}
+
+let app: ReturnType<typeof createApp> | null = null
+
+async function mountAs(role: 'admin' | 'member') {
+  vi.mocked(projectApi.list).mockResolvedValue(PROJECTS as never)
+  vi.mocked(userApi.simple).mockResolvedValue([] as never)
+  const { default: ProjectManage } = await import('../ProjectManage.vue')
+  const ElementPlus = (await import('element-plus')).default
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const { useAppStore } = await import('@/stores')
+  const store = useAppStore()
+  store.user = { id: 2, username: 'me', name: '我', role, must_change_password: false } as never
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/:pathMatch(.*)*', component: { render: () => null } }],
+  })
+  await router.push('/projects')
+  await router.isReady()
+  app = createApp(ProjectManage as never)
+  app.use(pinia)
+  app.use(router)
+  app.use(ElementPlus)
+  const div = document.createElement('div')
+  document.body.appendChild(div)
+  app.mount(div)
+  await waitFor(() => div.querySelectorAll('.el-table__body tr').length === PROJECTS.length)
+  return { div }
+}
+
+function deleteButtons(div: HTMLElement) {
+  return [...div.querySelectorAll<HTMLElement>('.el-table__body tr')].map(
+    (tableRow) => tableRow.querySelectorAll('.el-button--danger').length)
+}
+
+beforeEach(() => {
+  ;(global as any).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  if (!window.matchMedia) {
+    ;(window as any).matchMedia = (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })
+  }
+  vi.clearAllMocks()
+})
+
+afterEach(() => {
+  app?.unmount()
+  app = null
+  document.body.innerHTML = ''
+})
+
+describe('项目管理页的删除入口', () => {
+  it('普通成员：只有自己建的项目的删除按钮', async () => {
+    const { div } = await mountAs('member')
+
+    expect(deleteButtons(div)).toEqual([1, 0, 1])
+  })
+
+  it('管理员：每个项目都有删除按钮', async () => {
+    const { div } = await mountAs('admin')
+
+    expect(deleteButtons(div)).toEqual([1, 1, 1])
+  })
+})
