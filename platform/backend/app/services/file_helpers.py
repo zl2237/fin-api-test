@@ -5,6 +5,7 @@
 import hashlib
 import logging
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -49,6 +50,9 @@ CONTENT_TYPES: dict[str, str] = {
 REFUSED_EXTENSIONS = {".html", ".htm", ".xhtml", ".shtml", ".svg", ".svgz", ".mht", ".mhtml"}
 
 OCTET_STREAM = "application/octet-stream"
+
+# 像是个 MIME 类型的声明才采信：type/subtype，各一段
+_MIME_TYPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$")
 
 # 预览支持的 MIME 类型：位图图片和 PDF。SVG 不在内（只下载）
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp"}
@@ -96,12 +100,31 @@ def resolve_physical_path(storage_path: str) -> Path:
     return backend_dir / UPLOAD_ROOT / rel
 
 
-def content_type_for(name: str) -> str:
-    """按文件名的扩展名定类型（只看最后一个扩展名，不分大小写）。网页、SVG 一类抛 UnsupportedFileType"""
+def content_type_for(name: str, declared: str = "") -> str:
+    """按文件名的扩展名定类型（只看最后一个扩展名，不分大小写）。网页、SVG 一类抛 UnsupportedFileType。
+
+    名单之外的扩展名沿用客户端声明的类型：这些多是平台不认识的业务格式（.ofd、.mp4……），
+    执行时要原样发给被测系统，一律按二进制流发就改变了被测系统看到的东西。声明只在像是个
+    MIME 类型、而且不是网页 / 图片 / PDF 这几类时才采信：能预览的只认名单，能带脚本的不认
+    声明。没有声明、声明得不像，才按二进制流存"""
     extension = Path((name or "").strip()).suffix.lower()
     if extension in REFUSED_EXTENSIONS:
         raise UnsupportedFileType(extension)
-    return CONTENT_TYPES.get(extension, OCTET_STREAM)
+    if extension in CONTENT_TYPES:
+        return CONTENT_TYPES[extension]
+    declared = (declared or "").strip().lower()
+    if _MIME_TYPE_RE.fullmatch(declared) and not _is_active_or_previewable(declared):
+        return declared
+    return OCTET_STREAM
+
+
+def _is_active_or_previewable(content_type: str) -> bool:
+    """网页一类、SVG（都是能带脚本的文档），以及位图图片和 PDF（能预览的只认名单）"""
+    return (content_type.startswith("image/") or content_type in _WEB_PAGE_TYPES
+            or content_type == PDF_TYPE)
+
+
+_WEB_PAGE_TYPES = {"text/html", "application/xhtml+xml"}
 
 
 def digest_and_size(source: BinaryIO, max_bytes: int | None = None) -> tuple[str, int]:
@@ -130,6 +153,9 @@ def store_physical_file(source: BinaryIO, physical: Path) -> None:
     try:
         with os.fdopen(handle, "wb") as target:
             shutil.copyfileobj(source, target, _CHUNK)
+            # 先落到磁盘上再替换：记录提交之后掉电，文件不能是空的（记录指向的内容地址不会再重写）
+            target.flush()
+            os.fsync(target.fileno())
         # mkstemp 建的文件只有属主可读：改回和此前 write_bytes 留下的权限一样
         os.chmod(temporary, 0o644)
         try:

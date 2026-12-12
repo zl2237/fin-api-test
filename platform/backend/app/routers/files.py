@@ -57,7 +57,7 @@ def upload_file(
     """
     original_name = (file.filename or "").strip() or "unnamed"
     try:
-        content_type = _content_type_for(original_name)
+        content_type = _content_type_for(original_name, file.content_type or "")
     except UnsupportedFileType as e:
         raise HTTPException(400, f"不支持上传网页或 SVG 文件（{e.extension}）")
 

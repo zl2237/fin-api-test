@@ -174,3 +174,18 @@ class TestTheRealApp:
         (middleware,) = [item for item in app.user_middleware if item.cls is BodySizeLimit]
 
         assert middleware.kwargs["max_bytes"] == (settings.max_upload_size_mb + 1) * MB
+
+    def test_an_oversized_body_gets_413_through_the_whole_middleware_stack(self, app_client, monkeypatch):
+        """真实应用里叠着好几个中间件，行为要在真实的栈上验：BodySizeLimit 被套在
+        BaseHTTPMiddleware 外面时，超限异常穿过它的任务组会被包成 ExceptionGroup，
+        FastAPI 只当是「解析请求体出错」回 400，提示是一句英文"""
+        app_client.client.get("/api/nothing-here")      # 让中间件栈先建起来（不碰数据库）
+        stack = app_client.app.middleware_stack
+        while stack is not None and not isinstance(stack, BodySizeLimit):
+            stack = getattr(stack, "app", None)
+        assert isinstance(stack, BodySizeLimit)
+        monkeypatch.setattr(stack, "max_bytes", LIMIT)
+
+        response = app_client.client.post("/api/auth/login", json={"username": "alice", "password": "x" * 3000})
+
+        assert (response.status_code, response.json()) == (413, {"detail": "请求体过大（上限 2500 字节）"})

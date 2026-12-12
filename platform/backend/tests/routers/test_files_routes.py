@@ -249,6 +249,7 @@ class TestUpload:
             ("notes.bin", "image/png", "application/octet-stream"),
             ("data.csv", "application/vnd.ms-excel", "text/csv"),
             ("payload", "image/png", "application/octet-stream"),
+            ("clip.mp4", "video/mp4", "video/mp4"),            # 名单之外的业务格式：沿用声明的类型
         ]
         for name, declared, expected in cases:
             body = _upload(app_client.client, project_id, content=name.encode(), name=name,

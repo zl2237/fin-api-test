@@ -126,7 +126,7 @@ class Settings:
          "初始管理员 admin 的口令：仅在库中没有任何用户时生效；不设则随机生成并打印一次"),
         ("register_enabled", "REGISTER_ENABLED", _as_bool, False, "是否开放自助注册"),
         ("upload_root", "UPLOAD_ROOT", _as_str, "uploads", "上传文件的根目录（相对 backend 目录或绝对路径）"),
-        ("max_upload_size_mb", "MAX_UPLOAD_SIZE_MB", _as_int, 50, "单个上传文件的大小上限（MB）"),
+        ("max_upload_size_mb", "MAX_UPLOAD_SIZE_MB", _as_positive_int, 50, "单个上传文件的大小上限（MB，须 ≥ 1）"),
         ("token_cache_ttl_seconds", "TOKEN_CACHE_TTL_SECONDS", _as_non_negative_int, 1800,
          "环境共享登录态（被测系统的 token）在平台内的存活秒数，过了重新登录；0 表示不过期"),
         ("log_format", "LOG_FORMAT", _as_log_format, "text", "日志格式：text / json"),

@@ -99,6 +99,23 @@ class TestContentTypeFor:
 
         assert caught.value.extension == Path(name).suffix.lower()
 
+    @pytest.mark.parametrize("name, declared, expected", [
+        ("clip.mp4", "video/mp4", "video/mp4"),
+        ("报关单.ofd", "application/x-ofd", "application/x-ofd"),
+        ("payload", "Application/X-Payload", "application/x-payload"),
+        ("a.bin", "not a mime", "application/octet-stream"),          # 声明得不像 MIME 类型
+        ("a.bin", "image/png", "application/octet-stream"),           # 能预览的那几种只认名单
+        ("a.bin", "image/svg+xml", "application/octet-stream"),
+        ("a.bin", "text/html", "application/octet-stream"),         # 能带脚本的文档不认声明
+    ])
+    def test_unknown_extensions_keep_a_sensible_declared_type(self, name, declared, expected):
+        """名单之外的多是平台不认识的业务格式，执行时原样发给被测系统：沿用声明的类型"""
+        assert content_type_for(name, declared) == expected
+
+    def test_the_declared_type_cannot_get_a_refused_file_in(self):
+        with pytest.raises(UnsupportedFileType):
+            content_type_for("page.html", "text/plain")
+
     def test_nothing_that_can_carry_script_is_a_previewable_type(self):
         assert not REFUSED_EXTENSIONS & CONTENT_TYPES.keys()
         assert "image/svg+xml" not in IMAGE_TYPES

@@ -88,6 +88,15 @@ class TestParsing:
             Settings.from_env(_complete(TOKEN_CACHE_TTL_SECONDS="-1"))
         assert "TOKEN_CACHE_TTL_SECONDS" in str(exc.value)
 
+    @pytest.mark.parametrize("name", ["MAX_UPLOAD_SIZE_MB"])
+    def test_a_non_positive_upload_limit_is_refused_with_a_message(self, name):
+        """配成 0 或负数：启动时用中文提示拦下。此前它能通过配置校验，服务在装配请求体上限时
+        才因为上限不大于 0 起不来，日志里只有一句英文异常"""
+        for raw in ("0", "-5", "abc"):
+            with pytest.raises(ConfigError) as exc:
+                Settings.from_env(_complete(**{name: raw}))
+            assert name in str(exc.value), raw
+
     def test_multi_worker_deployment_is_visible(self):
         assert Settings.from_env(_complete(WEB_CONCURRENCY="4")).single_worker is False
 
