@@ -80,7 +80,7 @@ class TestRequirePasswordChanged:
 class TestGetCurrentUserEnforcement:
     def test_jwt_blocked_until_password_changed(self, db):
         user = _add_user(db)
-        cred = HTTPAuthorizationCredentials(scheme="Bearer", credentials=auth.create_token(user.id, user.username, user.role))
+        cred = HTTPAuthorizationCredentials(scheme="Bearer", credentials=auth.create_token(user))
         with pytest.raises(HTTPException) as exc:
             auth.get_current_user(cred=cred, x_api_key=None, db=db, request=_Req("/api/projects"))
         assert exc.value.status_code == 403
@@ -91,7 +91,7 @@ class TestGetCurrentUserEnforcement:
         user = _add_user(db)
         user.must_change_password = False
         db.commit()
-        cred = HTTPAuthorizationCredentials(scheme="Bearer", credentials=auth.create_token(user.id, user.username, user.role))
+        cred = HTTPAuthorizationCredentials(scheme="Bearer", credentials=auth.create_token(user))
         assert auth.get_current_user(cred=cred, x_api_key=None, db=db, request=_Req("/api/projects")).id == user.id
 
     def test_api_key_channel_blocked_too(self, db):

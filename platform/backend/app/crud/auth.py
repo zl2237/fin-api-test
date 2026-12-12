@@ -4,7 +4,8 @@
 - 登录：密码不对一律 401，不说是用户名还是密码错；不存在的账号也走一遍同样的密码计算。
   限速不在这里（按来源地址数，在 core/login_throttle.py）
 - 注册：首个用户自动 admin，其余 member；重名拒绝
-- 改密：新密码不得与当前相同；成功清除 must_change_password
+- 改密：要验当前密码（强制改密除外）；新密码不得与当前相同；成功清除 must_change_password、
+  令牌版本加一（此前签发的令牌全部作废，校验在 app/auth.py）
 - 头像：base64 data URL（jpeg/png/webp），上限 200KB
 """
 import re
@@ -68,15 +69,28 @@ def register_user(db: Session, data) -> models.User:
     return user
 
 
-def change_password(db: Session, user: models.User, new_password: str) -> None:
-    """自助修改密码：强度校验 + 不得与当前相同；成功清除 must_change_password。"""
+def change_password(db: Session, user: models.User, new_password: str,
+                    current_password: str | None = None) -> None:
+    """自助修改密码：验当前密码 + 强度校验 + 不得与当前相同。
+
+    要验当前密码是防「拿走会话的人把密码改掉、把账号占为己有」（审计 SEC-07：此前只填新密码
+    就能改）。强制改密（must_change_password）的除外——刚用初始密码登录，已经验证过身份。
+    成功后清除 must_change_password、令牌版本加一：这个账号此前签发的令牌全部作废，
+    调用方要给用户签一个新的。
+    """
     ok, msg = validate_password_strength(new_password)
     if not ok:
         raise HTTPException(400, msg)
+    if not user.must_change_password:
+        if not current_password:
+            raise HTTPException(400, "请输入当前密码")
+        if not verify_password(current_password, user.password_hash):
+            raise HTTPException(400, "当前密码不正确")
     if verify_password(new_password, user.password_hash):
         raise HTTPException(400, "新密码不能与当前密码相同")
     user.password_hash = hash_password(new_password)
     user.must_change_password = False
+    user.token_version = (user.token_version or 0) + 1
     db.commit()
 
 

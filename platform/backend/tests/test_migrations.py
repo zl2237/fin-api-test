@@ -27,8 +27,11 @@ from sqlalchemy import inspect
 from app import database, models
 
 BACKEND = Path(__file__).resolve().parents[1]
-# 最新迁移加的这一列必须可空：发版那一刻旧代码还在往执行记录里写不带这一列的行，回滚时更是
+# 批次 3b 加的这一列必须可空：发版那一刻旧代码还在往执行记录里写不带这一列的行，回滚时更是
 PLAN_RUN_ID = ("plan_run_id", True)
+# 最新迁移加的这一列带服务端默认值（NOT NULL + DEFAULT 0）：旧代码（发版那一刻还在跑、重启之前）
+# 新建用户时不写这一列——没有默认值的话那一笔插入直接报错
+TOKEN_VERSION_DEFAULT = "0"
 
 
 def _structure(engine):
@@ -91,3 +94,5 @@ class TestMigrationIncrement:
         upgraded = _structure(self.engine)
         assert upgraded == model
         assert PLAN_RUN_ID in upgraded[1]["execution_records"]  # 可空：向前兼容，旧代码不写这一列
+        token_version = next(c for c in inspect(self.engine).get_columns("users") if c["name"] == "token_version")
+        assert (token_version["nullable"], str(token_version["default"])) == (False, TOKEN_VERSION_DEFAULT)

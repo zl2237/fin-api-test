@@ -646,7 +646,9 @@ flowchart TB
 
 参考 [auth.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/auth.py):
 - 密码哈希:`pbkdf2_hmac("sha256")` + 随机 salt
-- Token:自定义 HMAC-SHA256 签名,包含 `exp` 过期时间(7 天)
+- Token:自定义 HMAC-SHA256 签名,包含 `exp` 过期时间(7 天)和签发时的令牌版本 `ver`。改密码 / 重置密码 / 改角色时
+  账号的令牌版本加一(`users.token_version`),此前签发的令牌立刻失效(校验在 `get_current_user`);
+  发版之前签发、没有版本的令牌按 0 算,发版后不用重新登录
 - FastAPI 依赖注入:从 Bearer token 解析用户,缺失/过期/无效统一抛 401
 - `JWT_SECRET_KEY` 必须通过环境变量设置,未设置则启动失败
 
@@ -660,6 +662,8 @@ flowchart TB
   任何人对着 admin 连错 5 次就能把管理员反复锁在外面;只有真实存在的账号才会被锁(403),账号名可以被枚举出来
 - 登录失败不往库里写;`users` 表的 `failed_count` / `locked_until` 两列不再读写(保留,待后续迁移清理)
 - 统一提示"用户名或密码错误",避免泄露用户是否存在;不存在的账号也走一遍同样的密码计算,响应时间上分不出来
+- 自己改密码要验当前密码(首次登录的强制改密除外):拿走会话的人改不了密码,也就占不了账号;
+  改完的响应里带新令牌
 - 密码强度:长度 8-64 字符,必须同时包含字母和数字
 - 首次登录强制改密
 
@@ -688,7 +692,7 @@ flowchart TB
 | 业务超时 | 接口响应超时 15 秒 |
 | 登录配置 | `env.login_config` 是 token 获取与注入的有效配置 |
 | 认证头模板 | 支持 `auth_header_value_template`,占位符 `${token}` `${timestamp}` |
-| 路由鉴权 | 所有业务路由 HMAC-SHA256 token 鉴权(7 天有效) |
+| 路由鉴权 | 所有业务路由 HMAC-SHA256 token 鉴权(7 天有效,改密码 / 重置密码 / 改角色后立即作废) |
 | 审计字段 | Project/Environment/ApiDefinition/TestCase/ExecutionRecord 必须追踪 created_by/updated_by |
 | 中间件 | 全部 async/await,禁用回调风格 |
 | JWT 密钥 | 必须环境变量,无硬编码回退,缺失则启动失败 |

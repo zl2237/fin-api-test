@@ -144,8 +144,15 @@ class UserPasswordReset(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
-    """用户自助改密：仅需新密码（强制改密场景用户刚登录，已验证身份）"""
+    """用户自助改密：新密码 + 当前密码。强制改密（刚用初始密码登录，已验证身份）时不要当前密码，
+    所以 schema 层只管可选，要不要由接口按账号状态定"""
     new_password: str
+    current_password: str | None = None
+
+
+class ChangePasswordOut(MessageOut):
+    """自助改密：改完之前签发的令牌全部作废，这里带回一个新的"""
+    token: str
 
 
 class AvatarUpdate(BaseModel):

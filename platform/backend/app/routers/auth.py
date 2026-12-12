@@ -42,7 +42,7 @@ def login(data: schemas.LoginRequest, request: Request, db: Session = Depends(ge
         throttle.record_failure(ip, data.username)
         _refuse_if_limited(ip, data.username)      # 这次失败刚好用满名额：回限速的提示
         raise
-    token = create_token(user.id, user.username, user.role)
+    token = create_token(user)
     return schemas.LoginResponse(
         token=token,
         user=schemas.UserOut.model_validate(user),
@@ -55,7 +55,7 @@ def register(data: schemas.RegisterRequest, db: Session = Depends(get_db)):
     if not settings.register_enabled:
         raise HTTPException(403, "自助注册已关闭，请联系管理员开通账号")
     user = auth_domain.register_user(db, data)
-    token = create_token(user.id, user.username, user.role)
+    token = create_token(user)
     return schemas.LoginResponse(
         token=token,
         user=schemas.UserOut.model_validate(user),
@@ -67,7 +67,7 @@ def me(current: models.User = Depends(get_current_user)):
     return current
 
 
-@router.post("/change-password", response_model=schemas.MessageOut)
+@router.post("/change-password", response_model=schemas.ChangePasswordOut)
 def change_password(
     data: schemas.ChangePasswordRequest,
     current: models.User = Depends(get_current_user),
@@ -75,12 +75,12 @@ def change_password(
 ):
     """用户自助修改密码。
 
-    用于默认 admin 首次登录强制改密，或用户主动修改自己的密码。
-    强制改密场景用户刚登录已验证身份，故不要求旧密码。
-    改密成功后清空 must_change_password 标记。
+    要验当前密码；默认 admin 首次登录的强制改密除外（刚用初始密码登录，已验证身份）。
+    改密成功后清空 must_change_password 标记，这个账号此前签发的令牌全部作废
+    （别的设备要重新登录），响应里带一个新的令牌。
     """
-    auth_domain.change_password(db, current, data.new_password)
-    return {"message": "密码修改成功"}
+    auth_domain.change_password(db, current, data.new_password, data.current_password)
+    return {"message": "密码修改成功", "token": create_token(current)}
 
 
 # ============ 头像管理 ============

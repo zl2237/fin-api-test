@@ -1,7 +1,9 @@
 """users 域函数单测（router→crud 收敛后的新接缝）。
 
-接缝：app.crud.users 模块的域函数（create_user / update_user_info / delete_user）。
+接缝：app.crud.users 模块的域函数（create_user / update_user_info / update_role / reset_password / delete_user）。
 router 保留 HTTP 语义（状态码/权限），不变量（唯一性/最后管理员保护/审计）全部收进域函数。
+令牌版本（token_version）每涨一格，此前签发的登录令牌全部作废——校验在 app/auth.py，
+这里的域函数只管「什么时候涨」。
 """
 from types import SimpleNamespace
 
@@ -58,7 +60,7 @@ def _admin():
 def _make_user(uid=1, username="u1", role="member"):
     return SimpleNamespace(
         id=uid, username=username, name=username, role=role,
-        phone=None, email=None, department=None, created_by=None, updated_by=None,
+        phone=None, email=None, department=None, created_by=None, updated_by=None, token_version=0,
     )
 
 
@@ -123,3 +125,40 @@ class TestDeleteUser:
             users_domain.delete_user(db, user, operator=_admin())
         assert e.value.status_code == 400
         assert "管理员" in e.value.detail
+
+
+class TestTokenVersion:
+    """重置密码、改角色要涨令牌版本（审计 SEC-07）：此前重置密码之后，对方手里的会话还能用 7 天"""
+
+    def test_resetting_a_password_bumps_it(self):
+        user = _make_user()
+        users_domain.reset_password(FakeDb(first_results=[user]), user, "newPass456", operator=_admin())
+        assert user.token_version == 1
+
+    def test_a_rejected_reset_leaves_it_alone(self):
+        user = _make_user()
+        with pytest.raises(HTTPException):
+            users_domain.reset_password(FakeDb(), user, "123", operator=_admin())
+        assert user.token_version == 0
+
+    def test_changing_a_role_bumps_it(self):
+        user = _make_user()
+        users_domain.update_role(FakeDb(first_results=[user]), user, "admin", operator=_admin())
+        assert user.token_version == 1
+
+    def test_saving_the_same_role_leaves_it_alone(self):
+        user = _make_user(role="admin")
+        users_domain.update_role(FakeDb(), user, "admin", operator=_admin())
+        assert user.token_version == 0
+
+    def test_editing_with_a_new_role_bumps_it(self):
+        user = _make_user(uid=2, username="old", role="member")
+        req = SimpleNamespace(username="old", name=None, phone="", email="", department=None, role="admin")
+        users_domain.update_user_info(FakeDb(first_results=[None, None, None], admin_count=2), user, req, operator=_admin())
+        assert user.token_version == 1
+
+    def test_editing_without_a_role_change_leaves_it_alone(self):
+        user = _make_user(uid=2, username="old", role="member")
+        req = SimpleNamespace(username="new", name="新名", phone="13800138000", email="a@b.com", department=None, role="member")
+        users_domain.update_user_info(FakeDb(first_results=[None, None, None], admin_count=2), user, req, operator=_admin())
+        assert user.token_version == 0

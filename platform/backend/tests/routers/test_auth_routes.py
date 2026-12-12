@@ -345,25 +345,45 @@ class TestMe:
 class TestChangePassword:
     def test_replaces_the_password_and_lifts_the_forced_change(self, anon):
         _add_user(anon, "bootstrap", password="InitPass123", must_change_password=True)
-        token = _login(anon.client, "bootstrap", "InitPass123")["token"]
-        headers = _bearer(token)
+        old_token = _login(anon.client, "bootstrap", "InitPass123")["token"]
 
-        response = anon.client.post("/api/auth/change-password", headers=headers,
+        response = anon.client.post("/api/auth/change-password", headers=_bearer(old_token),
                                     json={"new_password": "NewPass456"})
 
-        assert response.status_code == 200
-        assert response.json() == {"message": "密码修改成功"}
+        assert response.status_code == 200, response.text
+        assert response.json()["message"] == "密码修改成功"
+        headers = _bearer(response.json()["token"])
         stored = _stored_user(anon, "bootstrap")
         assert auth.verify_password("NewPass456", stored.password_hash)
         assert not auth.verify_password("InitPass123", stored.password_hash)
         profile = anon.client.get("/api/auth/me", headers=headers).json()
         assert (stored.must_change_password, profile["must_change_password"]) == (False, False)
-        # 改密前被拦的 token 现在放行
+        # 改密前被拦的 token 现在放行；来时带的那个旧令牌已经作废
         assert anon.client.get("/api/projects", headers=headers).status_code == 200
+        assert anon.client.get("/api/auth/me", headers=_bearer(old_token)).status_code == 401
         assert anon.client.post(
             "/api/auth/login", json={"username": "bootstrap", "password": "NewPass456"}).status_code == 200
         assert anon.client.post(
             "/api/auth/login", json={"username": "bootstrap", "password": "InitPass123"}).status_code == 401
+
+    @pytest.mark.parametrize("current_password, detail", [
+        (None, "请输入当前密码"), ("wrong-pass1", "当前密码不正确")],
+        ids=["missing", "wrong"])
+    def test_a_voluntary_change_must_confirm_the_current_password(self, anon, current_password, detail):
+        """不是强制改密时要验当前密码：拿走会话的人改不了密码，也就没法把账号占为己有（审计 SEC-07）"""
+        _add_user(anon, "alice")
+        token = _login(anon.client, "alice")["token"]
+        body = {"new_password": "NewPass456"}
+        if current_password is not None:
+            body["current_password"] = current_password
+
+        response = anon.client.post("/api/auth/change-password", headers=_bearer(token), json=body)
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": detail}
+        stored = _stored_user(anon, "alice")
+        assert auth.verify_password(PASSWORD, stored.password_hash)      # 密码没动
+        assert anon.client.get("/api/auth/me", headers=_bearer(token)).status_code == 200    # 令牌也没作废
 
     @pytest.mark.parametrize("new_password, detail", [
         ("123", "密码长度不能少于 8 位"),

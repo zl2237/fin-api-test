@@ -407,8 +407,10 @@ export const authApi = {
   register: (username: string, password: string, name?: string) =>
     http.post<{ token: string; user: User }>('/auth/register', { username, password, name }).then((r) => r.data),
   me: () => http.get<User>('/auth/me').then((r) => r.data),
-  changePassword: (newPassword: string) =>
-    http.post<{ message: string }>('/auth/change-password', { new_password: newPassword }).then((r) => r.data),
+  // 改完之后原来的令牌就作废了：响应里带回新令牌，调用方要先存下来再发别的请求。
+  // current_password：强制改密（首次登录）时不要
+  changePassword: (newPassword: string, currentPassword?: string) =>
+    http.post<{ message: string; token: string }>('/auth/change-password', { new_password: newPassword, current_password: currentPassword }).then((r) => r.data),
   // 头像：上传（base64 data URL）/ 删除 / 按 id 查 / 按 username 查
   updateAvatar: (avatar: string) =>
     http.put<{ message: string }>('/auth/avatar', { avatar }).then((r) => r.data),

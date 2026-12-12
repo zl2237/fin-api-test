@@ -29,6 +29,7 @@ def _make_user(uid=1, username="admin", name="管理员", role="admin", phone=No
         department=department,
         created_by=None,
         updated_by=None,
+        token_version=0,
     )
 
 

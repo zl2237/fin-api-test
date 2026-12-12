@@ -5,7 +5,7 @@
 - 旧机制留在库里的锁定（failed_count / locked_until）不再拦登录——限速改按来源地址数，
   在 core/login_throttle.py
 - 注册：重名 400；首个用户 admin，其余 member
-- 改密：与当前密码相同 400；成功清除 must_change_password
+- 改密：要验当前密码（强制改密除外）；与当前密码相同 400；成功清除 must_change_password、令牌版本加一
 - 头像：非法格式 400；超过 200KB 400
 """
 from datetime import datetime, timedelta
@@ -55,7 +55,7 @@ class FakeDb:
 def _user(**over):
     base = dict(id=1, username="u1", password_hash=hash_password(PWD),
                 role="member", failed_count=0, locked_until=None,
-                must_change_password=False, avatar=None, name="U1")
+                must_change_password=False, avatar=None, name="U1", token_version=0)
     base.update(over)
     return SimpleNamespace(**base)
 
@@ -131,9 +131,27 @@ class TestChangePassword:
     def test_same_as_current_400(self):
         u = _user()
         with pytest.raises(HTTPException) as e:
-            auth_domain.change_password(FakeDb(), u, PWD)
+            auth_domain.change_password(FakeDb(), u, PWD, current_password=PWD)
         assert e.value.status_code == 400
         assert "相同" in e.value.detail
+
+    def test_the_current_password_must_be_right(self):
+        """不是强制改密的用户要验当前密码（审计 SEC-07）：此前只填新密码就能改，
+        拿走会话的人改掉密码就把账号占了"""
+        u = _user()
+        db = FakeDb()
+        before = u.password_hash
+        with pytest.raises(HTTPException) as e:
+            auth_domain.change_password(db, u, "xyz67890", current_password="wrong-pass1")
+        assert (e.value.status_code, e.value.detail) == (400, "当前密码不正确")
+        assert (u.password_hash, u.token_version, db.committed) == (before, 0, 0)
+
+    def test_the_current_password_is_required(self):
+        u = _user()
+        with pytest.raises(HTTPException) as e:
+            auth_domain.change_password(FakeDb(), u, "xyz67890")
+        assert (e.value.status_code, e.value.detail) == (400, "请输入当前密码")
+        assert auth_domain.verify_password(PWD, u.password_hash)      # 密码没动
 
     def test_success_updates_hash_and_flag(self):
         u = _user(must_change_password=True)
@@ -142,6 +160,12 @@ class TestChangePassword:
         assert u.must_change_password is False
         assert u.password_hash != hash_password(PWD)
         assert db.committed >= 1
+
+    def test_a_change_bumps_the_token_version(self):
+        """每改一次密码令牌版本涨一格：此前签发的令牌全部作废（校验在 app/auth.py）"""
+        u = _user(must_change_password=True, token_version=4)
+        auth_domain.change_password(FakeDb(), u, "xyz67890")
+        assert u.token_version == 5
 
 
 class TestAvatar:

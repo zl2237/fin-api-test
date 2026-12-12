@@ -16,6 +16,9 @@
         </div>
 
         <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @submit.prevent="onSubmit">
+          <el-form-item v-if="!forced" label="当前密码" prop="current_password">
+            <el-input v-model="form.current_password" type="password" show-password autocomplete="current-password" placeholder="请输入当前密码" :prefix-icon="Lock" size="large" @keyup.enter="onSubmit" />
+          </el-form-item>
           <el-form-item label="新密码" prop="new_password">
             <el-input v-model="form.new_password" type="password" show-password placeholder="至少 8 位，含字母和数字" :prefix-icon="Lock" size="large" @keyup.enter="onSubmit" />
           </el-form-item>
@@ -36,25 +39,29 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive } from 'vue'
+import { computed, ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Lock, WarningFilled } from '@element-plus/icons-vue'
 import { useAppStore } from '@/stores'
-import { authApi } from '@/api'
+import { authApi, setToken } from '@/api'
 
 const router = useRouter()
 const store = useAppStore()
 
 const loading = ref(false)
 const formRef = ref<FormInstance>()
+// 首次登录的强制改密：刚用初始密码登录，不问当前密码
+const forced = computed(() => !!store.user?.must_change_password)
 
 const form = reactive({
+  current_password: '',
   new_password: '',
   confirm_password: '',
 })
 
 const rules: FormRules = {
+  current_password: [{ required: true, message: '请输入当前密码', trigger: 'blur' }],
   new_password: [
     { required: true, message: '请输入新密码', trigger: 'blur' },
     { min: 8, message: '密码至少 8 位', trigger: 'blur' },
@@ -90,7 +97,9 @@ async function onSubmit() {
     if (!valid) return
     loading.value = true
     try {
-      await authApi.changePassword(form.new_password)
+      const res = await authApi.changePassword(form.new_password, forced.value ? undefined : form.current_password)
+      // 改完之后原来的令牌就作废了：先把新的存下来，再取用户信息（否则会被 401 踢回登录页）
+      setToken(res.token)
       await store.loadUser()
       ElMessage.success('密码修改成功')
       router.replace('/')

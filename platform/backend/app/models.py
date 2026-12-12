@@ -26,6 +26,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -45,11 +46,15 @@ class User(Base):
     # 审计字段：谁创建/更新了该用户（自引用外键，记录操作人）
     created_by: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="创建人 user_id")
     updated_by: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="更新人 user_id")
-    # 登录安全：失败计数 + 锁定截止时间（连续失败 5 次锁 15 分钟）
+    # 旧版登录锁定留下的两列（账号级硬锁定，已停用；限速按来源地址数，在 core/login_throttle.py）。
+    # 不再读写，暂留：删列要单独一次发版（这一版上线时旧代码还在读整行）
     failed_count: Mapped[int] = mapped_column(Integer, default=0, comment="连续登录失败次数，成功登录后重置")
     locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="锁定截止时间，NULL 表示未锁定")
     # 首次登录强制改密：默认 admin 创建时为 True，改密成功后置 False
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否需要强制修改密码：True 时登录后强制跳转改密页")
+    # 令牌版本：改密码 / 重置密码 / 改角色时加一，此前签发的登录令牌全部作废（令牌里带着签发时的版本）
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"),
+                                               comment="令牌版本：改密码 / 重置密码 / 改角色时加一，此前签发的令牌全部作废")
     # 用户头像：前端 canvas 压缩后的 base64 data URL（约 10-50KB），NULL 表示未上传
     avatar: Mapped[str | None] = mapped_column(Text, nullable=True, comment="头像 base64 data URL，前端压缩后上传")
     # 联系方式：可选填写，填写时全局唯一（多个用户不能共用同一手机号/邮箱）

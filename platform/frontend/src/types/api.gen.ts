@@ -92,9 +92,9 @@ export interface paths {
          * Change Password
          * @description 用户自助修改密码。
          *
-         *     用于默认 admin 首次登录强制改密，或用户主动修改自己的密码。
-         *     强制改密场景用户刚登录已验证身份，故不要求旧密码。
-         *     改密成功后清空 must_change_password 标记。
+         *     要验当前密码；默认 admin 首次登录的强制改密除外（刚用初始密码登录，已验证身份）。
+         *     改密成功后清空 must_change_password 标记，这个账号此前签发的令牌全部作废
+         *     （别的设备要重新登录），响应里带一个新的令牌。
          */
         post: operations["change_password_api_auth_change_password_post"];
         delete?: never;
@@ -2733,12 +2733,25 @@ export interface components {
             new_group_id?: number | null;
         };
         /**
+         * ChangePasswordOut
+         * @description 自助改密：改完之前签发的令牌全部作废，这里带回一个新的
+         */
+        ChangePasswordOut: {
+            /** Message */
+            message: string;
+            /** Token */
+            token: string;
+        };
+        /**
          * ChangePasswordRequest
-         * @description 用户自助改密：仅需新密码（强制改密场景用户刚登录，已验证身份）
+         * @description 用户自助改密：新密码 + 当前密码。强制改密（刚用初始密码登录，已验证身份）时不要当前密码，
+         *     所以 schema 层只管可选，要不要由接口按账号状态定
          */
         ChangePasswordRequest: {
             /** New Password */
             new_password: string;
+            /** Current Password */
+            current_password?: string | null;
         };
         /**
          * CipherTestRequest
@@ -4512,7 +4525,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MessageOut"];
+                    "application/json": components["schemas"]["ChangePasswordOut"];
                 };
             };
             /** @description Validation Error */
