@@ -142,7 +142,7 @@ flowchart TB
 | `reports.py` | `/api/reports` | 报告查询、CSV/HTML 导出 |
 | `versions.py` | `/api/versions` | 项目版本快照、对比、回滚 |
 | `field_dictionaries.py` | `/api/field-dictionaries` | 字段字典管理 |
-| `files.py` | `/api/files` | 文件上传下载中心、批量删除(记录按「项目 + 内容」各一条,删除按引用计数;物理文件按内容全局共用,全库没有记录指向它时才删) |
+| `files.py` | `/api/files` | 文件上传下载中心、批量删除(记录按「项目 + 内容」各一条,删除按引用计数;物理文件按内容全局共用,全库没有记录指向它时才删;类型按扩展名定,网页 / SVG 不收) |
 | `operation_logs.py` | `/api/operation-logs` | 操作日志审计 |
 
 ### 3.3 引擎层(engine/)
@@ -182,12 +182,14 @@ flowchart TB
 | [supervisor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/supervisor.py) / [launch.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/launch.py) | 进程内唯一的有界线程池与等待队列;提交入口 |
 | [cancel.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/cancel.py) | 取消信号的登记表(进程内):终止接口往里记,执行线程读 |
 
-核心基础设施(`core/`,不依赖业务模块;执行链路用到的两个):
+核心基础设施(`core/`,不依赖业务模块;与执行链路、登录、上传有关的四个):
 
 | 模块 | 职责 |
 |---|---|
 | [http_client.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/http_client.py) | 出站 HTTP 客户端:鉴权失效重登、业务码校验;2xx 算成功,`last_status_code` 记着真实状态码 |
 | [json_budget.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/json_budget.py) | 把超大的 JSON 值压到落库上限以内(按数据库实际编码算字节):保留结构和前面的内容,截断处留标记;另有给定宽的文本列用的 clip_text |
+| [login_throttle.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/login_throttle.py) | 登录限速:按来源地址、按「账号 + 来源地址」分别数最近 15 分钟内的失败,状态在进程内存里 |
+| [body_limit.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/body_limit.py) | 请求体上限:读的时候数着字节数,超过「单个文件上限 + 1MB」立刻停、回 413 |
 
 ### 3.4 服务层(services/)
 
@@ -200,7 +202,7 @@ flowchart TB
 | [contract_sync.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/contract_sync.py) | 契约同步:接口字段与数据集参数出入比对与同步(见 5.12) |
 | [case_combine_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/case_combine_service.py) | 组合用例服务 |
 | [scheduler.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/scheduler.py) | APScheduler 调度:TestSchedule 转 job、重叠保护、错过不补跑、孤儿清理 |
-| [token_cache.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/token_cache.py) | 共享 token 缓存:线程安全 login_shared/refresh_shared/invalidate |
+| [token_cache.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/token_cache.py) | 共享 token 缓存:线程安全 login_shared/refresh_shared/invalidate;token 带存活时间(`TOKEN_CACHE_TTL_SECONDS`,默认 30 分钟),过期视同没有、重新登录 |
 | [runtime_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/runtime_service.py) | 运行时服务:登录流程、token_share_mode、验证码登录、刷新回调 |
 | [body_builder.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/body_builder.py) | 请求体骨架组装:按 ApiField 生成空骨架、模板回退、嵌套路径、file 字段剥离 |
 | [request_sender.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/request_sender.py) | 实际 HTTP 调用:按接口自己的方法发(GET/DELETE 入参走查询串,其余走请求体)、multipart/form-urlencoded、异常分类、2xx 成功并交回真实状态码 |
@@ -209,7 +211,7 @@ flowchart TB
 | [report_export.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/report_export.py) | 报告导出:CSV/HTML 格式 |
 | [export_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/export_service.py) | 通用导出服务 |
 | [spec_parser.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/spec_parser.py) | OpenAPI/Swagger 解析:跳过 header 参数、query/path/cookie 需默认值、body 全量导入 |
-| [file_helpers.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/file_helpers.py) | 文件辅助 |
+| [file_helpers.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/file_helpers.py) | 文件中心纯函数:存储路径、类型判定(按扩展名;网页 / SVG 不收)、流式读取与原子落盘、预览口径 |
 | [notifier.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/notifier.py) | 通知服务:执行完成后聚合通知 |
 
 ### 3.5 数据访问层(crud/)
@@ -645,15 +647,27 @@ flowchart TB
 
 参考 [auth.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/auth.py):
 - 密码哈希:`pbkdf2_hmac("sha256")` + 随机 salt
-- Token:自定义 HMAC-SHA256 签名,包含 `exp` 过期时间(7 天)
+- Token:自定义 HMAC-SHA256 签名,包含 `exp` 过期时间(7 天)和签发时的令牌版本 `ver`。改密码 / 重置密码 / 改角色时
+  账号的令牌版本加一(`users.token_version`),此前签发的令牌立刻失效(校验在 `get_current_user`);
+  发版之前签发、没有版本的令牌按 0 算,发版后不用重新登录
 - FastAPI 依赖注入:从 Bearer token 解析用户,缺失/过期/无效统一抛 401
 - `JWT_SECRET_KEY` 必须通过环境变量设置,未设置则启动失败
 
 ### 8.2 登录安全
 
-参考 [crud/auth.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/crud/auth.py):
-- 登录失败计数,5 次连续失败锁定 15 分钟
-- 统一提示"用户名或密码错误",避免泄露用户是否存在
+参考 [crud/auth.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/crud/auth.py) 与
+[core/login_throttle.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/login_throttle.py):
+- 登录限速按来源地址数,只算最近 15 分钟内的失败:同一个「账号 + 来源地址」失败 5 次,这个地址暂时登不了这个账号(403);
+  同一个来源地址失败 10 次,这个地址暂时登不了任何账号(429)。提示和 `Retry-After` 里带还要等多久
+- 请求进来时先「记一笔失败」再放行去验密码,验对了再撤(`LoginThrottle.admit` / `cancel`):查和记在同一把锁里。
+  分成「查限速 → 验密码 → 记一笔」三步的话,并发的一批请求全都先过查这一关,一波能验几十次密码
+- 不锁账号:别的地址照常能登,别人连错多少次都锁不到管理员。此前是账号级的硬锁定(连续失败 5 次锁 15 分钟、计数不衰减),
+  任何人对着 admin 连错 5 次就能把管理员反复锁在外面;只有真实存在的账号才会被锁(403),账号名可以被枚举出来
+- 登录失败不往库里写;`users` 表的 `failed_count` / `locked_until` 两列不再读写(保留,待后续迁移清理)
+- 统一提示"用户名或密码错误",避免泄露用户是否存在;不存在的账号也走一遍同样的密码计算,响应时间上分不出来
+- 自己改密码要验当前密码(首次登录的强制改密除外):拿走会话的人改不了密码,也就占不了账号;
+  改完的响应里带新令牌。当前密码试错和登录失败记在同一本账上(同样限速)。令牌版本在数据库侧加一,
+  两次作废撞在一起也不会丢
 - 密码强度:长度 8-64 字符,必须同时包含字母和数字
 - 首次登录强制改密
 
@@ -666,6 +680,23 @@ flowchart TB
 ### 8.4 路由鉴权
 
 所有业务路由(require auth)通过 FastAPI 依赖注入强制鉴权,匿名访问直接 401。
+
+### 8.5 上传与请求体
+
+参考 [core/body_limit.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/body_limit.py) 与 [services/file_helpers.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/file_helpers.py):
+- 请求体上限:整个请求体在读的时候数着字节数,超过「单个文件上限 + 1MB」立刻停、回 413。此前表单解析在路由之前
+  就把整个请求体收下了,更大的请求也照样整个收下,内存和磁盘都能被一个大请求打满(审计 SEC-10)
+- 文件类型按扩展名定,不信客户端声明的 Content-Type;网页、SVG 不收(能在浏览器里执行脚本);
+  认识的扩展名记标准类型,其余(含没有扩展名的)按二进制流存
+- 预览只有位图图片和 PDF(SVG 只下载);下载和预览的响应带 `nosniff`
+- 上传内容边读边算哈希、边读边写临时文件再原子替换到位,不把整个文件读进内存;
+  写一半失败不留半截文件
+
+### 8.6 被测系统的凭证
+
+- 环境配置里的凭证(数据库密码、登录口令、私钥)下发时脱敏
+- 「测试登录」(`POST /api/environments/{id}/test-login`)只回一句结论:不回显被测系统的 token 或 Cookie 值。
+  此前成功响应里带鉴权头的前 20 个字符,任何登录用户都拿得到(审计 SEC-13)
 
 ---
 
@@ -682,7 +713,7 @@ flowchart TB
 | 业务超时 | 接口响应超时 15 秒 |
 | 登录配置 | `env.login_config` 是 token 获取与注入的有效配置 |
 | 认证头模板 | 支持 `auth_header_value_template`,占位符 `${token}` `${timestamp}` |
-| 路由鉴权 | 所有业务路由 HMAC-SHA256 token 鉴权(7 天有效) |
+| 路由鉴权 | 所有业务路由 HMAC-SHA256 token 鉴权(7 天有效,改密码 / 重置密码 / 改角色后立即作废) |
 | 审计字段 | Project/Environment/ApiDefinition/TestCase/ExecutionRecord 必须追踪 created_by/updated_by |
 | 中间件 | 全部 async/await,禁用回调风格 |
 | JWT 密钥 | 必须环境变量,无硬编码回退,缺失则启动失败 |
@@ -691,7 +722,7 @@ flowchart TB
 | 执行异步 | execute API 立即返回 running 状态,后台 ThreadPoolExecutor(max_workers=4)执行 |
 | 前端轮询 | 每 2s 轮询 GET /executions/{id},最长 5 分钟 |
 | 密码强度 | 8-64 字符,字母+数字 |
-| 登录锁定 | 5 次连续失败锁 15 分钟 |
+| 登录限速 | 按来源地址数,不锁账号:同一个「账号 + 来源地址」15 分钟内 5 次、同一个来源地址 10 次;只算窗口内的失败 |
 | 环境变量加载 | python-dotenv 从 .env 加载 |
 | OpenAPI 导入 | 跳过 header 参数(由环境配置管理) |
 | 参数导入规则 | query/path/cookie 需有默认值才导入,body 字段全量导入 |

@@ -95,7 +95,7 @@ npm install && npm run dev
 
 **分层规约**（由测试守卫）：
 
-- 路由层不内联 ORM，业务不变量下沉 `crud/` 域模块（如登录锁定策略在 `crud/auth.py`）
+- 路由层不内联 ORM，业务不变量下沉 `crud/` 域模块（如首管理员规则、改密不变量在 `crud/auth.py`）；与业务无关的基础设施放 `core/`（如登录限速 `core/login_throttle.py`）
 - 单次 HTTP 请求（按接口自己的方法发、multipart、异常四分类）只有一份实现 `services/request_sender.py`，
   执行引擎与单接口调试共用
 - 执行编排（数据集展开→建记录→提交→聚合通知）只有一份实现 `services/execution_launcher.py`，
@@ -147,7 +147,8 @@ cd ../frontend && npm run test            # vitest 468 passed
 | 变量注册表 | `test_variables.py` | 命名空间隔离/引用取不到即失败/旧语法不匹配/order_params 参数拓扑与环检测 |
 | 保存校验 | `test_validation.py` | 悬空引用/未知节点与函数/依赖环/旧语法残留拒绝保存并定位参数 |
 | 续跑与重放 | `test_{resume_executor,orchestration_fingerprint,report_context}.py` | 结构指纹锁定/续跑起点定位/报告虚拟上下文 seed 还原 |
-| crud 域 | `test_{users,auth,executions}_domain.py` | 登录锁定/首管理员/最后管理员保护等 |
+| crud 域 | `test_{users,auth,executions}_domain.py` | 首管理员/最后管理员保护/登录失败不写库等 |
+| 登录限速 | `test_login_throttle.py` | 按「账号 + 来源地址」和按来源地址分别计数/窗口衰减/Retry-After 倒数/内存上限（路由层的状态码与「别的地址照常能登」在 `tests/routers/test_auth_routes.py`） |
 | 数据驱动 | `test_{dataset_copy_merge,dataset_service,param_semantics,execution_expand}.py` | 复制与覆盖合并/单套语义/参数语义/行展开 |
 | 报告导出 | `test_report_export.py` | CSV/HTML 契约 |
 | schema | `test_audit_mixin.py` | 审计字段继承 + Out 契约 |

@@ -530,8 +530,7 @@ class TestAccess:
             user = models.User(id=7, username="newbie", password_hash="x", name="新人", role="member", must_change_password=True)
             db.add(user)
             db.commit()
-            subject = (user.id, user.username, user.role)
-        headers = {"Authorization": f"Bearer {auth.create_token(*subject)}"}
+            headers = {"Authorization": f"Bearer {auth.create_token(user)}"}
         for method, path in (("GET", "/api/schedules"), ("POST", "/api/schedules"), ("DELETE", "/api/schedules/1")):
             response = app_client.client.request(method, path, headers=headers)
             assert response.status_code == 403, (method, path)

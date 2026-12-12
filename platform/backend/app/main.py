@@ -59,6 +59,7 @@ from .routers import (
     users,
     versions,
 )
+from .core.body_limit import BodySizeLimit
 from .core.logging import RequestContextMiddleware, setup_logging
 from .runtime.launch import get_supervisor
 from .services.scheduler import scheduler_service
@@ -94,6 +95,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# 请求体大小上限（core/body_limit.py，审计 SEC-10）：上传接口只管单个文件的大小，而表单解析
+# 在路由之前就把整个请求体收下了。这里在读的时候数着字节数，超了立刻停、回 413。
+# 上限 = 单个文件的上限 + 1MB 的表单开销；调大 MAX_UPLOAD_SIZE_MB 时，前面 nginx 的
+# client_max_body_size 要跟着调。
+#
+# 必须注册在下面那个 @app.middleware("http") 之前：后注册的在外层，超限异常要能原样送到
+# FastAPI 的异常处理。被套在 BaseHTTPMiddleware 外面时，异常穿过它的任务组会被包成
+# ExceptionGroup，FastAPI 只当是「解析请求体出错」回 400
+# （tests/test_body_limit.py 在真实的中间件栈上守着这一点）
+app.add_middleware(BodySizeLimit, max_bytes=(settings.max_upload_size_mb + 1) * 1024 * 1024)
 
 
 @app.middleware("http")

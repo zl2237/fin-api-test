@@ -8,6 +8,7 @@
 tmp_path：任何用例都不可能往仓库里写文件。大小上限同样是导入时读死的 50MB，超限用例临时调成 1MB。
 """
 import hashlib
+import shutil
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ from app.services.file_helpers import build_storage_path
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
 PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n"
 TEXT = b"plain text body"
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
 
 MB = 1024 * 1024
 
@@ -240,6 +242,49 @@ class TestUpload:
         assert response.status_code == 200, response.text
         assert response.json()["size"] == MB
 
+    def test_the_type_comes_from_the_extension_not_from_the_client(self, app_client, project_id):
+        """此前记的是客户端声明的 Content-Type，没有任何限制：声明什么就记什么（审计 SEC-10）"""
+        cases = [
+            ("a.png", "text/html", "image/png"),
+            ("notes.bin", "image/png", "application/octet-stream"),
+            ("data.csv", "application/vnd.ms-excel", "text/csv"),
+            ("payload", "image/png", "application/octet-stream"),
+            ("clip.mp4", "video/mp4", "video/mp4"),            # 名单之外的业务格式：沿用声明的类型
+        ]
+        for name, declared, expected in cases:
+            body = _upload(app_client.client, project_id, content=name.encode(), name=name,
+                           content_type=declared).json()
+            assert (body["name"], body["content_type"]) == (name, expected)
+
+    @pytest.mark.parametrize("name, extension", [
+        ("page.html", ".html"), ("page.HTM", ".htm"), ("logo.svg", ".svg"), ("x.xhtml", ".xhtml"), ("mail.mht", ".mht")])
+    def test_web_pages_and_svgs_are_refused(self, app_client, project_id, storage, name, extension):
+        """能在浏览器里当页面执行、带脚本的（HTML 一类、SVG）不收：声明成别的类型也没用"""
+        response = _upload(app_client.client, project_id, content=SVG, name=name, content_type="text/plain")
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": f"不支持上传网页或 SVG 文件（{extension}）"}
+        assert _file_rows(app_client) == [] and _files_on_disk(storage) == []
+
+    def test_svgs_uploaded_before_this_version_are_download_only(self, app_client, project_id):
+        """发版之前传进来的 SVG：不再预览（它是 XML 文档，内嵌脚本能同源执行），照样能下载"""
+        with app_client.factory() as db:
+            db.add(models.TestFile(project_id=project_id, name="logo.svg", original_name="logo.svg",
+                                   content_type="image/svg+xml", size=len(SVG), sha256=_sha(SVG),
+                                   storage_path=build_storage_path(_sha(SVG)), ref_count=1))
+            db.commit()
+            file_id = db.query(models.TestFile).one().id
+        _on_disk(SVG).parent.mkdir(parents=True, exist_ok=True)
+        _on_disk(SVG).write_bytes(SVG)
+
+        preview = app_client.client.get(f"/api/files/{file_id}/preview")
+        download = app_client.client.get(f"/api/files/{file_id}/download")
+
+        assert (preview.status_code, preview.json()) == (415, {"detail": "不支持预览的类型：image/svg+xml"})
+        assert (download.status_code, download.content) == (200, SVG)
+        assert download.headers["content-disposition"].startswith("attachment")
+        assert download.headers["x-content-type-options"] == "nosniff"
+
     @pytest.mark.parametrize("missing", ["project_id", "file"])
     def test_project_and_file_are_required(self, app_client, missing):
         query, files = {"project_id": 1}, {"file": ("a.png", PNG, "image/png")}
@@ -270,16 +315,26 @@ class TestUpload:
         assert response.json() == {"code": "bad_request", "detail": "分类不属于这个项目"}
         assert _file_rows(app_client) == [] and _files_on_disk(storage) == []
 
-    def test_a_failed_disk_write_leaves_no_record(self, app_client, project_id, monkeypatch):
-        """落盘失败：不留记录（顺序是记录写进事务 → 落盘 → 最后提交）"""
-        def cannot_write(self, content):
-            raise OSError("disk full")
-        monkeypatch.setattr(Path, "write_bytes", cannot_write)
+    def test_a_failed_disk_write_leaves_no_record_and_no_half_written_file(self, app_client, project_id, storage,
+                                                                          monkeypatch):
+        """落盘失败：不留记录（顺序是记录写进事务 → 落盘 → 最后提交），也不留半截文件。
+        此前往目标路径直接写，写一半失败（磁盘满）会留下坏文件，之后同一份内容再传上来，
+        看到文件已经在就不重写了"""
 
-        response = _upload(app_client.client, project_id, content=PNG)
+        def write_half_then_die(source, target, length=None):
+            target.write(b"half")
+            raise OSError("disk full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(shutil, "copyfileobj", write_half_then_die)
+            response = _upload(app_client.client, project_id, content=PNG)
 
         assert response.status_code == 500
-        assert _file_rows(app_client) == []
+        assert _file_rows(app_client) == [] and _files_on_disk(storage) == []
+
+        # 同一份内容再传：成功，盘上是完整的文件
+        assert _upload(app_client.client, project_id, content=PNG).status_code == 200
+        assert _on_disk(PNG).read_bytes() == PNG
 
     def test_part_without_a_content_type_is_stored_as_octet_stream(self, app_client, project_id):
         response = app_client.client.post("/api/files/upload", params={"project_id": project_id},
@@ -435,9 +490,10 @@ class TestDownloadAndPreview:
         assert missing_record.status_code == 404 and missing_record.json() == {"detail": "文件不存在"}
         assert missing_on_disk.status_code == 404 and missing_on_disk.json() == {"detail": "物理文件已丢失"}
 
-    @pytest.mark.parametrize("content_type, content", [("image/png", PNG), ("application/pdf", PDF)])
-    def test_preview_streams_images_and_pdfs(self, app_client, project_id, content_type, content):
-        file_id = _upload(app_client.client, project_id, content=content, name="p",
+    @pytest.mark.parametrize("name, content_type, content", [
+        ("p.png", "image/png", PNG), ("p.pdf", "application/pdf", PDF)])
+    def test_preview_streams_images_and_pdfs(self, app_client, project_id, name, content_type, content):
+        file_id = _upload(app_client.client, project_id, content=content, name=name,
                           content_type=content_type).json()["id"]
 
         response = app_client.client.get(f"/api/files/{file_id}/preview")

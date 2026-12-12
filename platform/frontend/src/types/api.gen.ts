@@ -30,7 +30,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Login */
+        /**
+         * Login
+         * @description 登录。限速按来源地址数（同一个来源登同一个账号 15 分钟内 5 次、整个来源 10 次），
+         *     不锁账号：别人连错多少次都锁不到管理员。来源地址取连接对端的地址，不自己解析转发头
+         */
         post: operations["login_api_auth_login_post"];
         delete?: never;
         options?: never;
@@ -88,9 +92,10 @@ export interface paths {
          * Change Password
          * @description 用户自助修改密码。
          *
-         *     用于默认 admin 首次登录强制改密，或用户主动修改自己的密码。
-         *     强制改密场景用户刚登录已验证身份，故不要求旧密码。
-         *     改密成功后清空 must_change_password 标记。
+         *     要验当前密码；默认 admin 首次登录的强制改密除外（刚用初始密码登录，已验证身份）。
+         *     当前密码不对的尝试和登录失败记在同一本账上（同样限速）：拿着会话的人不能在这里
+         *     无限次试密码。改密成功后清空 must_change_password 标记，这个账号此前签发的令牌
+         *     全部作废（别的设备要重新登录），响应里带一个新的令牌。
          */
         post: operations["change_password_api_auth_change_password_post"];
         delete?: never;
@@ -482,6 +487,7 @@ export interface paths {
          * Test Login
          * @description 测试登录配置：按 env 已保存的 login_config 尝试登录并提取 token。
          *     复用 runtime_service 的 build_http_client + login 逻辑，保证测试与实际执行行为一致。
+         *     响应只有一句结论（ok / message / base_url）：不回显被测系统的 token 或 Cookie 值。
          */
         post: operations["test_login_api_environments__env_id__test_login_post"];
         delete?: never;
@@ -1945,7 +1951,11 @@ export interface paths {
         put?: never;
         /**
          * Upload File
-         * @description 上传单个文件，sha256 去重，同项目同内容复用物理文件
+         * @description 上传单个文件，sha256 去重，同项目同内容复用物理文件。
+         *
+         *     类型按扩展名定，不信客户端声明的 Content-Type：网页和 SVG 不收；认识的扩展名记标准类型，
+         *     其余（含没有扩展名的）按二进制流存。单个文件的大小上限是 MAX_UPLOAD_SIZE_MB（默认 50），
+         *     整个请求体另有一道上限，超了在解析表单时就被拦下（core/body_limit.py）。
          */
         post: operations["upload_file_api_files_upload_post"];
         delete?: never;
@@ -2023,7 +2033,7 @@ export interface paths {
         };
         /**
          * Preview File
-         * @description 预览文件：图片/PDF 内嵌展示，其他类型返回 415 不支持
+         * @description 预览文件：位图图片/PDF 内嵌展示，其他类型（含 SVG）返回 415 不支持
          */
         get: operations["preview_file_api_files__file_id__preview_get"];
         put?: never;
@@ -2729,12 +2739,25 @@ export interface components {
             new_group_id?: number | null;
         };
         /**
+         * ChangePasswordOut
+         * @description 自助改密：改完之前签发的令牌全部作废，这里带回一个新的
+         */
+        ChangePasswordOut: {
+            /** Message */
+            message: string;
+            /** Token */
+            token: string;
+        };
+        /**
          * ChangePasswordRequest
-         * @description 用户自助改密：仅需新密码（强制改密场景用户刚登录，已验证身份）
+         * @description 用户自助改密：新密码 + 当前密码。强制改密（刚用初始密码登录，已验证身份）时不要当前密码，
+         *     所以 schema 层只管可选，要不要由接口按账号状态定
          */
         ChangePasswordRequest: {
             /** New Password */
             new_password: string;
+            /** Current Password */
+            current_password?: string | null;
         };
         /**
          * CipherTestRequest
@@ -4508,7 +4531,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MessageOut"];
+                    "application/json": components["schemas"]["ChangePasswordOut"];
                 };
             };
             /** @description Validation Error */

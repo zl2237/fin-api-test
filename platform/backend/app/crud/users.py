@@ -60,12 +60,23 @@ def _assert_last_admin_protection(db: Session, user: models.User, new_role: str)
             raise HTTPException(400, "至少保留一个管理员")
 
 
+def _retire_tokens(user: models.User) -> None:
+    """令牌版本加一：这个账号此前签发的登录令牌全部作废（校验在 app/auth.py）。
+    重置密码、改角色时用——此前重置密码、把人降级之后，对方手里的会话还能用到 7 天期满。
+
+    加一放在数据库里做（不是读出来加一再写回）：本人改密和管理员重置撞在一起时，
+    各读各的旧值再写回，后写的会把先写的盖掉，中间签出的令牌本该作废却还活着"""
+    user.token_version = models.User.token_version + 1
+
+
 def update_role(db: Session, user: models.User, new_role: str, operator: models.User) -> models.User:
-    """修改角色：角色白名单 + 最后管理员保护"""
+    """修改角色：角色白名单 + 最后管理员保护；角色真的变了就作废旧令牌"""
     if new_role not in ("admin", "member"):
         raise HTTPException(400, "角色无效")
     _assert_last_admin_protection(db, user, new_role)
-    user.role = new_role
+    if user.role != new_role:
+        user.role = new_role
+        _retire_tokens(user)
     user.updated_by = operator.id
     db.commit()
     db.refresh(user)
@@ -114,6 +125,7 @@ def update_user_info(db: Session, user: models.User, data, operator: models.User
         changes.append(f"部门 -> {new_department or '空'}")
     if user.role != data.role:
         user.role = data.role
+        _retire_tokens(user)
         changes.append(f"角色 -> {data.role}")
     user.updated_by = operator.id
     db.commit()
@@ -124,14 +136,13 @@ def update_user_info(db: Session, user: models.User, data, operator: models.User
 
 
 def reset_password(db: Session, user: models.User, new_password: str, operator: models.User) -> None:
-    """重置密码：强度校验 + 清空失败计数/锁定状态"""
+    """重置密码：强度校验 + 作废旧令牌（对方已经登录的会话全部失效）"""
     ok, msg = validate_password_strength(new_password)
     if not ok:
         raise HTTPException(400, msg)
     user.password_hash = hash_password(new_password)
     user.updated_by = operator.id
-    user.failed_count = 0
-    user.locked_until = None
+    _retire_tokens(user)
     db.commit()
     crud.log_operation(db, operator, "update", "user", user.id, user.username, "重置密码")
 

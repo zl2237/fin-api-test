@@ -5,11 +5,11 @@
 - 去重：同项目同 sha256 复用物理文件，引用计数 +1
 - 删除：删的是一份引用。计数大于 1 时只减计数；最后一份删掉时删记录，
   物理文件要到全库再没有记录指向它时才删（别的项目还留着同一份内容的记录时保留）
-- 预览：图片/PDF 直接流式返回，其他类型仅下载
+- 预览：位图图片/PDF 直接流式返回，其他类型仅下载（SVG 只下载）
+- 类型：按扩展名定，不信客户端声明的 Content-Type；网页、SVG 不收
 
 路由只解析入参、调 crud、动磁盘；数据库的读写都在 crud/files_center.py。
 """
-import hashlib
 import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
@@ -21,16 +21,15 @@ from ..auth import get_current_user
 from ..core.settings import settings
 from ..database import get_db
 from ..services.file_helpers import (
+    FileTooLarge,
+    UnsupportedFileType,
     build_storage_path as _build_storage_path,
-)
-from ..services.file_helpers import (
+    digest_and_size as _digest_and_size,
+    content_type_for as _content_type_for,
     is_previewable as _is_previewable,
-)
-from ..services.file_helpers import (
     remove_physical_files as _remove_physical_files,
-)
-from ..services.file_helpers import (
     resolve_physical_path as _resolve_physical_path,
+    store_physical_file as _store_physical_file,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,27 +37,39 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/files", tags=["文件中心"])
 
 _MAX_UPLOAD_SIZE_MB = settings.max_upload_size_mb  # MAX_UPLOAD_SIZE_MB
+_MB = 1024 * 1024
 
 
 # ============ 文件上传 ============
 @router.post("/upload", response_model=schemas.FileOut)
-async def upload_file(
+def upload_file(
     project_id: int = Query(..., description="所属项目ID"),
     file: UploadFile = File(...),
     category_id: int | None = Query(None, description="分类ID"),
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
-    """上传单个文件，sha256 去重，同项目同内容复用物理文件"""
-    content = await file.read()
-    size = len(content)
-    if size > _MAX_UPLOAD_SIZE_MB * 1024 * 1024:
+    """上传单个文件，sha256 去重，同项目同内容复用物理文件。
+
+    类型按扩展名定，不信客户端声明的 Content-Type：网页和 SVG 不收；认识的扩展名记标准类型，
+    其余（含没有扩展名的）按二进制流存。单个文件的大小上限是 MAX_UPLOAD_SIZE_MB（默认 50），
+    整个请求体另有一道上限，超了在解析表单时就被拦下（core/body_limit.py）。
+    """
+    original_name = (file.filename or "").strip() or "unnamed"
+    try:
+        content_type = _content_type_for(original_name, file.content_type or "")
+    except UnsupportedFileType as e:
+        raise HTTPException(400, f"不支持上传网页或 SVG 文件（{e.extension}）")
+
+    max_bytes = _MAX_UPLOAD_SIZE_MB * _MB
+    if file.size is not None and file.size > max_bytes:      # 已经知道太大：一个字节都不读
+        raise HTTPException(400, f"文件过大（超过 {_MAX_UPLOAD_SIZE_MB}MB）")
+    try:
+        sha256, size = _digest_and_size(file.file, max_bytes)   # 边读边算：不把整个文件读进内存
+    except FileTooLarge:
         raise HTTPException(400, f"文件过大（超过 {_MAX_UPLOAD_SIZE_MB}MB）")
     if size == 0:
         raise HTTPException(400, "文件为空")
-
-    sha256 = hashlib.sha256(content).hexdigest()
-    original_name = file.filename or "unnamed"
 
     # 项目内同 sha256 已存在：引用计数 + 1，不重新落盘
     existing = crud.get_file_by_sha256(db, project_id, sha256)
@@ -71,14 +82,13 @@ async def upload_file(
     physical = _resolve_physical_path(storage_path)
 
     def write_physical():
-        physical.parent.mkdir(parents=True, exist_ok=True)
-        if not physical.exists():             # 别的项目传过同一份内容：物理文件已经在，不重写
-            physical.write_bytes(content)
+        file.file.seek(0)
+        _store_physical_file(file.file, physical)
 
     # 记录写进事务 → 落盘 → 最后提交：项目 / 分类不对时磁盘上还什么都没写
     obj = crud.store_upload(
         db, project_id=project_id, category_id=category_id, name=original_name,
-        content_type=file.content_type or "application/octet-stream", size=size, sha256=sha256,
+        content_type=content_type, size=size, sha256=sha256,
         storage_path=storage_path, user_id=user.id, write_physical=write_physical,
     )
     crud.fill_audit_names(db, obj)
@@ -140,7 +150,7 @@ def preview_file(
     db: Session = Depends(get_db),
     _user: models.User = Depends(get_current_user),
 ):
-    """预览文件：图片/PDF 内嵌展示，其他类型返回 415 不支持"""
+    """预览文件：位图图片/PDF 内嵌展示，其他类型（含 SVG）返回 415 不支持"""
     obj = crud.get_file(db, file_id)
     if not obj:
         raise HTTPException(404, "文件不存在")

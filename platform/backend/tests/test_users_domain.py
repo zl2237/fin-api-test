@@ -1,13 +1,17 @@
 """users 域函数单测（router→crud 收敛后的新接缝）。
 
-接缝：app.crud.users 模块的域函数（create_user / update_user_info / delete_user）。
+接缝：app.crud.users 模块的域函数（create_user / update_user_info / update_role / reset_password / delete_user）。
 router 保留 HTTP 语义（状态码/权限），不变量（唯一性/最后管理员保护/审计）全部收进域函数。
+令牌版本（token_version）每涨一格，此前签发的登录令牌全部作废——校验在 app/auth.py，
+这里的域函数只管「什么时候涨」。
 """
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.orm import sessionmaker
 
+from app import models
 from app.crud import users as users_domain
 
 
@@ -58,7 +62,7 @@ def _admin():
 def _make_user(uid=1, username="u1", role="member"):
     return SimpleNamespace(
         id=uid, username=username, name=username, role=role,
-        phone=None, email=None, department=None, created_by=None, updated_by=None,
+        phone=None, email=None, department=None, created_by=None, updated_by=None, token_version=0,
     )
 
 
@@ -123,3 +127,81 @@ class TestDeleteUser:
             users_domain.delete_user(db, user, operator=_admin())
         assert e.value.status_code == 400
         assert "管理员" in e.value.detail
+
+
+class TestTokenVersion:
+    """重置密码、改角色要涨令牌版本（审计 SEC-07）：此前重置密码之后，对方手里的会话还能用 7 天。
+    版本是在数据库里加一的，所以这几条用真的会话看"""
+
+    @pytest.fixture()
+    def db(self, make_sqlite_engine):
+        engine = make_sqlite_engine()
+        models.Base.metadata.create_all(engine)
+        with sessionmaker(bind=engine)() as session:
+            yield session
+
+    @pytest.fixture()
+    def world(self, db):
+        admin = models.User(id=9, username="boss", password_hash="x", name="Boss", role="admin")
+        user = models.User(id=1, username="u1", password_hash="x", name="U1", role="member")
+        db.add_all([admin, user])
+        db.commit()
+        return db, user, admin
+
+    @staticmethod
+    def _version(db, user_id=1):
+        db.expire_all()
+        return db.get(models.User, user_id).token_version
+
+    def test_resetting_a_password_bumps_it(self, world):
+        db, user, admin = world
+        users_domain.reset_password(db, user, "newPass456", operator=admin)
+        assert self._version(db) == 1
+
+    def test_a_rejected_reset_leaves_it_alone(self, world):
+        db, user, admin = world
+        with pytest.raises(HTTPException):
+            users_domain.reset_password(db, user, "123", operator=admin)
+        assert self._version(db) == 0
+
+    def test_changing_a_role_bumps_it(self, world):
+        db, user, admin = world
+        users_domain.update_role(db, user, "admin", operator=admin)
+        assert self._version(db) == 1
+
+    def test_saving_the_same_role_leaves_it_alone(self, world):
+        db, user, admin = world
+        user.role = "admin"
+        db.commit()
+        users_domain.update_role(db, user, "admin", operator=admin)
+        assert self._version(db) == 0
+
+    def test_editing_with_a_new_role_bumps_it(self, world):
+        db, user, admin = world
+        req = SimpleNamespace(username="old", name=None, phone="", email="", department=None, role="admin")
+        users_domain.update_user_info(db, user, req, operator=admin)
+        assert self._version(db) == 1
+
+    def test_editing_without_a_role_change_leaves_it_alone(self, world):
+        db, user, admin = world
+        req = SimpleNamespace(username="new", name="新名", phone="13800138000", email="a@b.com", department=None,
+                              role="member")
+        users_domain.update_user_info(db, user, req, operator=admin)
+        assert self._version(db) == 0
+
+    def test_two_retirements_that_read_the_same_old_version_both_count(self, db):
+        """本人改密和管理员重置撞在一起：两个请求都读到旧版本 4。读出来加一再写回的话，
+        后写的会把先写的盖掉，中间签出的令牌本该作废却还活着"""
+        db.add(models.User(id=1, username="u1", password_hash="x", name="U1", role="member", token_version=4))
+        db.commit()
+        factory = sessionmaker(bind=db.get_bind())
+
+        with factory() as first, factory() as second:
+            seen_by_first = first.get(models.User, 1)
+            seen_by_second = second.get(models.User, 1)        # 两个请求都读到 4
+            users_domain._retire_tokens(seen_by_first)
+            first.commit()
+            users_domain._retire_tokens(seen_by_second)
+            second.commit()
+
+        assert self._version(db) == 6

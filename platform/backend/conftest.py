@@ -116,6 +116,17 @@ def own_threads(request):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_login_throttle():
+    """登录限速的状态在进程内存里（core/login_throttle.py），应用又是全进程共用一个：不在每个用例
+    前后清零的话，前一个用例的失败次数会算到后一个头上"""
+    from app.core import login_throttle
+
+    login_throttle.throttle.reset()
+    yield
+    login_throttle.throttle.reset()
+
+
+@pytest.fixture(autouse=True)
 def fresh_execution_supervisor():
     """执行主管是进程内单例，停机（测试里进出 TestClient 的 with）之后不再接单。
     每个测试从干净的一个开始，免得前一个测试的停机把后面的提交全拒了。"""

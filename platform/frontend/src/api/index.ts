@@ -407,8 +407,10 @@ export const authApi = {
   register: (username: string, password: string, name?: string) =>
     http.post<{ token: string; user: User }>('/auth/register', { username, password, name }).then((r) => r.data),
   me: () => http.get<User>('/auth/me').then((r) => r.data),
-  changePassword: (newPassword: string) =>
-    http.post<{ message: string }>('/auth/change-password', { new_password: newPassword }).then((r) => r.data),
+  // 改完之后原来的令牌就作废了：响应里带回新令牌，调用方要先存下来再发别的请求。
+  // current_password：强制改密（首次登录）时不要
+  changePassword: (newPassword: string, currentPassword?: string) =>
+    http.post<{ message: string; token: string }>('/auth/change-password', { new_password: newPassword, current_password: currentPassword }).then((r) => r.data),
   // 头像：上传（base64 data URL）/ 删除 / 按 id 查 / 按 username 查
   updateAvatar: (avatar: string) =>
     http.put<{ message: string }>('/auth/avatar', { avatar }).then((r) => r.data),
@@ -465,7 +467,8 @@ export const envApi = {
   remove: (id: number) => http.delete(`/environments/${id}`),
   copy: (id: number) => http.post<Environment>(`/environments/${id}/copy`).then((r) => r.data),
   testDb: (id: number) => http.post<{ ok: boolean; message: string; test_result?: any }>(`/environments/${id}/test-db`).then((r) => r.data),
-  testLogin: (id: number) => http.post<{ ok: boolean; message: string; auth_header_name?: string; auth_header_preview?: string; base_url?: string }>(`/environments/${id}/test-login`).then((r) => r.data),
+  // 只回一句结论：不回显被测系统的 token（审计 SEC-13）
+  testLogin: (id: number) => http.post<{ ok: boolean; message: string; base_url?: string }>(`/environments/${id}/test-login`).then((r) => r.data),
   // 测试加解密：对已保存密钥库中指定密钥对（name 空=第一对）做配对校验 + 600 字节跨 3 段往返自检
   testCipher: (id: number, name?: string) =>
     http.post<{ ok: boolean; message: string; sample_cipher_len?: number }>(`/environments/${id}/test-cipher`, { name: name ?? '' }).then((r) => r.data),

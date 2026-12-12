@@ -9,6 +9,7 @@ skip-captcha-placeholder，执行时被测系统回 401，排查十分绕。
 """
 import pytest
 from sqlalchemy.orm import sessionmaker
+from types import SimpleNamespace
 
 from app import models
 from app.routers import environments as env_router
@@ -84,13 +85,30 @@ class TestTestLogin:
         assert "未从登录响应提取到 token" in r["message"]
         assert "$.data.token" in r["message"]
         assert "登录成功" not in r["message"]
-        assert "auth_header_preview" not in r  # 没有真 token 就没有可回显的鉴权头
+        assert set(r) == {"ok", "message"}      # 失败时只有结论
 
-    def test_token_extracted_reports_success_with_masked_preview(self, monkeypatch, db):
+    @pytest.mark.parametrize("token", ["T" * 40, "abc123"], ids=["long-token", "short-token"])
+    def test_success_reports_the_conclusion_without_the_token(self, monkeypatch, db, token):
+        """审计 SEC-13：此前成功响应里带鉴权头的前 20 个字符——不到 20 个的 token 整个原样回显——
+        任何登录用户点一下「测试登录」就能拿到被测系统的 token。现在只回一句结论"""
         env = _env(db, {**LOGIN_CFG, "token_jsonpath": "$.token"})
-        r = _test_login(monkeypatch, db, env, {"token": "T" * 40, "user": {"id": 1}})
-        assert r["ok"] is True
-        assert r["auth_header_name"] == "Authorization"
-        # 脱敏回显：只给前 20 字符，足以看出模板与 Bearer 前缀生效
-        full = "Bearer " + "T" * 40
-        assert r["auth_header_preview"] == full[:20] + "..."
+
+        r = _test_login(monkeypatch, db, env, {"token": token, "user": {"id": 1}})
+
+        assert r == {"ok": True, "message": "登录成功，token 已注入到 Authorization 头", "base_url": "http://sut"}
+
+    def test_session_mode_lists_the_cookie_names_not_their_values(self, monkeypatch, db):
+        """session 模式只回「保持了哪几个 Cookie」（名字），不回 Cookie 的值"""
+        env = _env(db, {**LOGIN_CFG, "login_mode": "session"})
+        client = FakeClient({"code": 200})
+        client.base_url = "http://sut"
+        client.session = SimpleNamespace(cookies=[SimpleNamespace(name="JSESSIONID", value="s3cret-session")],
+                                         request=lambda *args, **kwargs: SimpleNamespace(status_code=200),
+                                         close=lambda: None)
+        monkeypatch.setattr(runtime_service, "build_http_client", lambda e: client)
+
+        r = env_router.test_login(env_id=env.id, db=db, user=None)
+
+        assert r == {"ok": True, "message": "登录成功（session 模式），已保持 1 个 Cookie：JSESSIONID",
+                     "base_url": "http://sut"}
+        assert "s3cret-session" not in str(r)

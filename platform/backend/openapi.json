@@ -31,6 +31,7 @@
           "鉴权"
         ],
         "summary": "Login",
+        "description": "登录。限速按来源地址数（同一个来源登同一个账号 15 分钟内 5 次、整个来源 10 次），\n不锁账号：别人连错多少次都锁不到管理员。来源地址取连接对端的地址，不自己解析转发头",
         "operationId": "login_api_auth_login_post",
         "requestBody": {
           "content": {
@@ -168,7 +169,7 @@
           "鉴权"
         ],
         "summary": "Change Password",
-        "description": "用户自助修改密码。\n\n用于默认 admin 首次登录强制改密，或用户主动修改自己的密码。\n强制改密场景用户刚登录已验证身份，故不要求旧密码。\n改密成功后清空 must_change_password 标记。",
+        "description": "用户自助修改密码。\n\n要验当前密码；默认 admin 首次登录的强制改密除外（刚用初始密码登录，已验证身份）。\n当前密码不对的尝试和登录失败记在同一本账上（同样限速）：拿着会话的人不能在这里\n无限次试密码。改密成功后清空 must_change_password 标记，这个账号此前签发的令牌\n全部作废（别的设备要重新登录），响应里带一个新的令牌。",
         "operationId": "change_password_api_auth_change_password_post",
         "security": [
           {
@@ -209,7 +210,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MessageOut"
+                  "$ref": "#/components/schemas/ChangePasswordOut"
                 }
               }
             }
@@ -2256,7 +2257,7 @@
           "环境"
         ],
         "summary": "Test Login",
-        "description": "测试登录配置：按 env 已保存的 login_config 尝试登录并提取 token。\n复用 runtime_service 的 build_http_client + login 逻辑，保证测试与实际执行行为一致。",
+        "description": "测试登录配置：按 env 已保存的 login_config 尝试登录并提取 token。\n复用 runtime_service 的 build_http_client + login 逻辑，保证测试与实际执行行为一致。\n响应只有一句结论（ok / message / base_url）：不回显被测系统的 token 或 Cookie 值。",
         "operationId": "test_login_api_environments__env_id__test_login_post",
         "security": [
           {
@@ -8962,7 +8963,7 @@
           "文件中心"
         ],
         "summary": "Upload File",
-        "description": "上传单个文件，sha256 去重，同项目同内容复用物理文件",
+        "description": "上传单个文件，sha256 去重，同项目同内容复用物理文件。\n\n类型按扩展名定，不信客户端声明的 Content-Type：网页和 SVG 不收；认识的扩展名记标准类型，\n其余（含没有扩展名的）按二进制流存。单个文件的大小上限是 MAX_UPLOAD_SIZE_MB（默认 50），\n整个请求体另有一道上限，超了在解析表单时就被拦下（core/body_limit.py）。",
         "operationId": "upload_file_api_files_upload_post",
         "security": [
           {
@@ -9419,7 +9420,7 @@
           "文件中心"
         ],
         "summary": "Preview File",
-        "description": "预览文件：图片/PDF 内嵌展示，其他类型返回 415 不支持",
+        "description": "预览文件：位图图片/PDF 内嵌展示，其他类型（含 SVG）返回 415 不支持",
         "operationId": "preview_file_api_files__file_id__preview_get",
         "security": [
           {
@@ -11430,11 +11431,41 @@
         "title": "CaseSplitRequest",
         "description": "用例拆分：抽离 node_ids 到新用例（scan-split 阶段只需 node_ids，执行阶段才要新用例名）"
       },
+      "ChangePasswordOut": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "token": {
+            "type": "string",
+            "title": "Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message",
+          "token"
+        ],
+        "title": "ChangePasswordOut",
+        "description": "自助改密：改完之前签发的令牌全部作废，这里带回一个新的"
+      },
       "ChangePasswordRequest": {
         "properties": {
           "new_password": {
             "type": "string",
             "title": "New Password"
+          },
+          "current_password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Password"
           }
         },
         "type": "object",
@@ -11442,7 +11473,7 @@
           "new_password"
         ],
         "title": "ChangePasswordRequest",
-        "description": "用户自助改密：仅需新密码（强制改密场景用户刚登录，已验证身份）"
+        "description": "用户自助改密：新密码 + 当前密码。强制改密（刚用初始密码登录，已验证身份）时不要当前密码，\n所以 schema 层只管可选，要不要由接口按账号状态定"
       },
       "CipherTestRequest": {
         "properties": {
@@ -14008,6 +14039,7 @@
         "properties": {
           "username": {
             "type": "string",
+            "maxLength": 100,
             "title": "Username"
           },
           "password": {

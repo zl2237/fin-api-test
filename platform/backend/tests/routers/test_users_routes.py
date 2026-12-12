@@ -72,8 +72,9 @@ def _rows(app_client, model, *fields, **where):
 def _stored(app_client, username):
     """库里某个用户行上断言要用的几列。"""
     (row,) = _rows(app_client, models.User, "password_hash", "failed_count", "locked_until", "updated_by",
-                   username=username)
-    return SimpleNamespace(password_hash=row[0], failed_count=row[1], locked_until=row[2], updated_by=row[3])
+                   "token_version", username=username)
+    return SimpleNamespace(password_hash=row[0], failed_count=row[1], locked_until=row[2], updated_by=row[3],
+                           token_version=row[4])
 
 
 def _logs(app_client):
@@ -354,9 +355,12 @@ class TestUpdateInfo:
 
 
 class TestResetPassword:
-    def test_sets_the_new_password_and_clears_the_lockout(self, app_client, tester):
+    def test_sets_the_new_password_and_signs_the_user_out(self, app_client, tester):
+        """重置之后对方已经登录的会话失效；旧机制留在库里的锁定两列不再动（账号级锁定已停用）"""
         bob_id = _add_user(app_client, "bob", password="OldPass123", failed_count=4,
                            locked_until=datetime.now() + timedelta(minutes=5))
+        with app_client.factory() as db:
+            bob_token = auth.create_token(db.get(models.User, bob_id))
 
         response = app_client.client.put(f"/api/users/{bob_id}/password", json={"password": "NewPass456"})
 
@@ -365,8 +369,13 @@ class TestResetPassword:
         stored = _stored(app_client, "bob")
         assert auth.verify_password("NewPass456", stored.password_hash)
         assert not auth.verify_password("OldPass123", stored.password_hash)
-        assert (stored.failed_count, stored.locked_until, stored.updated_by) == (0, None, TESTER)
+        assert (stored.failed_count, stored.updated_by, stored.token_version) == (4, TESTER, 1)
+        assert stored.locked_until is not None
         assert _logs(app_client) == [("update", "bob", "重置密码")]
+        # bob 来时带的令牌已作废
+        app_client.app.dependency_overrides.pop(app_client.get_current_user)
+        me = app_client.client.get("/api/auth/me", headers={"Authorization": f"Bearer {bob_token}"})
+        assert (me.status_code, me.json()) == (401, {"detail": "登录已失效，请重新登录"})
         login = app_client.client.post("/api/auth/login", json={"username": "bob", "password": "NewPass456"})
         assert login.status_code == 200
 

@@ -123,7 +123,7 @@ class TestGetCurrentUserChannels:
 
     def test_bearer_jwt_still_works(self, db, member):
         """回归：普通 JWT 路径不受影响（fin_ 前缀才分流）。"""
-        token = auth.create_token(member.id, member.username, member.role)
+        token = auth.create_token(member)
         cred = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
         user = auth.get_current_user(cred=cred, x_api_key=None, db=db)
         assert user.id == member.id
@@ -142,7 +142,7 @@ class TestGetCurrentUserChannels:
 
     def test_x_api_key_wins_over_jwt(self, db, member, project):
         """显式密钥头优先：密钥无效时不静默回落 JWT。"""
-        token = auth.create_token(member.id, member.username, member.role)
+        token = auth.create_token(member)
         cred = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
         with pytest.raises(HTTPException):
             auth.get_current_user(cred=cred, x_api_key="fin_wrong", db=db)

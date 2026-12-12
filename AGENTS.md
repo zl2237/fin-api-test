@@ -54,9 +54,13 @@ CI 在 Linux + Python 3.12 上跑；本机是 Windows + 3.14 时全绿不代表 
   （里面有被测系统的口令和业务数据），别在别的模块里重复记这些内容。日志里的凭证统一脱敏。
 - **错误**：对外错误是 `{code, detail}`，`detail` 永远是一句给用户看的话；不把异常原文、SQL、堆栈回给前端。
 - **测试**：路由层测试放 `tests/routers/`，用 conftest 的 `app_client`（真实应用 + 内存 SQLite）。会在后台跑的
-  调用（提交执行、重放、续跑、定时任务）必须用替身截断——测试不许留下还在跑的线程。测试自己起线程、自己收尾的，声明 `own_threads` 夹具，否则线程守卫会把它判成泄漏。
+  调用（提交执行、重放、续跑、定时任务）必须用替身截断——测试不许留下还在跑的线程。测试自己起线程、自己收尾的，声明 `own_threads` 夹具，否则线程守卫会把它判成泄漏。vitest 环境里 `el-form` 的校验从不判失败（真实浏览器里正常），行内校验要用真实浏览器验。
 - **数据库**：结构变更走 Alembic，向前兼容。新迁移要能在 `tests/test_migrations.py` 里
   把上一个版本的库升到最新之后与模型一致。
+- **验密码的接口**（登录、自助改密）：先 `throttle.admit(...)` 记一笔再去验，验对了 `cancel`；别写成「先查限速、
+  验完再记」——并发的一批请求会全都先过查这一关。
+- **登录令牌**：签发只走 `auth.create_token(user)`（令牌里带着账号的令牌版本）。改密码、重置密码、改角色这类「旧会话不该再有效」的地方要涨 `users.token_version`（`crud/users._retire_tokens`）；别在新接口里自己解析令牌内容。
+- **上传文件**：类型只由 `services/file_helpers.content_type_for` 按扩展名定，别信客户端声明的 Content-Type；能预览的只有位图图片和 PDF，往 `IMAGE_TYPES` / `CONTENT_TYPES` 里加类型前先想清楚它能不能带脚本。
 - **依赖**：`app/` 直接 import 的第三方包必须写进 `requirements.txt`；不 import 仓库外的任何本地模块。
 - **接口文档**：`platform/backend/openapi.json` 是导出产物，跟着代码一起提交；前端类型 `platform/frontend/src/types/api.gen.ts` 由它生成（`npm run gen:api`），两份一起提交。
 - **版本回滚**：原地恢复（`crud/versions.py`），不删了重建——接口 / 用例的 id 被画布、别的项目的节点、执行记录引用着，换了就对不上。回滚先过三道检查（别的项目的绑定、未结束的执行、被占用的编码），再和「回滚前自动快照」放进同一笔事务。
