@@ -200,6 +200,18 @@ deploy:
     - echo "CORS_ORIGINS=http://$SSH_HOST:8088" >> /tmp/.env.deploy
     # 内网保留交互式文档（/docs 现在默认关闭，靠这个变量显式打开）
     - echo "DOCS_ENABLED=true" >> /tmp/.env.deploy
+    # ---- 可选配置：CI 变量里配了才写（清单见 tests/test_settings.py，和 Settings 字段对账）----
+    # 部署每次都会重写服务器上的 .env：这些项只配在服务器上的话，下一次部署就被抹掉。
+    # SECRETS_KEY 尤其不能丢——库里已经加密的密钥靠它解开，丢了就只能逐个重填。
+    # 所以 CI 变量没配时，保留服务器上现有的那一个
+    - |
+      OPTIONAL_ENV_KEYS="ADMIN_INITIAL_PASSWORD DB_SSL WEB_CONCURRENCY REGISTER_ENABLED UPLOAD_ROOT MAX_UPLOAD_SIZE_MB TOKEN_CACHE_TTL_SECONDS LOG_FORMAT LOG_LEVEL LOG_HTTP_TRAFFIC EXECUTION_SUPERVISOR MAX_CONCURRENT_EXECUTIONS MAX_EXECUTION_QUEUE SHUTDOWN_GRACE_SECONDS ALLOW_MULTI_WORKER_UNSAFE OUTBOUND_ALLOWED_TARGETS OUTBOUND_ALLOW_LOOPBACK SECRETS_KEY"
+      SERVER_SECRETS_KEY=$(ssh -p $SSH_PORT $SSH_USER@$SSH_HOST "grep '^SECRETS_KEY=' $DEPLOY_DIR/platform/backend/.env 2>/dev/null | head -n 1 | cut -d= -f2-" || true)
+      if [ -z "$SECRETS_KEY" ]; then SECRETS_KEY="$SERVER_SECRETS_KEY"; fi
+      for key in $OPTIONAL_ENV_KEYS; do
+        eval "value=\${$key:-}"
+        if [ -n "$value" ]; then echo "$key=$value" >> /tmp/.env.deploy; fi
+      done
     - cd platform/frontend
     - tar czf /tmp/frontend-dist.tar.gz -C dist .
     - cd -

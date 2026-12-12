@@ -30,6 +30,8 @@ from . import crud, models
 from .core import APP_VERSION
 from .core.errors import register_error_handlers
 from .core.settings import settings
+from .core import secret_box
+from .services.environment_secrets import environments_with_unopenable_secrets
 from .crud import executions as exec_domain
 from .crud.executions import (
     STOPPED_IN_QUEUE,
@@ -144,6 +146,30 @@ def _check_config():
         raise RuntimeError(msg)
 
 
+def _unopenable_secrets_report(db) -> str | None:
+    """库里有密文、口令却解不开的环境清单；没有就返回 None"""
+    broken = environments_with_unopenable_secrets(db)
+    if not broken:
+        return None
+    return "；".join(f"#{env_id} {name}（{', '.join(columns)}）" for env_id, name, columns in broken)
+
+
+def _report_unopenable_secrets():
+    """口令没配 SECRETS_KEY、换了、或库里换进了别人的库：这些环境上的执行会失败（拿密文当口令去用），
+    界面上却只看到 ******。启动时按环境报出来，不然无从判断范围"""
+    db = SessionLocal()
+    try:
+        listed = _unopenable_secrets_report(db)
+    except Exception as e:  # noqa: BLE001  自查失败不影响启动
+        logger.warning("[安全] 检查库里的密文时出错（忽略）: %s", e)
+        return
+    finally:
+        db.close()
+    if listed:
+        logger.error("[安全] 库里有解不开的密文（SECRETS_KEY 没配或不对）。这些环境上的执行会失败，"
+                     "需要找回口令或重新填密钥：%s", listed)
+
+
 def on_startup():
     # 最先做：后面每一步的日志都要经过统一出口（级别、格式、请求 ID、脱敏）
     setup_logging(log_format=settings.log_format, level=settings.log_level,
@@ -152,6 +178,7 @@ def on_startup():
     _init_database()
     _check_schema()
     _ensure_default_admin()
+    _report_unopenable_secrets()
     _cleanup_old_executions()
     # 启动对账：单 worker 部署下，库里残留的「排队中 / 执行中」记录只可能属于上一个进程
     # （执行线程已随进程消失）。多 worker 时不做——别的进程可能真有执行在跑
@@ -257,6 +284,9 @@ async def lifespan(_: FastAPI):
     停机放进 finally：服务期间出异常、或者进程被强制退出（事件循环收尾时取消这个任务），
     也照样停调度器、收尾在途执行——和 on_event 的默认行为一致。不这样做的话，这些场景下
     在途的执行没人收尾，只能等下次启动对账"""
+    if not secret_box.box.enabled:
+        logger.warning("[安全] 没有配置 SECRETS_KEY：环境里的数据库密码、登录口令等仍以明文落库"
+                        "（配置方法见 docs/DEPLOYMENT.md「密钥落库加密」）")
     await run_in_threadpool(on_startup)
     try:
         yield

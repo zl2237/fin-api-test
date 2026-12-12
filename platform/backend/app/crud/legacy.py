@@ -2,6 +2,7 @@
 from datetime import datetime
 from typing import TypeVar, cast
 
+from fastapi import HTTPException
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -136,7 +137,8 @@ def log_operation(
 
 # ============ Project ============
 def create_project(db: Session, data: schemas.ProjectCreate, user_id: int | None = None) -> models.Project:
-    obj = models.Project(name=data.name, description=data.description, created_by=user_id, updated_by=user_id)
+    obj = models.Project(name=data.name, description=data.description, created_by=user_id, updated_by=user_id,
+                        owner_id=user_id)          # 新建的项目归创建人
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -164,6 +166,18 @@ def update_project(db: Session, project: models.Project, data: schemas.ProjectUp
     db.commit()
     db.refresh(project)
     return project
+
+
+def transfer_owner(db: Session, project: models.Project, new_owner_id: int) -> bool:
+    """移交项目的归属（删除项目 / 环境、管理 API 密钥、清理执行记录的权限跟着走）。
+    只有管理员能做——判断在路由；要移交的人得存在。返回是否真的改了"""
+    if db.get(models.User, new_owner_id) is None:
+        raise HTTPException(404, "要移交给的用户不存在")
+    previous = project.owner_id or project.created_by
+    if previous == new_owner_id:
+        return False
+    project.owner_id = new_owner_id
+    return True
 
 
 def _clear_datasets(db: Session, project_id: int | None = None, case_id: int | None = None):

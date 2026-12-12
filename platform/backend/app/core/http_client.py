@@ -2,9 +2,11 @@
 import logging
 
 import requests
+from requests.adapters import HTTPAdapter
 from requests.exceptions import Timeout
 from typing import Dict, Optional, Callable
 from .exceptions import HttpStatusError, JsonParseError, AuthError, HttpTimeoutError, BusinessError
+from . import outbound
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,25 @@ def _trunc_long_strings(obj, limit: int = 200):
     return obj
 
 
+class GuardedAdapter(HTTPAdapter):
+    """出站访问策略挂在传输层：经这个会话发出的每一个请求都先过策略——不只是 HttpClient 的
+    _request，登录和验证码直发的、重定向之后跟着去的，都在这里被拦下（审计 SEC-12）"""
+
+    # 签名沿用父类，这里只做前置检查
+    def send(self, request, **kwargs):  # type: ignore[override]
+        outbound.policy.check_url(request.url)
+        return super().send(request, **kwargs)
+
+
+def guarded_session() -> requests.Session:
+    """挂了出站访问策略的会话。平台自己发请求一律用它（被测系统的请求、企微机器人）：
+    requests 默认会跟随重定向，重定向之后的地址只有经这个会话才会被查"""
+    session = requests.Session()
+    for prefix in ("http://", "https://"):
+        session.mount(prefix, GuardedAdapter())
+    return session
+
+
 class HttpClient:
     def __init__(self, base_url: str = ""):
         """
@@ -30,7 +51,7 @@ class HttpClient:
         :param base_url: 接口基础地址
         """
         self.base_url = base_url
-        self.session = requests.Session()
+        self.session = guarded_session()
         self.headers: Dict[str, str] = {}
         self._token_refresh_callback: Optional[Callable[[], None]] = None
         # 业务成功码集合（响应 code 命中任一即成功）：不同系统约定不同

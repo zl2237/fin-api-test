@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from .. import auth, crud, models, schemas
-from ..auth import get_current_user
+from ..auth import can_manage_project, get_current_user
 from ..database import get_db
 
 router = APIRouter(prefix="/api/api-keys", tags=["API密钥"])
@@ -66,11 +66,12 @@ def delete_key(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
-    """吊销密钥：本人自删或管理员删任意；删除即失效。"""
+    """吊销密钥：本人自删；项目的创建人、管理员可以删本项目的任何密钥。删除即失效。"""
     obj = db.query(models.ApiKey).filter(models.ApiKey.id == key_id).first()
     if obj is None:
         raise HTTPException(404, "密钥不存在")
-    if user.role != "admin" and obj.created_by != user.id:
+    if user.role != "admin" and obj.created_by != user.id and not can_manage_project(
+            user, db.get(models.Project, obj.project_id)):
         raise HTTPException(403, "只能删除自己创建的密钥")
     key_id, name = obj.id, obj.name  # 先捕获：删除提交后实例过期不可再取
     db.delete(obj)

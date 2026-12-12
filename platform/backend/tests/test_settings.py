@@ -31,6 +31,7 @@ class TestDefaults:
         assert (s.admin_initial_password, s.register_enabled) == (None, False)
         assert (s.upload_root, s.max_upload_size_mb) == ("uploads", 50)
         assert s.token_cache_ttl_seconds == 1800
+        assert (s.outbound_allowed_targets, s.outbound_allow_loopback) == ((), False)
         assert (s.log_format, s.log_level, s.log_http_traffic) == ("text", "INFO", False)
 
     def test_blank_value_means_unset(self):
@@ -97,6 +98,32 @@ class TestParsing:
                 Settings.from_env(_complete(**{name: raw}))
             assert name in str(exc.value), raw
 
+    def test_outbound_policy_settings(self):
+        s = Settings.from_env(_complete(OUTBOUND_ALLOWED_TARGETS=" 10.0.0.0/8 , api.example.com, ",
+                                        OUTBOUND_ALLOW_LOOPBACK="true"))
+        assert s.outbound_allowed_targets == ("10.0.0.0/8", "api.example.com")
+        assert s.outbound_allow_loopback is True
+
+    def test_a_short_secrets_key_is_refused(self):
+        """太短的口令配了也不让启动：它直接决定库里密钥的安全"""
+        with pytest.raises(ConfigError) as exc:
+            Settings.from_env(_complete(SECRETS_KEY="too-short"))
+        assert "SECRETS_KEY" in str(exc.value)
+        assert Settings.from_env(_complete(SECRETS_KEY="x" * 32)).secrets_key == "x" * 32
+
+    @pytest.mark.parametrize("raw", [
+        "10.0.0.0/8;192.168.0.0/16",            # 分号分隔：整个是一条「网段」
+        "https://qyapi.weixin.qq.com",          # 粘了一个地址
+        "api.example.com:443",                   # 带端口
+        "10.0.0.0/33",
+        "outbound allowed",
+    ])
+    def test_a_malformed_allowlist_entry_is_refused_at_startup(self, raw):
+        """写错的条目留到运行期的话，每一次出站请求都会抛异常——连名单本该放行的地址也一起被拒"""
+        with pytest.raises(ConfigError) as exc:
+            Settings.from_env(_complete(OUTBOUND_ALLOWED_TARGETS=raw))
+        assert "OUTBOUND_ALLOWED_TARGETS" in str(exc.value)
+
     def test_multi_worker_deployment_is_visible(self):
         assert Settings.from_env(_complete(WEB_CONCURRENCY="4")).single_worker is False
 
@@ -132,6 +159,22 @@ class TestEnvExampleStaysInSync:
 
     def test_every_setting_is_documented(self):
         assert set(Settings.env_names()) - self._documented() == set()
+
+    def test_the_deploy_job_puts_every_setting_in_the_env_file(self):
+        """部署每次都会重写服务器上的 .env：每个配置项要么由部署脚本固定写入，要么在可选清单里
+        （CI 变量配了才写）。漏掉的只配在服务器上，下一次部署就被抹掉——SECRETS_KEY 被抹掉的话，
+        库里已经加密的密钥就解不开"""
+        import re
+
+        repo_root = Path(settings_module.__file__).resolve().parents[4]
+        text = (repo_root / ".gitlab-ci.yml").read_text(encoding="utf-8")
+        written = set(re.findall(r'echo "([A-Z_]+)=', text))
+        optional_line = re.search(r'OPTIONAL_ENV_KEYS="([^"]+)"', text)
+        assert optional_line, "部署脚本里的可选配置清单不见了"
+        optional = set(optional_line.group(1).split())
+        assert optional <= set(Settings.env_names()), "可选清单里有已经不读的变量"
+        assert set(Settings.env_names()) <= written | optional, set(Settings.env_names()) - written - optional
+        assert "SECRETS_KEY" in optional
 
     def test_documentation_lists_no_unknown_variables(self):
         assert self._documented() - set(Settings.env_names()) == set(), "有变量已经不读了，或者还没接进 Settings"

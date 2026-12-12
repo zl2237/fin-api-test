@@ -96,3 +96,21 @@ class TestMigrationIncrement:
         assert PLAN_RUN_ID in upgraded[1]["execution_records"]  # 可空：向前兼容，旧代码不写这一列
         token_version = next(c for c in inspect(self.engine).get_columns("users") if c["name"] == "token_version")
         assert (token_version["nullable"], str(token_version["default"])) == (False, TOKEN_VERSION_DEFAULT)
+
+    def test_existing_projects_get_an_owner_on_upgrade(self, config):
+        """加「项目创建人」那一格迁移：有创建人的归创建人，没有的（创建人已经不在了的也算）归第一个管理员"""
+        from sqlalchemy import text
+
+        command.downgrade(config, "d0e1f2a3b4c5")          # 加归属之前
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "INSERT INTO users (id, username, password_hash, role, must_change_password, failed_count) VALUES "
+                "(1, 'boss', 'x', 'admin', 0, 0), (3, 'later-admin', 'x', 'admin', 0, 0), (2, 'member', 'x', 'member', 0, 0)"))
+            connection.execute(text(
+                "INSERT INTO projects (id, name, sort_order, created_by) VALUES "
+                "(1, '甲', 0, 2), (2, '乙', 0, NULL), (3, '丙', 0, 99)"))
+        command.upgrade(config, "e1f2a3b4c5d6")
+        with self.engine.connect() as connection:
+            owners = dict(connection.execute(text("SELECT id, owner_id FROM projects")).all())
+
+        assert owners == {1: 2, 2: 1, 3: 1}

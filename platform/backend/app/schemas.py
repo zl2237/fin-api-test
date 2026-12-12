@@ -183,6 +183,8 @@ class ProjectCreate(BaseModel):
 class ProjectUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
+    # 移交归属：只有管理员能改（判断在路由）。和现在的归属相同则什么都不做
+    owner_id: int | None = None
 
 
 class ProjectReorderRequest(BaseModel):
@@ -195,6 +197,8 @@ class ProjectOut(ORMBase, AuditMixin):
     name: str
     description: str | None = None
     sort_order: int = 0
+    # 项目创建人：删除项目 / 环境、管理本项目的 API 密钥和执行记录，只有管理员或他能做
+    owner_id: int | None = None
     updated_by: int | None = None
     updated_by_name: str | None = None
 

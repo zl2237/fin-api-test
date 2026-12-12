@@ -8,7 +8,9 @@
   `problems()` 负责启动校验：一次性列全所有问题，而不是改一个报一个
 - `.env.example` 里出现的变量名必须和这里一致（`tests/test_settings.py` 守着）
 """
+import ipaddress
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -32,6 +34,13 @@ def _as_str(raw: str) -> str:
 
 def _as_optional_str(raw: str) -> str | None:
     return raw.strip() or None
+
+
+def _as_secrets_key(raw: str) -> str:
+    value = raw.strip()
+    if len(value) < 16:
+        raise ConfigError("SECRETS_KEY 至少 16 个字符（建议用 python -c \"import secrets; print(secrets.token_urlsafe(32))\" 生成）")
+    return value
 
 
 def _as_bool(raw: str) -> bool:
@@ -61,6 +70,32 @@ def _as_non_negative_int(raw: str) -> int:
 
 def _as_csv(raw: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+
+
+def _as_outbound_targets(raw: str) -> tuple[str, ...]:
+    """出站白名单：逗号分隔的网段或域名 / IP。写错了在这里就报出来——留到运行期的话，每一次出站请求
+    都会抛异常，连名单本该放行的地址也一起被拒"""
+    entries = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if "/" in item:
+            try:
+                ipaddress.ip_network(item, strict=False)
+            except ValueError:
+                raise ConfigError(f"OUTBOUND_ALLOWED_TARGETS 里「{item}」不是合法的网段（形如 10.0.0.0/8）") from None
+        elif not _HOSTNAME_RE.fullmatch(item):
+            try:
+                ipaddress.ip_address(item)
+            except ValueError:
+                raise ConfigError(f"OUTBOUND_ALLOWED_TARGETS 里「{item}」不是合法的域名、IP 或网段"
+                                  "（逗号分隔，不带协议和端口）") from None
+        entries.append(item)
+    return tuple(entries)
 
 
 def _as_log_format(raw: str) -> str:
@@ -104,6 +139,9 @@ class Settings:
     max_execution_queue: int
     shutdown_grace_seconds: int
     allow_multi_worker_unsafe: bool
+    outbound_allowed_targets: tuple[str, ...]
+    outbound_allow_loopback: bool
+    secrets_key: str
 
     # (字段, 环境变量, 解析, 默认值, 说明)。默认值写在这里，不再散落在各处 `getenv(key, default)` 里
     _FIELDS = (
@@ -142,6 +180,14 @@ class Settings:
          "服务停止时等待在途执行结束的秒数，到点仍在跑的标成已中断（须 ≥ 0）"),
         ("allow_multi_worker_unsafe", "ALLOW_MULTI_WORKER_UNSAFE", _as_bool, False,
          "多 worker 部署时仍然启动。不推荐：调度器、启动对账、执行主管都假设只有一个进程"),
+        ("outbound_allowed_targets", "OUTBOUND_ALLOWED_TARGETS", _as_outbound_targets, (),
+         "出站白名单（可选）：逗号分隔的网段或域名，配了之后平台只连这些目标，其余一律拒绝。公开实例应配置"),
+        ("outbound_allow_loopback", "OUTBOUND_ALLOW_LOOPBACK", _as_bool, False,
+         "被测服务就跑在同一台机器上时放开环回地址（云元数据地址仍然拒绝）"),
+        ("secrets_key", "SECRETS_KEY", _as_secrets_key, "",
+         "环境里密钥落库加密的口令（AES-GCM，至少 16 个字符），生成：python -c \"import secrets; "
+         "print(secrets.token_urlsafe(32))\"。不配则密钥照旧明文落库；配了要保管好——丢了或换了，"
+         "库里已加密的密钥就解不开"),
     )
 
     @classmethod

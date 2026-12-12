@@ -23,6 +23,7 @@ class FakeDb:
         self.admin_count = admin_count
         self.added = []
         self.committed = 0
+        self.updated = 0
 
     def query(self, *_a, **_kw):
         db = self
@@ -39,6 +40,10 @@ class FakeDb:
 
             def all(self):
                 return []
+
+            def update(self, *a, **kw):
+                db.updated += 1
+                return 0
 
             def in_(self, *a):
                 return self
@@ -127,6 +132,28 @@ class TestDeleteUser:
             users_domain.delete_user(db, user, operator=_admin())
         assert e.value.status_code == 400
         assert "管理员" in e.value.detail
+
+    def test_deleting_a_member_hands_their_projects_to_the_admin(self, make_sqlite_engine):
+        """建过项目的成员被删：项目移交给操作的管理员，回话里要说移交了几个"""
+        engine = make_sqlite_engine()
+        models.Base.metadata.create_all(engine)
+        db = sessionmaker(bind=engine)()
+        alice = models.User(id=2, username="alice", password_hash="x", name="A", role="member")
+        bob = models.User(id=3, username="bob", password_hash="x", name="B", role="member")
+        admin = models.User(id=9, username="boss", password_hash="x", name="Boss", role="admin")
+        db.add_all([alice, bob, admin])
+        db.commit()
+        for name, owner, created_by in (("甲", 2, 2), ("乙", None, 2), ("丙", 3, 3)):   # 乙：归属为空、按创建人算
+            db.add(models.Project(name=name, owner_id=owner, created_by=created_by))
+        db.commit()
+
+        handed_over = users_domain.delete_user(db, alice, operator=admin)
+
+        assert handed_over == 2
+        db.expire_all()
+        db.close()
+        assert {p.name: p.owner_id for p in db.query(models.Project).all()} == {"甲": 9, "乙": 9, "丙": 3}
+        assert db.get(models.User, 2) is None
 
 
 class TestTokenVersion:

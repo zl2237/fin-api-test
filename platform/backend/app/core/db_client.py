@@ -4,6 +4,7 @@ import logging
 import pymysql
 from pymysql.cursors import DictCursor
 from .exceptions import DBQueryError
+from . import outbound
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,7 @@ class DBClient:
 
         # 创建新连接
         try:
+            outbound.policy.check(self.host, self.port)      # 环回 / 云元数据地址 / 白名单外：不去
             self.conn = pymysql.connect(
                 host=self.host,
                 port=self.port,

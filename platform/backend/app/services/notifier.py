@@ -15,6 +15,7 @@ notifier 自己查表，webhook 存在性与 enable_on_success/enable_on_failure
 import logging
 
 from .. import models
+from ..core import outbound
 from ..core.wecom import WeComRobot
 # 终态清单与方案聚合通知的看门狗共用一份（interrupted = 重启 / 停机时被中断，可续跑）
 from ..crud.executions import FINAL_STATUSES as _TERMINAL_STATUSES
@@ -170,6 +171,7 @@ def _send_email(email_cfg: dict, subject: str, content: str, *, success_event: b
     msg["From"] = from_addr
     msg["To"] = ", ".join(recipients)
     logger.info("[通知发送] 发送邮件通知：%s → %s", subject, recipients)
+    outbound.policy.check(host, port)          # 环回 / 云元数据地址 / 白名单外：不去
     smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
     client = smtp_cls(host, port, timeout=15)
     try:
