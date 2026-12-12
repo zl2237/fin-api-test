@@ -142,6 +142,33 @@ class TestAllowlist:
         with pytest.raises(OutboundBlocked):
             self.POLICY.check("no-such-host.invalid", 443)
 
+    def test_a_listed_name_is_still_resolved_and_a_refused_address_is_refused(self, monkeypatch):
+        """名单里写着域名只免去「白名单匹配」；解析出来的地址照样要过默认拒绝那一档——不然一个指向
+        云元数据地址的域名写进名单，等于直接放它进去"""
+        monkeypatch.setattr(outbound, "_resolve", _resolving_to("169.254.169.254"))
+
+        with pytest.raises(OutboundBlocked):
+            OutboundPolicy(allowed_targets=("10.20.0.0/16", "sut.example.com")).check("sut.example.com", 80)
+
+    def test_localhost_in_the_list_does_not_open_loopback(self, monkeypatch):
+        monkeypatch.setattr(outbound, "_resolve", _resolving_to("127.0.0.1"))
+
+        with pytest.raises(OutboundBlocked):
+            OutboundPolicy(allowed_targets=("localhost",)).check("localhost", 6379)
+
+    def test_a_listed_name_that_resolves_to_an_unlisted_address_is_allowed(self, monkeypatch):
+        monkeypatch.setattr(outbound, "_resolve", _resolving_to("8.8.8.8"))
+
+        OutboundPolicy(allowed_targets=("sut.example.com",)).check("sut.example.com", 443)
+
+    def test_a_malformed_entry_does_not_blow_up_every_request(self, monkeypatch):
+        """写坏的条目启动时就该被配置校验拦下；漏到这里也不让它把请求炸掉"""
+        monkeypatch.setattr(outbound, "_resolve", _resolving_to("10.0.0.1"))
+
+        with pytest.raises(OutboundBlocked) as caught:
+            OutboundPolicy(allowed_targets=("10.0.0.0/8;192.168.0.0/16",)).check("10.0.0.1", 80)
+        assert "白名单" in str(caught.value)
+
     def test_the_list_does_not_open_the_refused_addresses(self):
         with pytest.raises(OutboundBlocked):
             OutboundPolicy(allowed_targets=("0.0.0.0/0",)).check("169.254.169.254", 80)
@@ -275,6 +302,19 @@ class TestDatabaseExit:
         client.connect()
 
         assert [kw["host"] for kw in connects] == ["10.0.0.8"]
+
+
+class TestWecomRedirect:
+    def test_a_redirect_to_a_refused_address_is_not_followed(self, strict, monkeypatch):
+        """企微机器人地址任何成员都能改。对方回 302 指向环回 / 云元数据地址时不能跟着去——
+        requests 默认跟随重定向，所以它也要走挂了策略的会话"""
+        from app.core.wecom import WeComRobot
+
+        sent = _stub_transport(monkeypatch, [(302, {"Location": "http://169.254.169.254/latest/meta-data/"})])
+
+        WeComRobot("http://10.0.0.8/hook").send_markdown("标题", "内容")     # 失败只记日志
+
+        assert sent == ["http://10.0.0.8/hook"]
 
 
 class TestNotificationExits:

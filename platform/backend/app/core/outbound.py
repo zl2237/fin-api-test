@@ -69,16 +69,14 @@ def _is_refused(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 def _in_allowlist(address: ipaddress.IPv4Address | ipaddress.IPv6Address, entries: tuple[str, ...]) -> bool:
     for entry in entries:
-        if "/" in entry:
-            if address in ipaddress.ip_network(entry):
-                return True
-            continue
         try:
-            entry_address = _address(entry)
+            if "/" in entry:
+                if address in ipaddress.ip_network(entry):
+                    return True
+            elif _address(entry) == address:
+                return True
         except ValueError:
-            continue                                      # 域名条目只在 check 里按名字匹配
-        if entry_address == address:
-            return True
+            continue          # 写坏的条目启动时就该被配置校验拦下；漏到这里也不让它把请求炸掉
     return False
 
 
@@ -112,15 +110,13 @@ class OutboundPolicy:
         if literal is not None:
             self._check_address(host, literal)
             return
-        names = {entry.lower() for entry in self.allowed_targets if "/" not in entry}
-        if self.allowed_targets and host.lower() in names:
-            return                                      # 白名单里写着这个域名
+        listed = host.lower() in {entry.lower() for entry in self.allowed_targets if "/" not in entry}
         try:
             resolved = _resolve(host, port)
         except (OSError, ValueError, TypeError, UnicodeError, OverflowError):
             resolved = []                                 # 解析不了（socket.gaierror 是 OSError 的子类）
         if not resolved:
-            if self.allowed_targets:
+            if self.allowed_targets and not listed:
                 raise OutboundBlocked(f"出站策略：{host} 解析不出地址，也不在出站白名单里")
             return                                      # 交给连接自己去报错
         for ip, _port in resolved:
@@ -128,17 +124,19 @@ class OutboundPolicy:
                 address = _address(ip)
             except ValueError:
                 raise OutboundBlocked(f"出站策略：不去 {host}（解析出的地址 {ip} 看不懂）") from None
-            self._check_address(host, address, shown=f"{host}（{ip}）")
+            # 白名单里写着这个域名，只免去「白名单匹配」；默认拒绝的那一档（环回、云元数据地址）照过——
+            # 不然把 localhost 写进名单就等于放开了环回
+            self._check_address(host, address, shown=f"{host}（{ip}）", enforce_allowlist=not listed)
 
     def _check_address(self, host: str, address: ipaddress.IPv4Address | ipaddress.IPv6Address,
-                       shown: str | None = None) -> None:
+                       shown: str | None = None, enforce_allowlist: bool = True) -> None:
         shown = shown or host
         if _is_refused(address):
             if self.allow_loopback and any(address in network for network in _LOOPBACK_NETWORKS):
                 pass
             else:
                 raise OutboundBlocked(f"出站策略：不去 {shown}（环回 / 未指定 / 链路本地 / 云元数据地址）")
-        if self.allowed_targets and not _in_allowlist(address, self.allowed_targets):
+        if enforce_allowlist and self.allowed_targets and not _in_allowlist(address, self.allowed_targets):
             raise OutboundBlocked(f"出站策略：{shown} 不在出站白名单里（OUTBOUND_ALLOWED_TARGETS）")
 
 

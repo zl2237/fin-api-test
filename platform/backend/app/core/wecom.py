@@ -3,9 +3,9 @@ from typing import Any
 
 import logging
 
-import requests
 
 from . import outbound
+from .http_client import guarded_session
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ class WeComRobot:
         }
         try:
             outbound.policy.check_url(self.webhook)
-            resp = requests.post(self.webhook, json=payload, timeout=10)
+            resp = guarded_session().post(self.webhook, json=payload, timeout=10)
             logger.info(f"企微推送响应：{resp.text}")
             return resp.json()
         except Exception as e:

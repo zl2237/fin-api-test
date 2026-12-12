@@ -35,6 +35,15 @@ class GuardedAdapter(HTTPAdapter):
         return super().send(request, **kwargs)
 
 
+def guarded_session() -> requests.Session:
+    """挂了出站访问策略的会话。平台自己发请求一律用它（被测系统的请求、企微机器人）：
+    requests 默认会跟随重定向，重定向之后的地址只有经这个会话才会被查"""
+    session = requests.Session()
+    for prefix in ("http://", "https://"):
+        session.mount(prefix, GuardedAdapter())
+    return session
+
+
 class HttpClient:
     def __init__(self, base_url: str = ""):
         """
@@ -42,9 +51,7 @@ class HttpClient:
         :param base_url: 接口基础地址
         """
         self.base_url = base_url
-        self.session = requests.Session()
-        for prefix in ("http://", "https://"):
-            self.session.mount(prefix, GuardedAdapter())       # 出站访问策略
+        self.session = guarded_session()
         self.headers: Dict[str, str] = {}
         self._token_refresh_callback: Optional[Callable[[], None]] = None
         # 业务成功码集合（响应 code 命中任一即成功）：不同系统约定不同

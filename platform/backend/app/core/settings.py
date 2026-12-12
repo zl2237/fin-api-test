@@ -8,7 +8,9 @@
   `problems()` 负责启动校验：一次性列全所有问题，而不是改一个报一个
 - `.env.example` 里出现的变量名必须和这里一致（`tests/test_settings.py` 守着）
 """
+import ipaddress
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -68,6 +70,32 @@ def _as_non_negative_int(raw: str) -> int:
 
 def _as_csv(raw: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+
+
+def _as_outbound_targets(raw: str) -> tuple[str, ...]:
+    """出站白名单：逗号分隔的网段或域名 / IP。写错了在这里就报出来——留到运行期的话，每一次出站请求
+    都会抛异常，连名单本该放行的地址也一起被拒"""
+    entries = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if "/" in item:
+            try:
+                ipaddress.ip_network(item, strict=False)
+            except ValueError:
+                raise ConfigError(f"OUTBOUND_ALLOWED_TARGETS 里「{item}」不是合法的网段（形如 10.0.0.0/8）") from None
+        elif not _HOSTNAME_RE.fullmatch(item):
+            try:
+                ipaddress.ip_address(item)
+            except ValueError:
+                raise ConfigError(f"OUTBOUND_ALLOWED_TARGETS 里「{item}」不是合法的域名、IP 或网段"
+                                  "（逗号分隔，不带协议和端口）") from None
+        entries.append(item)
+    return tuple(entries)
 
 
 def _as_log_format(raw: str) -> str:
@@ -152,7 +180,7 @@ class Settings:
          "服务停止时等待在途执行结束的秒数，到点仍在跑的标成已中断（须 ≥ 0）"),
         ("allow_multi_worker_unsafe", "ALLOW_MULTI_WORKER_UNSAFE", _as_bool, False,
          "多 worker 部署时仍然启动。不推荐：调度器、启动对账、执行主管都假设只有一个进程"),
-        ("outbound_allowed_targets", "OUTBOUND_ALLOWED_TARGETS", _as_csv, (),
+        ("outbound_allowed_targets", "OUTBOUND_ALLOWED_TARGETS", _as_outbound_targets, (),
          "出站白名单（可选）：逗号分隔的网段或域名，配了之后平台只连这些目标，其余一律拒绝。公开实例应配置"),
         ("outbound_allow_loopback", "OUTBOUND_ALLOW_LOOPBACK", _as_bool, False,
          "被测服务就跑在同一台机器上时放开环回地址（云元数据地址仍然拒绝）"),
