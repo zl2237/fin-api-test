@@ -65,6 +65,23 @@ class TestAccountLimit:
 
         throttle.check("203.0.113.7", "alice")
 
+    def test_failures_right_at_the_edge_of_the_window_stop_counting(self, clock):
+        """正好 15 分钟前的失败不再算数。整体清垃圾 90 秒才跑一次，这一次轮不到它：
+        靠读的时候自己把过期的丢掉（顺便把这个键从内存里去掉）"""
+        throttle = LoginThrottle(clock=lambda: clock[0])
+        clock[0] = 1100.0
+        _wrong(throttle, times=5)                      # 第 1100 秒连错 5 次
+        clock[0] = 1999.0                              # 899 秒后：还差 1 秒才满 15 分钟
+
+        with pytest.raises(LoginLimited) as caught:
+            throttle.check("203.0.113.7", "alice")
+        assert caught.value.retry_after == 1
+
+        clock[0] = 2000.0                              # 正好 15 分钟
+
+        throttle.check("203.0.113.7", "alice")
+        assert throttle.tracked == 0
+
     def test_a_new_failure_right_after_a_slot_freed_blocks_again(self, clock):
         """被挡期间不记新的失败；最早的一次失败出窗口、名额刚空出来时放行——这时再错一次，
         窗口里又是 5 次"""

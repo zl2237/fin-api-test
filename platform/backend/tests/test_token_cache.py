@@ -202,6 +202,16 @@ class TestLifetime:
         assert EnvTokenCache.refresh_shared(1, "T1", lambda: "T2") == "T2"
         assert EnvTokenCache.get(1) == "T2"
 
+    def test_someone_elses_new_token_is_not_reused_once_it_has_expired_too(self, clock):
+        """401 时缓存里已经是别人重登后的新 token，但它也过了存活时间：不能拿来复用，得再登一次"""
+        EnvTokenCache.login_shared(1, lambda: "T1")
+
+        clock[0] += 1000
+        assert EnvTokenCache.refresh_shared(1, "T1", lambda: "T2") == "T2"     # 别人已经重登过
+        clock[0] += 30 * 60 + 1                                               # T2 也过期了
+
+        assert EnvTokenCache.refresh_shared(1, "T1", lambda: "T3") == "T3"
+
     def test_a_relogin_starts_the_clock_again(self, clock):
         EnvTokenCache.login_shared(1, lambda: "T1")
 
