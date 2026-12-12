@@ -19,12 +19,9 @@ router = APIRouter(prefix="/api/auth", tags=["鉴权"])
 # 需要临时开放（如新环境初始化首账号）时在 .env 置 REGISTER_ENABLED=1 并重启
 
 
-def _refuse_if_limited(ip: str, username: str) -> None:
-    """这个来源登这个账号失败太多次：窗口空出名额之前不受理（403 / 429，带 Retry-After）"""
-    try:
-        throttle.check(ip, username)
-    except LoginLimited as e:
-        raise HTTPException(e.status_code, e.detail, headers={"Retry-After": str(e.retry_after)})
+def _limited(e: LoginLimited) -> HTTPException:
+    """限速的回应：403 / 429，带 Retry-After（还有几秒放行）"""
+    return HTTPException(e.status_code, e.detail, headers={"Retry-After": str(e.retry_after)})
 
 
 @router.post("/login", response_model=schemas.LoginResponse)
@@ -33,15 +30,21 @@ def login(data: schemas.LoginRequest, request: Request, db: Session = Depends(ge
     不锁账号：别人连错多少次都锁不到管理员。来源地址取连接对端的地址，不自己解析转发头
     """
     ip = request.client.host if request.client else ""
-    _refuse_if_limited(ip, data.username)
+    try:
+        stamp = throttle.admit(ip, data.username)      # 先记一笔失败再放行，验对了再撤
+    except LoginLimited as e:
+        raise _limited(e)
     try:
         user = auth_domain.authenticate_user(db, data.username, data.password)
     except HTTPException as e:
         if e.status_code != 401:
             raise
-        throttle.record_failure(ip, data.username)
-        _refuse_if_limited(ip, data.username)      # 这次失败刚好用满名额：回限速的提示
+        try:
+            throttle.check(ip, data.username)         # 这次失败刚好用满名额：回限速的提示
+        except LoginLimited as limited:
+            raise _limited(limited)
         raise
+    throttle.cancel(ip, data.username, stamp)         # 登录成功的这一次不算失败
     token = create_token(user)
     return schemas.LoginResponse(
         token=token,
@@ -72,14 +75,33 @@ def change_password(
     data: schemas.ChangePasswordRequest,
     current: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    # request 直接调用时可以省略：省略时不限速（没有来源地址）
+    request: Request = None,  # type: ignore[assignment]
 ):
     """用户自助修改密码。
 
     要验当前密码；默认 admin 首次登录的强制改密除外（刚用初始密码登录，已验证身份）。
-    改密成功后清空 must_change_password 标记，这个账号此前签发的令牌全部作废
-    （别的设备要重新登录），响应里带一个新的令牌。
+    当前密码不对的尝试和登录失败记在同一本账上（同样限速）：拿着会话的人不能在这里
+    无限次试密码。改密成功后清空 must_change_password 标记，这个账号此前签发的令牌
+    全部作废（别的设备要重新登录），响应里带一个新的令牌。
     """
-    auth_domain.change_password(db, current, data.new_password, data.current_password)
+    ip = request.client.host if request is not None and request.client else ""
+    try:
+        stamp = throttle.admit(ip, current.username)    # 先记一笔，当前密码对了再撤
+    except LoginLimited as e:
+        raise _limited(e)
+    try:
+        auth_domain.change_password(db, current, data.new_password, data.current_password)
+    except HTTPException as e:
+        if not isinstance(e, auth_domain.WrongCurrentPassword):
+            throttle.cancel(ip, current.username, stamp)     # 新密码不够强之类，不是在试密码
+        else:
+            try:
+                throttle.check(ip, current.username)         # 这次刚好用满名额：回限速的提示
+            except LoginLimited as limited:
+                raise _limited(limited)
+        raise
+    throttle.cancel(ip, current.username, stamp)
     return {"message": "密码修改成功", "token": create_token(current)}
 
 

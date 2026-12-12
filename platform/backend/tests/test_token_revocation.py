@@ -90,6 +90,16 @@ class TestChangingYourOwnPassword:
 
         assert (auth.decode_token(old)["ver"], auth.decode_token(new)["ver"]) == (0, 1)
 
+    def test_the_new_token_carries_whatever_version_the_account_is_at(self, real):
+        alice_id = _add_user(real, "alice")
+        with real.factory() as db:
+            db.get(models.User, alice_id).token_version = 4
+            db.commit()
+
+        new = _change_own_password(real.client, _login(real.client, "alice")).json()["token"]
+
+        assert auth.decode_token(new)["ver"] == 5
+
     def test_every_device_is_signed_out(self, real):
         """在手机上改了密码，电脑上那个会话也失效——此前两边都能用到 7 天期满"""
         _add_user(real, "alice")

@@ -15,8 +15,11 @@ services:
         generateValue: true # Render 自动生成随机密钥
       - key: DOCS_ENABLED
         value: "false" # 公开实例不开放 /docs 与 /openapi.json（默认已是关闭，这里写明）
+      # 登录限速按来源地址数。Render 的代理不在同一台机器上，不配的话所有人共用一个名额；
+      # 只信私有网段，不能配成 "*"——全信取的是客户端自己带的 X-Forwarded-For，
+      # 每个请求换一个假地址就多一份名额，限速等于没有（见 docs/DEPLOYMENT.md「登录限速」）
       - key: FORWARDED_ALLOW_IPS
-        value: "*" # 登录限速按来源地址数；Render 的代理不在同一台机器上，不配的话所有人共用一个名额（见 docs/DEPLOYMENT.md「登录限速」）
+        value: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
       - key: DB_SSL
         value: "true" # TiDB Serverless 强制 TLS
       - key: DB_HOST # 以下为 TiDB Serverless 连接参数，创建 Blueprint 时填写

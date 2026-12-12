@@ -17,8 +17,9 @@ def clock():
 
 
 def _wrong(throttle, ip="203.0.113.7", username="alice", times=1):
+    """连错几次：每个请求进来时先记一笔（admit），密码错了就不撤"""
     for _ in range(times):
-        throttle.record_failure(ip, username)
+        throttle.admit(ip, username)
 
 
 class TestAccountLimit:
@@ -97,7 +98,7 @@ class TestAccountLimit:
         with pytest.raises(LoginLimited):
             throttle.check("203.0.113.7", "alice")
 
-    @pytest.mark.parametrize("other", ["Alice", "ALICE", " alice ", "alice\n"])
+    @pytest.mark.parametrize("other", ["Alice", "ALICE", " alice ", "alice\n", "álice", "ÀLICE", "ａｌｉｃｅ"])
     def test_usernames_differing_only_by_case_or_space_share_one_bucket(self, clock, other):
         """换个大小写就多一份名额的话，一个账号能被拆成几十份来试"""
         throttle = LoginThrottle(clock=lambda: clock[0])
@@ -153,13 +154,49 @@ class TestAddressLimit:
 
     def test_retry_after_is_rounded_up_to_whole_seconds(self, clock):
         throttle = LoginThrottle(clock=lambda: clock[0])
-        _wrong(throttle, times=10)
+        for index in range(10):                  # 分散在不同账号上：只触来源地址这一条线
+            _wrong(throttle, username=f"ghost-{index}")
         clock[0] += 0.5
 
         with pytest.raises(LoginLimited) as caught:
             throttle.check("203.0.113.7", "alice")
 
         assert caught.value.retry_after == 900
+
+
+class TestAdmission:
+    """请求进来时先记一笔、验对了再撤：查和记在同一把锁里（并发的那一半在路由测试里）"""
+
+    def test_an_attempt_that_succeeds_is_not_counted_as_a_failure(self, clock):
+        throttle = LoginThrottle(clock=lambda: clock[0])
+        for _ in range(10):
+            stamp = throttle.admit("203.0.113.7", "alice")
+            throttle.cancel("203.0.113.7", "alice", stamp)
+
+        throttle.check("203.0.113.7", "alice")
+        assert throttle.tracked == 0              # 两个表里都不留
+
+    def test_the_sixth_attempt_is_not_admitted_and_leaves_no_trace(self, clock):
+        throttle = LoginThrottle(clock=lambda: clock[0])
+        for _ in range(5):
+            throttle.admit("203.0.113.7", "alice")
+
+        with pytest.raises(LoginLimited) as caught:
+            throttle.admit("203.0.113.7", "alice")
+
+        assert (caught.value.status_code, caught.value.retry_after) == (403, 900)
+        assert throttle.tracked == 2              # 「账号 + 来源」和来源各一个键，被挡的那次没多留
+
+    def test_cancelling_an_attempt_that_was_already_swept_out_is_harmless(self, clock):
+        throttle = LoginThrottle(clock=lambda: clock[0])
+        stamp = throttle.admit("203.0.113.7", "alice")
+        clock[0] += 901
+        throttle.check("203.0.113.9", "bob")      # 整体清一次：上一笔已经出了窗口
+        assert throttle.tracked == 0
+
+        throttle.cancel("203.0.113.7", "alice", stamp)
+
+        assert throttle.tracked == 0
 
 
 class TestHousekeeping:

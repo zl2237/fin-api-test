@@ -93,8 +93,9 @@ export interface paths {
          * @description 用户自助修改密码。
          *
          *     要验当前密码；默认 admin 首次登录的强制改密除外（刚用初始密码登录，已验证身份）。
-         *     改密成功后清空 must_change_password 标记，这个账号此前签发的令牌全部作废
-         *     （别的设备要重新登录），响应里带一个新的令牌。
+         *     当前密码不对的尝试和登录失败记在同一本账上（同样限速）：拿着会话的人不能在这里
+         *     无限次试密码。改密成功后清空 must_change_password 标记，这个账号此前签发的令牌
+         *     全部作废（别的设备要重新登录），响应里带一个新的令牌。
          */
         post: operations["change_password_api_auth_change_password_post"];
         delete?: never;

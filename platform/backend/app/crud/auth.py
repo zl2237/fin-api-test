@@ -19,6 +19,14 @@ from ..auth import hash_password, validate_password_strength, verify_password
 # 不存在的账号也拿它算一遍密码：和「密码错了」花同样的时间，从响应时间上分不出账号存不存在
 DUMMY_PASSWORD_HASH = hash_password("not-a-real-password")
 
+class WrongCurrentPassword(HTTPException):
+    """当前密码不对。单独成一个类型：路由要把它和「新密码不够强」区分开——前者是一次没猜中的
+    密码尝试，要记进限速；后者不是"""
+
+    def __init__(self):
+        super().__init__(400, "当前密码不正确")
+
+
 # 头像校验：base64 data URL，支持 jpeg/png/webp，上限 200KB（base64 后约 270KB 字符）
 _AVATAR_DATA_URL_RE = re.compile(r"^data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$")
 _AVATAR_MAX_BYTES = 200 * 1024
@@ -85,13 +93,15 @@ def change_password(db: Session, user: models.User, new_password: str,
         if not current_password:
             raise HTTPException(400, "请输入当前密码")
         if not verify_password(current_password, user.password_hash):
-            raise HTTPException(400, "当前密码不正确")
+            raise WrongCurrentPassword()
     if verify_password(new_password, user.password_hash):
         raise HTTPException(400, "新密码不能与当前密码相同")
     user.password_hash = hash_password(new_password)
     user.must_change_password = False
-    user.token_version = (user.token_version or 0) + 1
+    # 版本在数据库侧加一（不是读出来加一再写回）：两次改密撞在一起时，后写的不会把先写的盖掉
+    user.token_version = models.User.token_version + 1
     db.commit()
+    db.refresh(user)          # 调用方要按新版本签发令牌
 
 
 def validate_avatar(data_url: str) -> None:

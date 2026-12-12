@@ -26,6 +26,7 @@ class FakeDb:
         self._count = count
         self.added = []
         self.committed = 0
+        self.refreshed = []
 
     def query(self, *_a, **_kw):
         db = self
@@ -48,8 +49,8 @@ class FakeDb:
     def commit(self):
         self.committed += 1
 
-    def refresh(self, _obj):
-        pass
+    def refresh(self, obj):
+        self.refreshed.append(obj)
 
 
 def _user(**over):
@@ -161,11 +162,13 @@ class TestChangePassword:
         assert u.password_hash != hash_password(PWD)
         assert db.committed >= 1
 
-    def test_a_change_bumps_the_token_version(self):
-        """每改一次密码令牌版本涨一格：此前签发的令牌全部作废（校验在 app/auth.py）"""
+    def test_a_change_bumps_the_token_version_and_reloads_it(self):
+        """每改一次密码令牌版本涨一格（在数据库里加一，提交后重新读回来给调用方签新令牌）；
+        涨了多少、旧令牌作废在 tests/test_token_revocation.py 用真的库验"""
         u = _user(must_change_password=True, token_version=4)
-        auth_domain.change_password(FakeDb(), u, "xyz67890")
-        assert u.token_version == 5
+        db = FakeDb()
+        auth_domain.change_password(db, u, "xyz67890")
+        assert db.committed == 1 and db.refreshed == [u]
 
 
 class TestAvatar:

@@ -62,8 +62,11 @@ def _assert_last_admin_protection(db: Session, user: models.User, new_role: str)
 
 def _retire_tokens(user: models.User) -> None:
     """令牌版本加一：这个账号此前签发的登录令牌全部作废（校验在 app/auth.py）。
-    重置密码、改角色时用——此前重置密码、把人降级之后，对方手里的会话还能用到 7 天期满"""
-    user.token_version = (user.token_version or 0) + 1
+    重置密码、改角色时用——此前重置密码、把人降级之后，对方手里的会话还能用到 7 天期满。
+
+    加一放在数据库里做（不是读出来加一再写回）：本人改密和管理员重置撞在一起时，
+    各读各的旧值再写回，后写的会把先写的盖掉，中间签出的令牌本该作废却还活着"""
+    user.token_version = models.User.token_version + 1
 
 
 def update_role(db: Session, user: models.User, new_role: str, operator: models.User) -> models.User:

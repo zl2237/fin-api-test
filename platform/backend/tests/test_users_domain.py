@@ -9,7 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.orm import sessionmaker
 
+from app import models
 from app.crud import users as users_domain
 
 
@@ -128,37 +130,78 @@ class TestDeleteUser:
 
 
 class TestTokenVersion:
-    """重置密码、改角色要涨令牌版本（审计 SEC-07）：此前重置密码之后，对方手里的会话还能用 7 天"""
+    """重置密码、改角色要涨令牌版本（审计 SEC-07）：此前重置密码之后，对方手里的会话还能用 7 天。
+    版本是在数据库里加一的，所以这几条用真的会话看"""
 
-    def test_resetting_a_password_bumps_it(self):
-        user = _make_user()
-        users_domain.reset_password(FakeDb(first_results=[user]), user, "newPass456", operator=_admin())
-        assert user.token_version == 1
+    @pytest.fixture()
+    def db(self, make_sqlite_engine):
+        engine = make_sqlite_engine()
+        models.Base.metadata.create_all(engine)
+        with sessionmaker(bind=engine)() as session:
+            yield session
 
-    def test_a_rejected_reset_leaves_it_alone(self):
-        user = _make_user()
+    @pytest.fixture()
+    def world(self, db):
+        admin = models.User(id=9, username="boss", password_hash="x", name="Boss", role="admin")
+        user = models.User(id=1, username="u1", password_hash="x", name="U1", role="member")
+        db.add_all([admin, user])
+        db.commit()
+        return db, user, admin
+
+    @staticmethod
+    def _version(db, user_id=1):
+        db.expire_all()
+        return db.get(models.User, user_id).token_version
+
+    def test_resetting_a_password_bumps_it(self, world):
+        db, user, admin = world
+        users_domain.reset_password(db, user, "newPass456", operator=admin)
+        assert self._version(db) == 1
+
+    def test_a_rejected_reset_leaves_it_alone(self, world):
+        db, user, admin = world
         with pytest.raises(HTTPException):
-            users_domain.reset_password(FakeDb(), user, "123", operator=_admin())
-        assert user.token_version == 0
+            users_domain.reset_password(db, user, "123", operator=admin)
+        assert self._version(db) == 0
 
-    def test_changing_a_role_bumps_it(self):
-        user = _make_user()
-        users_domain.update_role(FakeDb(first_results=[user]), user, "admin", operator=_admin())
-        assert user.token_version == 1
+    def test_changing_a_role_bumps_it(self, world):
+        db, user, admin = world
+        users_domain.update_role(db, user, "admin", operator=admin)
+        assert self._version(db) == 1
 
-    def test_saving_the_same_role_leaves_it_alone(self):
-        user = _make_user(role="admin")
-        users_domain.update_role(FakeDb(), user, "admin", operator=_admin())
-        assert user.token_version == 0
+    def test_saving_the_same_role_leaves_it_alone(self, world):
+        db, user, admin = world
+        user.role = "admin"
+        db.commit()
+        users_domain.update_role(db, user, "admin", operator=admin)
+        assert self._version(db) == 0
 
-    def test_editing_with_a_new_role_bumps_it(self):
-        user = _make_user(uid=2, username="old", role="member")
+    def test_editing_with_a_new_role_bumps_it(self, world):
+        db, user, admin = world
         req = SimpleNamespace(username="old", name=None, phone="", email="", department=None, role="admin")
-        users_domain.update_user_info(FakeDb(first_results=[None, None, None], admin_count=2), user, req, operator=_admin())
-        assert user.token_version == 1
+        users_domain.update_user_info(db, user, req, operator=admin)
+        assert self._version(db) == 1
 
-    def test_editing_without_a_role_change_leaves_it_alone(self):
-        user = _make_user(uid=2, username="old", role="member")
-        req = SimpleNamespace(username="new", name="新名", phone="13800138000", email="a@b.com", department=None, role="member")
-        users_domain.update_user_info(FakeDb(first_results=[None, None, None], admin_count=2), user, req, operator=_admin())
-        assert user.token_version == 0
+    def test_editing_without_a_role_change_leaves_it_alone(self, world):
+        db, user, admin = world
+        req = SimpleNamespace(username="new", name="新名", phone="13800138000", email="a@b.com", department=None,
+                              role="member")
+        users_domain.update_user_info(db, user, req, operator=admin)
+        assert self._version(db) == 0
+
+    def test_two_retirements_that_read_the_same_old_version_both_count(self, db):
+        """本人改密和管理员重置撞在一起：两个请求都读到旧版本 4。读出来加一再写回的话，
+        后写的会把先写的盖掉，中间签出的令牌本该作废却还活着"""
+        db.add(models.User(id=1, username="u1", password_hash="x", name="U1", role="member", token_version=4))
+        db.commit()
+        factory = sessionmaker(bind=db.get_bind())
+
+        with factory() as first, factory() as second:
+            seen_by_first = first.get(models.User, 1)
+            seen_by_second = second.get(models.User, 1)        # 两个请求都读到 4
+            users_domain._retire_tokens(seen_by_first)
+            first.commit()
+            users_domain._retire_tokens(seen_by_second)
+            second.commit()
+
+        assert self._version(db) == 6

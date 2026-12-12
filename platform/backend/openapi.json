@@ -169,7 +169,7 @@
           "鉴权"
         ],
         "summary": "Change Password",
-        "description": "用户自助修改密码。\n\n要验当前密码；默认 admin 首次登录的强制改密除外（刚用初始密码登录，已验证身份）。\n改密成功后清空 must_change_password 标记，这个账号此前签发的令牌全部作废\n（别的设备要重新登录），响应里带一个新的令牌。",
+        "description": "用户自助修改密码。\n\n要验当前密码；默认 admin 首次登录的强制改密除外（刚用初始密码登录，已验证身份）。\n当前密码不对的尝试和登录失败记在同一本账上（同样限速）：拿着会话的人不能在这里\n无限次试密码。改密成功后清空 must_change_password 标记，这个账号此前签发的令牌\n全部作废（别的设备要重新登录），响应里带一个新的令牌。",
         "operationId": "change_password_api_auth_change_password_post",
         "security": [
           {
@@ -14039,6 +14039,7 @@
         "properties": {
           "username": {
             "type": "string",
+            "maxLength": 100,
             "title": "Username"
           },
           "password": {

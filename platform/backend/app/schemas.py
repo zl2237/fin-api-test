@@ -63,7 +63,9 @@ class AuditMixin(BaseModel):
 
 # ============ User / Auth ============
 class LoginRequest(BaseModel):
-    username: str
+    # 账号名最长 50（列宽），留一点余量给首尾空白。不设上限的话，超长的账号名会整条进登录限速表、
+    # 每个来源留 10 条、各留 15 分钟
+    username: str = Field(max_length=100)
     password: str
 
 

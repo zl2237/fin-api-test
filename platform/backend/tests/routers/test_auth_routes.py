@@ -12,12 +12,16 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app import auth, models
 from app.auth import PASSWORD_CHANGE_REQUIRED_REASON
 from app.core import login_throttle
+from app.crud import auth as auth_domain
 from app.routers import auth as auth_router
 
 PASSWORD = "Passw0rd123"
@@ -66,6 +70,12 @@ def _login(client, username, password=PASSWORD):
 
 def _wrong(client, username, password="wrong-pass1"):
     return client.post("/api/auth/login", json={"username": username, "password": password})
+
+
+def _guess_current_password(client, token, new_password="NewPass456"):
+    """带着会话改密、当前密码故意填错"""
+    return client.post("/api/auth/change-password", headers=_bearer(token),
+                       json={"current_password": "wrong-pass1", "new_password": new_password})
 
 
 def _elsewhere(app_client, ip="203.0.113.9"):
@@ -147,6 +157,56 @@ class TestLogin:
         assert _wrong(anon.client, " Alice ").status_code == 403
         # 别的地址照常能登
         assert _login(_elsewhere(anon), "alice")["user"]["username"] == "alice"
+
+    def test_successful_logins_do_not_use_up_the_quota(self, anon):
+        """登录成功的那几次不算失败：同一个人连续登多少次都不该被限速（超过来源地址那条线的 10 次也不该）"""
+        _add_user(anon, "alice")
+        for _ in range(12):
+            assert _login(anon.client, "alice")["user"]["username"] == "alice"
+
+    def test_a_burst_of_parallel_attempts_cannot_get_past_the_limit(self, anon, monkeypatch, own_threads):
+        """同时发 40 个错误口令的登录请求：真正拿去验密码的不能超过 5 个。
+        此前「查限速 → 验密码 → 记一笔」是分开的三步，并发的一批请求全都先过了查这一关，
+        一波能验几十次——15 分钟 5 次的限制只在慢速尝试面前成立。
+
+        用户行不查库、直接给替身：内存 SQLite 只有一条共享连接，几十个线程同时查它会报错，
+        那是测试环境的限制，和限速无关（线上每个请求各自有连接）"""
+        stored = SimpleNamespace(id=1, username="alice", password_hash=auth.hash_password(PASSWORD), role="member")
+        monkeypatch.setattr(auth_domain, "get_user_by_username", lambda db, username: stored)
+        verified = []
+        real_verify = auth_domain.verify_password
+
+        def spy(password, stored_hash):
+            verified.append(stored_hash)
+            return real_verify(password, stored_hash)
+
+        monkeypatch.setattr(auth_domain, "verify_password", spy)
+        gate = threading.Barrier(40)
+
+        def attempt(_index):
+            gate.wait()                         # 40 个请求尽量同时到达
+            return _wrong(anon.client, "alice").status_code
+
+        with ThreadPoolExecutor(40) as pool:
+            statuses = list(pool.map(attempt, range(40)))
+
+        assert len(verified) == 5               # 只有放进来的 5 个验了密码，拿的都是真实账号的哈希
+        assert set(verified) == {stored.password_hash}
+        # 放进来的那 5 个各自验完时名额已经满了，所以也可能拿到 403；其余的一律 403
+        assert statuses.count(403) >= 35 and set(statuses) <= {401, 403}
+
+    @pytest.mark.parametrize("username, password, status", [
+        ("a" * 5000, PASSWORD, 422),                # 账号名不可能是这么长：不进限速表（每个来源能留 10 条、各留 15 分钟）
+        ("alice", "x" * 10_000, 401),               # 密码错了照常 401
+    ], ids=["huge-username", "huge-password"])
+    def test_absurdly_long_input(self, anon, username, password, status):
+        _add_user(anon, "alice")
+
+        response = anon.client.post("/api/auth/login", json={"username": username, "password": password})
+
+        assert response.status_code == status
+        if status == 422:
+            assert login_throttle.throttle.tracked == 0
 
     def test_an_unknown_username_is_refused_exactly_like_an_existing_one(self, anon):
         """连错 5 次之后，不存在的账号也回同样的 403：看不出账号存不存在。
@@ -365,6 +425,48 @@ class TestChangePassword:
             "/api/auth/login", json={"username": "bootstrap", "password": "NewPass456"}).status_code == 200
         assert anon.client.post(
             "/api/auth/login", json={"username": "bootstrap", "password": "InitPass123"}).status_code == 401
+
+    def test_guessing_the_current_password_is_limited_too(self, anon):
+        """拿着会话的人不能在这里无限次试当前密码（试出来就能改密占号）：试错和登录失败记在
+        同一本账上——同「账号 + 来源」15 分钟 5 次。别的来源照常能改"""
+        _add_user(anon, "alice")
+        token = _login(anon.client, "alice")["token"]
+        for _ in range(4):
+            assert _guess_current_password(anon.client, token).status_code == 400
+
+        fifth = _guess_current_password(anon.client, token)
+
+        assert (fifth.status_code, fifth.json()) == (403, {"detail": "连续登录失败 5 次，请 15 分钟后再试"})
+        assert fifth.headers["retry-after"] == "900"
+        assert auth.verify_password(PASSWORD, _stored_user(anon, "alice").password_hash)     # 密码没动
+        elsewhere = _elsewhere(anon)
+        fixed = {"current_password": PASSWORD, "new_password": "NewPass456"}
+        fixed_token = _login(elsewhere, "alice")["token"]
+        assert elsewhere.post("/api/auth/change-password", headers=_bearer(fixed_token),
+                              json=fixed).status_code == 200
+
+    def test_successful_changes_do_not_use_up_the_quota(self, anon):
+        """改密成功的那一次不算失败：连着改几次密码不该被限速"""
+        _add_user(anon, "alice")
+        password = PASSWORD
+        for index in range(6):
+            following = "NewPass456" if index % 2 == 0 else "OtherPass789"
+            token = _login(anon.client, "alice", password)["token"]
+
+            response = anon.client.post("/api/auth/change-password", headers=_bearer(token),
+                                        json={"current_password": password, "new_password": following})
+
+            assert response.status_code == 200, response.text
+            password = following
+
+    def test_a_rejected_new_password_is_not_counted_as_a_wrong_current_password(self, anon):
+        """新密码不够强：不是在试密码，试多少次都不该被限速"""
+        _add_user(anon, "alice")
+        token = _login(anon.client, "alice")["token"]
+
+        for _ in range(8):
+            response = _guess_current_password(anon.client, token, new_password="123")
+            assert (response.status_code, response.json()) == (400, {"detail": "密码长度不能少于 8 位"})
 
     @pytest.mark.parametrize("current_password, detail", [
         (None, "请输入当前密码"), ("wrong-pass1", "当前密码不正确")],
