@@ -121,12 +121,12 @@ pip install --require-hashes -r platform/backend/requirements.lock
 pip install -r platform/backend/requirements-dev.txt
 
 cd platform/backend
-python -m pytest tests/ -q          # 2949 passed
+python -m pytest tests/ -q          # 3103 passed
 python -m ruff check --select F .   # 与 CI backend-lint 同口径
 python -m mypy app                  # 与 CI backend-check 同口径（0 错误基线）
 python ../../scripts/export_openapi.py --check   # 接口变了要重新导出 openapi.json
 cd ../frontend && npx vue-tsc --noEmit   # 与 CI frontend-lint 同口径
-cd ../frontend && npm run test            # vitest 468 passed
+cd ../frontend && npm run test            # vitest 476 passed
 ```
 
 提交时本地钩子会自动跑类型检查、ruff 与前端单测（`.pre-commit-config.yaml`）。
@@ -149,6 +149,8 @@ cd ../frontend && npm run test            # vitest 468 passed
 | 续跑与重放 | `test_{resume_executor,orchestration_fingerprint,report_context}.py` | 结构指纹锁定/续跑起点定位/报告虚拟上下文 seed 还原 |
 | crud 域 | `test_{users,auth,executions}_domain.py` | 首管理员/最后管理员保护/登录失败不写库等 |
 | 登录限速 | `test_login_throttle.py` | 按「账号 + 来源地址」和按来源地址分别计数/窗口衰减/Retry-After 倒数/内存上限（路由层的状态码与「别的地址照常能登」在 `tests/routers/test_auth_routes.py`） |
+| 令牌作废 | `test_token_revocation.py` | 自己改密 / 强制改密 / 重置密码 / 升降角色 / 编辑用户后旧令牌失效；发版前签发的旧令牌 |
+| 请求体上限 | `test_body_limit.py` | 超了不再往下读、回 413（含 ASGI 层的读停在哪一块，和真实中间件栈上的状态码） |
 | 数据驱动 | `test_{dataset_copy_merge,dataset_service,param_semantics,execution_expand}.py` | 复制与覆盖合并/单套语义/参数语义/行展开 |
 | 报告导出 | `test_report_export.py` | CSV/HTML 契约 |
 | schema | `test_audit_mixin.py` | 审计字段继承 + Out 契约 |
