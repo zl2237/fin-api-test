@@ -58,6 +58,7 @@ CI 在 Linux + Python 3.12 上跑；本机是 Windows + 3.14 时全绿不代表 
 - **数据库**：结构变更走 Alembic，向前兼容。新迁移要能在 `tests/test_migrations.py` 里
   把上一个版本的库升到最新之后与模型一致。
 - **登录令牌**：签发只走 `auth.create_token(user)`（令牌里带着账号的令牌版本）。改密码、重置密码、改角色这类「旧会话不该再有效」的地方要涨 `users.token_version`（`crud/users._retire_tokens`）；别在新接口里自己解析令牌内容。
+- **上传文件**：类型只由 `services/file_helpers.content_type_for` 按扩展名定，别信客户端声明的 Content-Type；能预览的只有位图图片和 PDF，往 `IMAGE_TYPES` / `CONTENT_TYPES` 里加类型前先想清楚它能不能带脚本。
 - **依赖**：`app/` 直接 import 的第三方包必须写进 `requirements.txt`；不 import 仓库外的任何本地模块。
 - **接口文档**：`platform/backend/openapi.json` 是导出产物，跟着代码一起提交；前端类型 `platform/frontend/src/types/api.gen.ts` 由它生成（`npm run gen:api`），两份一起提交。
 - **版本回滚**：原地恢复（`crud/versions.py`），不删了重建——接口 / 用例的 id 被画布、别的项目的节点、执行记录引用着，换了就对不上。回滚先过三道检查（别的项目的绑定、未结束的执行、被占用的编码），再和「回滚前自动快照」放进同一笔事务。

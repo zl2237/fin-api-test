@@ -142,7 +142,7 @@ flowchart TB
 | `reports.py` | `/api/reports` | 报告查询、CSV/HTML 导出 |
 | `versions.py` | `/api/versions` | 项目版本快照、对比、回滚 |
 | `field_dictionaries.py` | `/api/field-dictionaries` | 字段字典管理 |
-| `files.py` | `/api/files` | 文件上传下载中心、批量删除(记录按「项目 + 内容」各一条,删除按引用计数;物理文件按内容全局共用,全库没有记录指向它时才删) |
+| `files.py` | `/api/files` | 文件上传下载中心、批量删除(记录按「项目 + 内容」各一条,删除按引用计数;物理文件按内容全局共用,全库没有记录指向它时才删;类型按扩展名定,网页 / SVG 不收) |
 | `operation_logs.py` | `/api/operation-logs` | 操作日志审计 |
 
 ### 3.3 引擎层(engine/)
@@ -182,13 +182,14 @@ flowchart TB
 | [supervisor.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/supervisor.py) / [launch.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/launch.py) | 进程内唯一的有界线程池与等待队列;提交入口 |
 | [cancel.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/runtime/cancel.py) | 取消信号的登记表(进程内):终止接口往里记,执行线程读 |
 
-核心基础设施(`core/`,不依赖业务模块;与执行链路、登录有关的三个):
+核心基础设施(`core/`,不依赖业务模块;与执行链路、登录、上传有关的四个):
 
 | 模块 | 职责 |
 |---|---|
 | [http_client.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/http_client.py) | 出站 HTTP 客户端:鉴权失效重登、业务码校验;2xx 算成功,`last_status_code` 记着真实状态码 |
 | [json_budget.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/json_budget.py) | 把超大的 JSON 值压到落库上限以内(按数据库实际编码算字节):保留结构和前面的内容,截断处留标记;另有给定宽的文本列用的 clip_text |
 | [login_throttle.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/login_throttle.py) | 登录限速:按来源地址、按「账号 + 来源地址」分别数最近 15 分钟内的失败,状态在进程内存里 |
+| [body_limit.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/body_limit.py) | 请求体上限:读的时候数着字节数,超过「单个文件上限 + 1MB」立刻停、回 413 |
 
 ### 3.4 服务层(services/)
 
@@ -210,7 +211,7 @@ flowchart TB
 | [report_export.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/report_export.py) | 报告导出:CSV/HTML 格式 |
 | [export_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/export_service.py) | 通用导出服务 |
 | [spec_parser.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/spec_parser.py) | OpenAPI/Swagger 解析:跳过 header 参数、query/path/cookie 需默认值、body 全量导入 |
-| [file_helpers.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/file_helpers.py) | 文件辅助 |
+| [file_helpers.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/file_helpers.py) | 文件中心纯函数:存储路径、类型判定(按扩展名;网页 / SVG 不收)、流式读取与原子落盘、预览口径 |
 | [notifier.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/notifier.py) | 通知服务:执行完成后聚合通知 |
 
 ### 3.5 数据访问层(crud/)
@@ -676,6 +677,17 @@ flowchart TB
 ### 8.4 路由鉴权
 
 所有业务路由(require auth)通过 FastAPI 依赖注入强制鉴权,匿名访问直接 401。
+
+### 8.5 上传与请求体
+
+参考 [core/body_limit.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/body_limit.py) 与 [services/file_helpers.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/file_helpers.py):
+- 请求体上限:整个请求体在读的时候数着字节数,超过「单个文件上限 + 1MB」立刻停、回 413。此前表单解析在路由之前
+  就把整个请求体收下了,更大的请求也照样整个收下,内存和磁盘都能被一个大请求打满(审计 SEC-10)
+- 文件类型按扩展名定,不信客户端声明的 Content-Type;网页、SVG 不收(能在浏览器里执行脚本);
+  认识的扩展名记标准类型,其余(含没有扩展名的)按二进制流存
+- 预览只有位图图片和 PDF(SVG 只下载);下载和预览的响应带 `nosniff`
+- 上传内容边读边算哈希、边读边写临时文件再原子替换到位,不把整个文件读进内存;
+  写一半失败不留半截文件
 
 ---
 

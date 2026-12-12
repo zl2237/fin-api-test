@@ -1949,7 +1949,11 @@ export interface paths {
         put?: never;
         /**
          * Upload File
-         * @description 上传单个文件，sha256 去重，同项目同内容复用物理文件
+         * @description 上传单个文件，sha256 去重，同项目同内容复用物理文件。
+         *
+         *     类型按扩展名定，不信客户端声明的 Content-Type：网页和 SVG 不收；认识的扩展名记标准类型，
+         *     其余（含没有扩展名的）按二进制流存。单个文件的大小上限是 MAX_UPLOAD_SIZE_MB（默认 50），
+         *     整个请求体另有一道上限，超了在解析表单时就被拦下（core/body_limit.py）。
          */
         post: operations["upload_file_api_files_upload_post"];
         delete?: never;
@@ -2027,7 +2031,7 @@ export interface paths {
         };
         /**
          * Preview File
-         * @description 预览文件：图片/PDF 内嵌展示，其他类型返回 415 不支持
+         * @description 预览文件：位图图片/PDF 内嵌展示，其他类型（含 SVG）返回 415 不支持
          */
         get: operations["preview_file_api_files__file_id__preview_get"];
         put?: never;

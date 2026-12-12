@@ -59,6 +59,7 @@ from .routers import (
     users,
     versions,
 )
+from .core.body_limit import BodySizeLimit
 from .core.logging import RequestContextMiddleware, setup_logging
 from .runtime.launch import get_supervisor
 from .services.scheduler import scheduler_service
@@ -111,6 +112,12 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "same-origin")
     return response
 
+
+# 请求体大小上限（core/body_limit.py，审计 SEC-10）：上传接口只管单个文件的大小，而表单解析
+# 在路由之前就把整个请求体收下了。这里在读的时候数着字节数，超了立刻停、回 413。
+# 上限 = 单个文件的上限 + 1MB 的表单开销；调大 MAX_UPLOAD_SIZE_MB 时，前面 nginx 的
+# client_max_body_size 要跟着调
+app.add_middleware(BodySizeLimit, max_bytes=(settings.max_upload_size_mb + 1) * 1024 * 1024)
 
 # 请求 ID + 访问日志（core/logging.py）。最后注册 = 最外层：异常处理器产生的响应也经过它
 app.add_middleware(RequestContextMiddleware)

@@ -10,7 +10,8 @@
           :http-request="() => {}"
           multiple
         >
-          <el-button type="primary" :icon="Upload" :loading="pendingUploads > 0">
+          <el-button type="primary" :icon="Upload" :loading="pendingUploads > 0"
+            :title="`单个文件不超过 ${MAX_UPLOAD_MB}MB；网页、SVG 文件不能上传`">
             {{ pendingUploads > 0 ? `上传中（${pendingUploads}）` : '上传文件' }}
           </el-button>
         </el-upload>
@@ -125,7 +126,7 @@
           <el-table-column label="操作" width="160" fixed="right">
             <template #default="{ row }">
               <el-tooltip v-if="isPreviewable(row.content_type)" content="预览" placement="top">
-                <el-button link type="primary" size="small" :icon="View" @click="previewFile(row)" />
+                <el-button link type="primary" size="small" :icon="View" aria-label="预览" @click="previewFile(row)" />
               </el-tooltip>
               <el-tooltip content="下载" placement="top">
                 <el-button link type="primary" size="small" :icon="Download" @click="downloadFile(row)" />
@@ -508,7 +509,8 @@ const previewFileObj = ref<TestFile | null>(null)
 const previewUrl = ref<string>('')
 const previewType = ref<'image' | 'pdf' | ''>('')
 
-const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/svg+xml', 'image/bmp']
+// 与后端 services/file_helpers.py 的预览口径一致：位图图片和 PDF。SVG 是 XML 文档，内嵌脚本能同源执行，不预览
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp']
 
 function isPreviewable(contentType: string): boolean {
   return IMAGE_TYPES.includes(contentType) || contentType === 'application/pdf'
