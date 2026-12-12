@@ -54,6 +54,12 @@ class TestRefusedByDefault:
     def test_allowed_urls(self, url):
         OutboundPolicy().check_url(url)
 
+    @pytest.mark.parametrize("host", ["::ffff:127.0.0.1", "::ffff:169.254.169.254"])
+    def test_ipv4_mapped_ipv6_spellings(self, host):
+        """IPv4 映射的 IPv6 写法（::ffff:127.0.0.1）：按里面的 IPv4 判"""
+        with pytest.raises(OutboundBlocked):
+            OutboundPolicy().check(host, 80)
+
     def test_a_url_without_a_host(self):
         with pytest.raises(OutboundBlocked) as caught:
             OutboundPolicy().check_url("file:///etc/passwd")

@@ -261,6 +261,18 @@ class TestWithoutAKey:
         assert caplog.text.count("db_config.password") == 1
 
 
+class TestProtectItself:
+    def test_a_value_that_is_already_sealed_is_not_sealed_again(self):
+        """写库时遇到已经是密文的值原样放过：套两层就解不开了"""
+        from app.core import encrypted_json
+
+        sealed = secret_box.seal("db-pass-1")
+
+        protected = encrypted_json.protect("db_config", {"host": "10.0.0.1", "password": sealed})
+
+        assert protected == {"host": "10.0.0.1", "password": sealed}
+
+
 class TestTheBoxItself:
     def test_the_same_plaintext_seals_differently_every_time(self):
         first, second = secret_box.seal("same"), secret_box.seal("same")

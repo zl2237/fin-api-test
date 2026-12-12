@@ -153,6 +153,20 @@ class TestEnvironmentDeletion:
             assert db.get(models.Environment, people["env"]) is not None
 
 
+    def test_an_environment_with_no_project_is_admin_only(self, app_client, people):
+        with app_client.factory() as db:
+            db.add(models.Environment(name="孤儿", base_url="http://sut", project_id=None))
+            db.commit()
+            orphan_id = db.query(models.Environment).filter(models.Environment.name == "孤儿").one().id
+        client = app_client.client
+
+        _as(people, OWNER)
+        assert client.delete(f"/api/environments/{orphan_id}").status_code == 403
+
+        _as(people, ADMIN, "admin")
+        assert client.delete(f"/api/environments/{orphan_id}").status_code == 200
+
+
 class TestApiKeyRevocation:
     def test_the_project_owner_can_revoke_a_key_they_did_not_create(self, people):
         _as(people, OWNER)

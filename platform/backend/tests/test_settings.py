@@ -104,6 +104,13 @@ class TestParsing:
         assert s.outbound_allowed_targets == ("10.0.0.0/8", "api.example.com")
         assert s.outbound_allow_loopback is True
 
+    def test_a_short_secrets_key_is_refused(self):
+        """太短的口令配了也不让启动：它直接决定库里密钥的安全"""
+        with pytest.raises(ConfigError) as exc:
+            Settings.from_env(_complete(SECRETS_KEY="too-short"))
+        assert "SECRETS_KEY" in str(exc.value)
+        assert Settings.from_env(_complete(SECRETS_KEY="x" * 32)).secrets_key == "x" * 32
+
     def test_multi_worker_deployment_is_visible(self):
         assert Settings.from_env(_complete(WEB_CONCURRENCY="4")).single_worker is False
 
