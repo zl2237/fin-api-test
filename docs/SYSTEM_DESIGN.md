@@ -202,7 +202,7 @@ flowchart TB
 | [contract_sync.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/contract_sync.py) | 契约同步:接口字段与数据集参数出入比对与同步(见 5.12) |
 | [case_combine_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/case_combine_service.py) | 组合用例服务 |
 | [scheduler.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/scheduler.py) | APScheduler 调度:TestSchedule 转 job、重叠保护、错过不补跑、孤儿清理 |
-| [token_cache.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/token_cache.py) | 共享 token 缓存:线程安全 login_shared/refresh_shared/invalidate |
+| [token_cache.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/token_cache.py) | 共享 token 缓存:线程安全 login_shared/refresh_shared/invalidate;token 带存活时间(`TOKEN_CACHE_TTL_SECONDS`,默认 30 分钟),过期视同没有、重新登录 |
 | [runtime_service.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/runtime_service.py) | 运行时服务:登录流程、token_share_mode、验证码登录、刷新回调 |
 | [body_builder.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/body_builder.py) | 请求体骨架组装:按 ApiField 生成空骨架、模板回退、嵌套路径、file 字段剥离 |
 | [request_sender.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/services/request_sender.py) | 实际 HTTP 调用:按接口自己的方法发(GET/DELETE 入参走查询串,其余走请求体)、multipart/form-urlencoded、异常分类、2xx 成功并交回真实状态码 |

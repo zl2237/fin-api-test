@@ -30,6 +30,7 @@ class TestDefaults:
         assert (s.docs_enabled, s.web_concurrency, s.single_worker) == (False, 1, True)
         assert (s.admin_initial_password, s.register_enabled) == (None, False)
         assert (s.upload_root, s.max_upload_size_mb) == ("uploads", 50)
+        assert s.token_cache_ttl_seconds == 1800
         assert (s.log_format, s.log_level, s.log_http_traffic) == ("text", "INFO", False)
 
     def test_blank_value_means_unset(self):
@@ -76,6 +77,16 @@ class TestParsing:
         assert "DB_PORT 应为整数（实际是 'abc'）" in message
         assert "LOG_FORMAT 只支持 text / json（实际是 'xml'）" in message
         assert "LOG_LEVEL 只支持 DEBUG / INFO / WARNING / ERROR（实际是 'loud'）" in message
+
+    @pytest.mark.parametrize("raw, expected", [("900", 900), ("0", 0), (" 7200 ", 7200)])
+    def test_token_cache_ttl(self, raw, expected):
+        """共享登录态的存活秒数；0 表示不过期"""
+        assert Settings.from_env(_complete(TOKEN_CACHE_TTL_SECONDS=raw)).token_cache_ttl_seconds == expected
+
+    def test_a_negative_token_cache_ttl_is_refused(self):
+        with pytest.raises(ConfigError) as exc:
+            Settings.from_env(_complete(TOKEN_CACHE_TTL_SECONDS="-1"))
+        assert "TOKEN_CACHE_TTL_SECONDS" in str(exc.value)
 
     def test_multi_worker_deployment_is_visible(self):
         assert Settings.from_env(_complete(WEB_CONCURRENCY="4")).single_worker is False
