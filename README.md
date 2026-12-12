@@ -121,12 +121,12 @@ pip install --require-hashes -r platform/backend/requirements.lock
 pip install -r platform/backend/requirements-dev.txt
 
 cd platform/backend
-python -m pytest tests/ -q          # 3103 passed
+python -m pytest tests/ -q          # 3242 passed, 1 skipped
 python -m ruff check --select F .   # 与 CI backend-lint 同口径
 python -m mypy app                  # 与 CI backend-check 同口径（0 错误基线）
 python ../../scripts/export_openapi.py --check   # 接口变了要重新导出 openapi.json
 cd ../frontend && npx vue-tsc --noEmit   # 与 CI frontend-lint 同口径
-cd ../frontend && npm run test            # vitest 476 passed
+cd ../frontend && npm run test            # vitest 485 passed
 ```
 
 提交时本地钩子会自动跑类型检查、ruff 与前端单测（`.pre-commit-config.yaml`）。
@@ -151,6 +151,9 @@ cd ../frontend && npm run test            # vitest 476 passed
 | 登录限速 | `test_login_throttle.py` | 按「账号 + 来源地址」和按来源地址分别计数/窗口衰减/Retry-After 倒数/内存上限（路由层的状态码与「别的地址照常能登」在 `tests/routers/test_auth_routes.py`） |
 | 令牌作废 | `test_token_revocation.py` | 自己改密 / 强制改密 / 重置密码 / 升降角色 / 编辑用户后旧令牌失效；发版前签发的旧令牌 |
 | 请求体上限 | `test_body_limit.py` | 超了不再往下读、回 413（含 ASGI 层的读停在哪一块，和真实中间件栈上的状态码） |
+| 项目归属 | `test_ownership_routes.py` | 删除项目 / 环境、吊销密钥、清理执行记录只有管理员或项目创建人能做；移交归属（迁移回填在 `test_migrations.py`） |
+| 出站访问策略 | `test_outbound.py` | 环回 / 云元数据地址默认不连、可选白名单、域名先解析再判；HTTP（含重定向）/ 数据库 / 企微 / 邮件四个出口 |
+| 密钥落库加密 | `test_secret_box.py`、`test_encrypt_secrets_script.py` | 写库时加密、读出来解开、存量明文、口令不对时按环境列出；转换脚本的试运行 / 加密 / 解密 / 备份 / 恢复 |
 | 数据驱动 | `test_{dataset_copy_merge,dataset_service,param_semantics,execution_expand}.py` | 复制与覆盖合并/单套语义/参数语义/行展开 |
 | 报告导出 | `test_report_export.py` | CSV/HTML 契约 |
 | schema | `test_audit_mixin.py` | 审计字段继承 + Out 契约 |
