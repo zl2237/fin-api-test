@@ -149,6 +149,7 @@ def test_login(env_id: int, db: Session = Depends(get_db), user: models.User = D
     """
     测试登录配置：按 env 已保存的 login_config 尝试登录并提取 token。
     复用 runtime_service 的 build_http_client + login 逻辑，保证测试与实际执行行为一致。
+    响应只有一句结论（ok / message / base_url）：不回显被测系统的 token 或 Cookie 值。
     """
     env = crud.get_environment(db, env_id)
     if not env:
@@ -167,7 +168,7 @@ def test_login(env_id: int, db: Session = Depends(get_db), user: models.User = D
         client = build_http_client(env)
         try:
             login(client, env)
-            # session 模式：无鉴权头可回显，改为展示已保持的 Cookie
+            # session 模式：没有鉴权头，改为报保持了哪几个 Cookie（只报名字，不报值）
             if (login_cfg.get("login_mode") or "token") == "session":
                 cookie_names = [c.name for c in client.session.cookies]
                 preview = ", ".join(cookie_names[:5]) or "无"
@@ -176,16 +177,11 @@ def test_login(env_id: int, db: Session = Depends(get_db), user: models.User = D
                     "message": f"登录成功（session 模式），已保持 {len(cookie_names)} 个 Cookie：{preview}",
                     "base_url": env.base_url,
                 }
-            # 登录成功，提取实际注入的鉴权头
-            auth_header_name = login_cfg.get("auth_header_name", "Authorization")
-            auth_value = client.headers.get(auth_header_name, "")
-            # 脱敏：只返回前20字符
-            masked = auth_value[:20] + "..." if len(auth_value) > 20 else auth_value
+            # 只回结论。此前还带鉴权头的前 20 个字符（不到 20 个的 token 是整个回显的）：
+            # 任何登录用户点一下「测试登录」就能拿到被测系统的 token（审计 SEC-13）
             return {
                 "ok": True,
-                "message": f"登录成功，token 已注入到 {auth_header_name} 头",
-                "auth_header_name": auth_header_name,
-                "auth_header_preview": masked,
+                "message": f"登录成功，token 已注入到 {login_cfg.get('auth_header_name', 'Authorization')} 头",
                 "base_url": env.base_url,
             }
         finally:

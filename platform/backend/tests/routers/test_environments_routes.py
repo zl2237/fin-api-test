@@ -701,7 +701,8 @@ def login_endpoint(monkeypatch):
 
 
 class TestTestLogin:
-    def test_reports_the_injected_header_with_a_masked_preview(self, app_client, project, login_endpoint):
+    def test_reports_success_without_echoing_the_token(self, app_client, project, login_endpoint):
+        """审计 SEC-13：此前成功响应里带鉴权头的前 20 个字符，任何登录用户都能拿到被测系统的 token"""
         env = _create(app_client, project["id"], login_config=dict(LOGIN_CONFIG))
         login_endpoint.reply(json_body={"code": 200, "token": "T" * 40})
 
@@ -711,8 +712,6 @@ class TestTestLogin:
         assert response.json() == {
             "ok": True,
             "message": "登录成功，token 已注入到 Authorization 头",
-            "auth_header_name": "Authorization",
-            "auth_header_preview": ("Bearer " + "T" * 40)[:20] + "...",
             "base_url": BASE_URL,
         }
         # 登录请求用的是库里的原值（不是下发的占位符）；测完会话已关闭
@@ -723,7 +722,9 @@ class TestTestLogin:
         }]
         assert login_endpoint.close_calls == 1
 
-    def test_follows_a_custom_header_name_and_shows_short_values_whole(self, app_client, project, login_endpoint):
+    def test_follows_a_custom_header_name_and_never_echoes_even_a_short_token(self, app_client, project,
+                                                                           login_endpoint):
+        """此前不到 20 个字符的 token 是整个原样回显的"""
         env = _create(app_client, project["id"], login_config={
             **LOGIN_CONFIG, "auth_header_name": "X-Token", "auth_header_value_template": "${token}"})
         login_endpoint.reply(json_body={"token": "abc123"})
@@ -732,8 +733,7 @@ class TestTestLogin:
 
         assert response.status_code == 200
         assert response.json() == {
-            "ok": True, "message": "登录成功，token 已注入到 X-Token 头",
-            "auth_header_name": "X-Token", "auth_header_preview": "abc123", "base_url": BASE_URL}
+            "ok": True, "message": "登录成功，token 已注入到 X-Token 头", "base_url": BASE_URL}
 
     def test_reuses_the_environments_cached_token_on_a_second_run(self, app_client, project, login_endpoint):
         env = _create(app_client, project["id"], login_config=dict(LOGIN_CONFIG))
@@ -756,7 +756,7 @@ class TestTestLogin:
         body = response.json()
         assert body["ok"] is False
         assert body["message"].startswith("登录失败：") and "$.data.token" in body["message"]
-        assert "auth_header_preview" not in body
+        assert set(body) == {"ok", "message"}
 
     def test_reports_a_business_failure_of_the_login_call(self, app_client, project, login_endpoint):
         env = _create(app_client, project["id"], login_config=dict(LOGIN_CONFIG))

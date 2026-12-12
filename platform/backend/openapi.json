@@ -2257,7 +2257,7 @@
           "环境"
         ],
         "summary": "Test Login",
-        "description": "测试登录配置：按 env 已保存的 login_config 尝试登录并提取 token。\n复用 runtime_service 的 build_http_client + login 逻辑，保证测试与实际执行行为一致。",
+        "description": "测试登录配置：按 env 已保存的 login_config 尝试登录并提取 token。\n复用 runtime_service 的 build_http_client + login 逻辑，保证测试与实际执行行为一致。\n响应只有一句结论（ok / message / base_url）：不回显被测系统的 token 或 Cookie 值。",
         "operationId": "test_login_api_environments__env_id__test_login_post",
         "security": [
           {

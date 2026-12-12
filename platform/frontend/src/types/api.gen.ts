@@ -486,6 +486,7 @@ export interface paths {
          * Test Login
          * @description 测试登录配置：按 env 已保存的 login_config 尝试登录并提取 token。
          *     复用 runtime_service 的 build_http_client + login 逻辑，保证测试与实际执行行为一致。
+         *     响应只有一句结论（ok / message / base_url）：不回显被测系统的 token 或 Cookie 值。
          */
         post: operations["test_login_api_environments__env_id__test_login_post"];
         delete?: never;
