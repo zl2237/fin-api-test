@@ -98,12 +98,16 @@ async function onSubmit() {
     loading.value = true
     try {
       const res = await authApi.changePassword(form.new_password, forced.value ? undefined : form.current_password)
-      // 改完之后原来的令牌就作废了：先把新的存下来，再取用户信息（否则会被 401 踢回登录页）
-      setToken(res.token)
+      // 改完之后原来的令牌就作废了：先把新的存下来，再取用户信息（否则会被 401 踢回登录页）。
+      // 发版窗口里后端还是旧版（不回令牌、也不作废旧令牌）：没有新令牌就先留着原来的
+      if (res.token) setToken(res.token)
       await store.loadUser()
       ElMessage.success('密码修改成功')
       router.replace('/')
     } catch (e: any) {
+      // 表单里没有「当前密码」这一项（按这里的记录是首次登录的强制改密），服务端却回了 400：
+      // 多半是另一个标签页里已经改过密码、这里的记录是旧的。刷新一下用户信息，这一项就会出来
+      if (forced.value && e?.status === 400) await store.loadUser()
       ElMessage.error(e.message || '密码修改失败')
     } finally {
       loading.value = false

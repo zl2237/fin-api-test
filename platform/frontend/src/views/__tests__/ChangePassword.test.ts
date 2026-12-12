@@ -27,7 +27,7 @@ vi.mock('@/api', async (importOriginal) => {
   return { ...actual, authApi: { ...actual.authApi, changePassword: vi.fn(), me: vi.fn() } }
 })
 
-import { authApi, getToken, setToken } from '@/api'
+import { ApiError, authApi, getToken, setToken } from '@/api'
 
 const USER = { id: 1, username: 'alice', name: '爱丽丝', role: 'member', must_change_password: false, has_avatar: false }
 const NEW_TOKEN = 'new-token'
@@ -180,4 +180,33 @@ describe('修改密码页', () => {
 
   // 「当前密码留空时表单自己拦下、不发请求」这里测不了：vitest 环境里 el-form 的校验从来不会判失败
   // （真实浏览器里是好的）。这一条由真实浏览器的界面冒烟守着。
+
+  it('表单里没有「当前密码」这一项、服务端却要它：刷新用户信息，把这一项补出来', async () => {
+    // 另一个标签页里已经改过密码：这里的「首次登录强制改密」记录是旧的
+    setToken('old-token')
+    const { div, replace } = await mountPage(true)
+    expect(labels(div)).toEqual(['新密码', '确认新密码'])
+    vi.mocked(authApi.changePassword).mockRejectedValue(new ApiError('请输入当前密码', 400))
+    fillNewPassword(div)
+    submit(div)
+    await waitFor(() => error.mock.calls.length > 0)
+    await waitFor(() => labels(div).length === 3)
+
+    expect(labels(div)).toEqual(['当前密码', '新密码', '确认新密码'])
+    expect(authApi.me).toHaveBeenCalled()
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('后端还是旧版、不回令牌时：留着原来的令牌，不写成 undefined', async () => {
+    setToken('old-token')
+    vi.mocked(authApi.changePassword).mockResolvedValue({ message: '密码修改成功' } as never)
+    const { div, replace } = await mountPage(false)
+    const [current] = [...div.querySelectorAll('.el-input__inner')]
+    type(current, 'Passw0rd123')
+    fillNewPassword(div)
+    submit(div)
+    await waitFor(() => replace.mock.calls.length > 0)
+
+    expect(getToken()).toBe('old-token')
+  })
 })
