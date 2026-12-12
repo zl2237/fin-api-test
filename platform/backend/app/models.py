@@ -405,7 +405,8 @@ class StepRecord(Base):
     api_name: Mapped[str | None] = mapped_column(String(100), comment="接口名称（执行时快照）")
     api_path: Mapped[str | None] = mapped_column(String(500), comment="请求路径（执行时快照）")
     api_method: Mapped[str | None] = mapped_column(String(10), comment="HTTP 方法（执行时快照）")
-    request_headers: Mapped[Any] = mapped_column(JSON, comment="实际请求头")
+    # 每执行一步都会把完整的请求头写进来（含登录后的 Authorization、X-Api-Key、Cookie）：和环境的配置列一样加密
+    request_headers: Mapped[Any] = mapped_column(EncryptedJSON("request_headers"), comment="实际请求头")
     request_body: Mapped[Any] = mapped_column(JSON, comment="实际请求体")
     response_status: Mapped[int | None] = mapped_column(Integer, comment="HTTP 响应状态码")
     response_body: Mapped[Any] = mapped_column(JSON, comment="响应体")

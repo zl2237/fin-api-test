@@ -20,6 +20,8 @@ from .. import schemas
 
 # 哪些字段算密钥、下发时怎么遮，规则在 core/secret_fields.py——落库加密用的是同一份。
 # 这里原样转出去，调用方的导入不用改
+from .. import models
+from ..core import secret_box
 from ..core.secret_fields import MASK, SECRET_FIELDS, mask_environment_config  # noqa: F401
 
 
@@ -61,6 +63,30 @@ def restore_environment_update(current: Any, payload: dict[str, Any]) -> dict[st
         if field in out and out[field] is not None:
             out[field] = restore_masked(getattr(current, field, None), out[field])
     return out
+
+
+def _has_sealed(value: Any) -> bool:
+    if secret_box.is_sealed(value):
+        return True
+    if isinstance(value, dict):
+        return any(_has_sealed(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_sealed(item) for item in value)
+    return False
+
+
+def environments_with_unopenable_secrets(db) -> list[tuple[int, str, list[str]]]:
+    """读出来之后配置里还留着密文的环境：[(环境 id, 环境名, [列名, …])]。
+
+    口令没配、换了、或库里换进了别人的备份时会用到。应用照常启动、下发时照样是 ******，
+    从界面上看不出来——启动自查按它报出是哪几条环境（scripts/encrypt_secrets.py --check 同样）"""
+    columns = [getattr(models.Environment, name) for name in SECRET_FIELDS]
+    broken = []
+    for env_id, name, *configs in db.query(models.Environment.id, models.Environment.name, *columns).all():
+        left = [field for field, config in zip(SECRET_FIELDS, configs) if _has_sealed(config)]
+        if left:
+            broken.append((env_id, name, left))
+    return broken
 
 
 def masked_environment(obj: Any) -> "schemas.EnvironmentOut":
