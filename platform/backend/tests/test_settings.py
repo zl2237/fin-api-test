@@ -31,6 +31,7 @@ class TestDefaults:
         assert (s.admin_initial_password, s.register_enabled) == (None, False)
         assert (s.upload_root, s.max_upload_size_mb) == ("uploads", 50)
         assert s.token_cache_ttl_seconds == 1800
+        assert (s.outbound_allowed_targets, s.outbound_allow_loopback) == ((), False)
         assert (s.log_format, s.log_level, s.log_http_traffic) == ("text", "INFO", False)
 
     def test_blank_value_means_unset(self):
@@ -96,6 +97,12 @@ class TestParsing:
             with pytest.raises(ConfigError) as exc:
                 Settings.from_env(_complete(**{name: raw}))
             assert name in str(exc.value), raw
+
+    def test_outbound_policy_settings(self):
+        s = Settings.from_env(_complete(OUTBOUND_ALLOWED_TARGETS=" 10.0.0.0/8 , api.example.com, ",
+                                        OUTBOUND_ALLOW_LOOPBACK="true"))
+        assert s.outbound_allowed_targets == ("10.0.0.0/8", "api.example.com")
+        assert s.outbound_allow_loopback is True
 
     def test_multi_worker_deployment_is_visible(self):
         assert Settings.from_env(_complete(WEB_CONCURRENCY="4")).single_worker is False

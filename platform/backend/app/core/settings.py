@@ -104,6 +104,8 @@ class Settings:
     max_execution_queue: int
     shutdown_grace_seconds: int
     allow_multi_worker_unsafe: bool
+    outbound_allowed_targets: tuple[str, ...]
+    outbound_allow_loopback: bool
 
     # (字段, 环境变量, 解析, 默认值, 说明)。默认值写在这里，不再散落在各处 `getenv(key, default)` 里
     _FIELDS = (
@@ -142,6 +144,10 @@ class Settings:
          "服务停止时等待在途执行结束的秒数，到点仍在跑的标成已中断（须 ≥ 0）"),
         ("allow_multi_worker_unsafe", "ALLOW_MULTI_WORKER_UNSAFE", _as_bool, False,
          "多 worker 部署时仍然启动。不推荐：调度器、启动对账、执行主管都假设只有一个进程"),
+        ("outbound_allowed_targets", "OUTBOUND_ALLOWED_TARGETS", _as_csv, (),
+         "出站白名单（可选）：逗号分隔的网段或域名，配了之后平台只连这些目标，其余一律拒绝。公开实例应配置"),
+        ("outbound_allow_loopback", "OUTBOUND_ALLOW_LOOPBACK", _as_bool, False,
+         "被测服务就跑在同一台机器上时放开环回地址（云元数据地址仍然拒绝）"),
     )
 
     @classmethod

@@ -700,6 +700,16 @@ flowchart TB
 - 「测试登录」(`POST /api/environments/{id}/test-login`)只回一句结论:不回显被测系统的 token 或 Cookie 值。
   此前成功响应里带鉴权头的前 20 个字符,任何登录用户都拿得到(审计 SEC-13)
 
+### 8.7 出站访问策略
+
+参考 [core/outbound.py](file:///d:/CODE/PyCharm/pythonProject/fin-api-test/platform/backend/app/core/outbound.py):平台本质上是带完整回显的出站探针(审计 SEC-12),拿到账号的人可以拿它去探内网、读云元数据服务。
+- 默认拒绝:环回、未指定地址、链路本地(云元数据 169.254.169.254 在这里)、阿里云 100.100.100.200、AWS 的 IPv6 元数据端点 fd00:ec2::254。内网网段和公网照常放行
+- 可选白名单 `OUTBOUND_ALLOWED_TARGETS`(网段或域名):配了之后只放行名单里的目标,公开实例应配置
+- `OUTBOUND_ALLOW_LOOPBACK` 放开环回(被测服务就在同机的部署用);云元数据地址不在放开范围内
+- 域名先解析再判,解析出的地址里有一个不该去就不去;解析不了的域名交给连接自己去报错
+- 挂在四个出口上:HTTP 会话的传输层(`core/http_client.py` 的 `GuardedAdapter`,含重定向后的、登录和验证码直发的)、数据库连接、企微机器人、邮件 SMTP
+- 边界:发出请求之前按解析结果判断,连接时还会再解析一次——DNS 重绑定挡不住,要把连接钉在第一次解析出的地址上才行;公开实例靠网络隔离补这一环
+
 ---
 
 ## 9. 设计决策与非功能性约束
