@@ -183,6 +183,8 @@ class ProjectCreate(BaseModel):
 class ProjectUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
+    # 移交归属：只有管理员能改（判断在路由）。和现在的归属相同则什么都不做
+    owner_id: int | None = None
 
 
 class ProjectReorderRequest(BaseModel):

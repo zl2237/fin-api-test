@@ -2,11 +2,15 @@
 
 覆盖：
 - create_execution：落 running 记录 + created_by 审计
-- cleanup_old_records：按截止时间删除旧记录
+- cleanup_old_records：按截止时间删除旧记录（连同步骤和断言；可按项目；被别人先删掉的不算错）
 - list_executions：offset/limit 翻页、case_name 联表模糊、status 过滤的查询管道
 - execution_stats（router 内联）：近 N 天聚合口径与除零兜底
 """
+from datetime import datetime, timedelta
 from types import SimpleNamespace
+
+import pytest
+from sqlalchemy.orm import sessionmaker
 
 from app import models
 from app.crud import executions as exec_domain
@@ -76,14 +80,84 @@ class TestCreateExecution:
 
 
 class TestCleanupOldRecords:
-    def test_deletes_only_old_records(self):
-        old1 = SimpleNamespace(id=1)
-        old2 = SimpleNamespace(id=2)
-        db = FakeDb(old_execs=[old1, old2])
-        count = exec_domain.cleanup_old_records(db, cutoff="2020-01-01")
-        assert count == 2
-        assert db.deleted == [old1, old2]
-        assert db.committed == 1
+    """按截止时间删除旧记录，连同它的步骤和断言。用真的会话看——删除是按主键整批做的，替身演不了"""
+
+    OLD = datetime.now() - timedelta(days=40)
+
+    @pytest.fixture()
+    def db(self, make_sqlite_engine):
+        engine = make_sqlite_engine()
+        models.Base.metadata.create_all(engine)
+        with sessionmaker(bind=engine)() as session:
+            yield session
+
+    def _record(self, db, started_at, *, project_id=None, steps=2):
+        case = None
+        if project_id is not None:
+            case = models.TestCase(project_id=project_id, name="用例", dag_config={"nodes": [], "edges": []})
+            db.add(case)
+            db.flush()
+        record = models.ExecutionRecord(case_id=case.id if case else None, status="success",
+                                        started_at=started_at, summary={})
+        db.add(record)
+        db.flush()
+        for _ in range(steps):
+            step = models.StepRecord(execution_id=record.id, request_headers={}, request_body={}, response_body={},
+                                     post_extract=[], extracted_vars={})
+            db.add(step)
+            db.flush()
+            db.add(models.AssertionRecord(step_id=step.id, rule_config={}, result=True))
+        db.commit()
+        return record.id
+
+    def _left(self, db):
+        return tuple(db.query(model).count() for model in (models.ExecutionRecord, models.StepRecord, models.AssertionRecord))
+
+    def test_deletes_old_records_with_their_steps_and_assertions_and_keeps_recent_ones(self, db):
+        for _ in range(2):
+            self._record(db, self.OLD)
+        self._record(db, datetime.now())
+
+        assert exec_domain.cleanup_old_records(db, datetime.now() - timedelta(days=30)) == 2
+        assert self._left(db) == (1, 2, 2)                     # 最近的那条连同两步两断言还在
+
+    def test_nothing_old_nothing_deleted(self, db):
+        self._record(db, datetime.now())
+
+        assert exec_domain.cleanup_old_records(db, datetime.now() - timedelta(days=30)) == 0
+        assert self._left(db) == (1, 2, 2)
+
+    def test_scoped_to_a_project_only_that_projects_records_go(self, db):
+        mine, theirs = models.Project(name="甲"), models.Project(name="乙")
+        db.add_all([mine, theirs])
+        db.commit()
+        self._record(db, self.OLD, project_id=mine.id)
+        self._record(db, self.OLD, project_id=theirs.id)
+        self._record(db, self.OLD)                            # 用例已经没了的记录：不归任何项目
+
+        assert exec_domain.cleanup_old_records(db, datetime.now() - timedelta(days=30), project_id=mine.id) == 1
+        assert self._left(db) == (2, 4, 4)
+
+    def test_rows_someone_else_deleted_first_are_not_an_error(self, db, monkeypatch):
+        """管理员和项目创建人都能点清理：两次同时到达时，后到的一方不因为「要删的行已经没了」出错
+        （MySQL 上逐个 ORM 删除会这样），返回自己实际删掉的条数"""
+        self._record(db, self.OLD)
+
+        def someone_else_deletes_first(values, size=500):
+            chunk = values[:size]
+            steps = db.query(models.StepRecord.id).filter(models.StepRecord.execution_id.in_(chunk)).all()
+            step_ids = [step_id for (step_id,) in steps]
+            if step_ids:                                   # 另一次清理按同样的顺序连步骤、断言一起删
+                db.query(models.AssertionRecord).filter(models.AssertionRecord.step_id.in_(step_ids)).delete(
+                    synchronize_session=False)
+                db.query(models.StepRecord).filter(models.StepRecord.id.in_(step_ids)).delete(synchronize_session=False)
+            db.query(models.ExecutionRecord).filter(models.ExecutionRecord.id.in_(chunk)).delete(synchronize_session=False)
+            db.commit()
+            yield chunk
+
+        monkeypatch.setattr(exec_domain, "_chunks", someone_else_deletes_first)
+
+        assert exec_domain.cleanup_old_records(db, datetime.now() - timedelta(days=30)) == 0
 
 
 class _ListQ:

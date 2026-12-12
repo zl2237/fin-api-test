@@ -5,6 +5,7 @@ router 只保留 HTTP 语义（状态码/权限校验），数据访问与业务
 import re
 
 from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import crud, models
@@ -147,14 +148,22 @@ def reset_password(db: Session, user: models.User, new_password: str, operator: 
     crud.log_operation(db, operator, "update", "user", user.id, user.username, "重置密码")
 
 
-def delete_user(db: Session, user: models.User, operator: models.User) -> None:
-    """删除用户：不能删自己 + 最后管理员保护"""
+def delete_user(db: Session, user: models.User, operator: models.User) -> int:
+    """删除用户：不能删自己 + 最后管理员保护。
+
+    他名下的项目（按归属算，归属为空的按创建人算）移交给操作的管理员，返回移交了几个——
+    不移的话这些项目以后只有管理员能管，而且从界面上看不出归谁"""
     if user.id == operator.id:
         raise HTTPException(400, "不能删除自己")
     if user.role == "admin":
         admin_count = db.query(models.User).filter(models.User.role == "admin").count()
         if admin_count <= 1:
             raise HTTPException(400, "至少保留一个管理员")
+    handed_over = (db.query(models.Project)
+                   .filter(or_(models.Project.owner_id == user.id,
+                               (models.Project.owner_id.is_(None)) & (models.Project.created_by == user.id)))
+                   .update({models.Project.owner_id: operator.id}, synchronize_session=False))
     db.delete(user)
     db.commit()
     crud.log_operation(db, operator, "delete", "user", user.id, user.username)
+    return handed_over

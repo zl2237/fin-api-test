@@ -69,5 +69,5 @@ def delete_user(user_id: int, db: Session = Depends(get_db), admin: models.User 
     user = users_domain.get_user(db, user_id)
     if not user:
         raise HTTPException(404, "用户不存在")
-    users_domain.delete_user(db, user, operator=admin)
-    return {"message": "已删除"}
+    handed_over = users_domain.delete_user(db, user, operator=admin)
+    return {"message": f"已删除；其名下 {handed_over} 个项目已移交给你" if handed_over else "已删除"}

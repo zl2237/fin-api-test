@@ -120,6 +120,12 @@
         <el-form-item label="描述">
           <el-input v-model="form.description" type="textarea" :rows="3" placeholder="可选" />
         </el-form-item>
+        <!-- 移交归属：能删这个项目、管理它的密钥和记录的人。创建人离职、项目换人管时用 -->
+        <el-form-item v-if="isEdit && store.user?.role === 'admin'" label="创建人">
+          <el-select v-model="form.ownerId" placeholder="选一个用户" style="width: 100%">
+            <el-option v-for="u in users" :key="u.id" :label="u.name" :value="u.id" />
+          </el-select>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
@@ -225,7 +231,8 @@ const formRules: FormRules = {
 }
 const isEdit = ref(false)
 const saving = ref(false)
-const form = ref<{ id?: number; name: string; description: string }>({ name: '', description: '' })
+const form = ref<{ id?: number; name: string; description: string; ownerId?: number | null }>({
+  name: '', description: '', ownerId: null })
 
 async function load() {
   loading.value = true
@@ -251,14 +258,14 @@ async function loadUsers() {
 
 function openCreate() {
   isEdit.value = false
-  form.value = { name: '', description: '' }
+  form.value = { name: '', description: '', ownerId: null }
   dialogVisible.value = true
   nextTick(() => formRef.value?.clearValidate())
 }
 
 function onEdit(row: Project) {
   isEdit.value = true
-  form.value = { id: row.id, name: row.name, description: row.description || '' }
+  form.value = { id: row.id, name: row.name, description: row.description || '', ownerId: row.owner_id ?? null }
   dialogVisible.value = true
   nextTick(() => formRef.value?.clearValidate())
 }
@@ -270,7 +277,9 @@ async function onSave() {
     saving.value = true
     try {
       if (isEdit.value && form.value.id) {
-        await projectApi.update(form.value.id, { name: form.value.name, description: form.value.description })
+        // 归属只有管理员能改：普通成员的表单不带这一项（带了会被服务端拒绝）
+        const owner = store.user?.role === 'admin' && form.value.ownerId != null ? { owner_id: form.value.ownerId } : {}
+        await projectApi.update(form.value.id, { name: form.value.name, description: form.value.description, ...owner })
         ElMessage.success('已保存')
       } else {
         const created = await projectApi.create({ name: form.value.name, description: form.value.description })

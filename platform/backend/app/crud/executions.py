@@ -109,20 +109,39 @@ def unfinished_executions(db: Session, *, case_ids: Sequence[int] = (),
             .all())
 
 
-def cleanup_old_records(db: Session, cutoff: datetime, project_id: int | None = None) -> int:
-    """删除 started_at 早于 cutoff 的执行记录（Step/Assertion 级联），返回删除数。
+def _chunks(values: list, size: int = 500):
+    """分批：IN (...) 里的个数有上限（SQLite 默认 999 个变量）"""
+    for index in range(0, len(values), size):
+        yield values[index:index + size]
 
-    给了 project_id 只删这个项目的：执行记录靠它所属的用例归到项目上，用例已经没了的记录不算在内
+
+def cleanup_old_records(db: Session, cutoff: datetime, project_id: int | None = None) -> int:
+    """删除 started_at 早于 cutoff 的执行记录（连同步骤和断言），返回实际删了几条。
+
+    给了 project_id 只删这个项目的：执行记录靠它所属的用例归到项目上，用例已经没了的记录不算在内。
+    按主键整批删除、看实际删了几行：管理员和项目创建人都能点清理，两次同时到达时后到的一方
+    不会因为「要删的行已经被删掉」出错（MySQL 上逐个 ORM 删除会这样）
     """
-    query = db.query(models.ExecutionRecord).filter(models.ExecutionRecord.started_at < cutoff)
+    query = db.query(models.ExecutionRecord.id).filter(models.ExecutionRecord.started_at < cutoff)
     if project_id is not None:
         own_cases = db.query(models.TestCase.id).filter(models.TestCase.project_id == project_id)
         query = query.filter(models.ExecutionRecord.case_id.in_(own_cases))
-    old_execs = query.all()
-    for exec_obj in old_execs:
-        db.delete(exec_obj)
+    ids = [record_id for (record_id,) in query.all()]
+    if not ids:
+        return 0
+    removed = 0
+    for records in _chunks(ids):
+        steps = [step_id for (step_id,) in db.query(models.StepRecord.id)
+                 .filter(models.StepRecord.execution_id.in_(records)).all()]
+        for batch in _chunks(steps):
+            db.query(models.AssertionRecord).filter(models.AssertionRecord.step_id.in_(batch)).delete(
+                synchronize_session=False)
+        for batch in _chunks(steps):
+            db.query(models.StepRecord).filter(models.StepRecord.id.in_(batch)).delete(synchronize_session=False)
+        removed += (db.query(models.ExecutionRecord).filter(models.ExecutionRecord.id.in_(records))
+                    .delete(synchronize_session=False))
     db.commit()
-    return len(old_execs)
+    return removed
 
 
 def _interrupt(db: Session, records, *, running: str, queued: str, summarize=None) -> int:

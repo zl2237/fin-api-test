@@ -12,7 +12,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
 
 vi.mock('@/api', () => ({
-  projectApi: { list: vi.fn() },
+  projectApi: { list: vi.fn(), update: vi.fn() },
   userApi: { simple: vi.fn() },
   getToken: vi.fn(), setToken: vi.fn(), clearToken: vi.fn(),
 }))
@@ -40,9 +40,13 @@ async function waitFor(cond: () => boolean, ms = 10_000) {
 
 let app: ReturnType<typeof createApp> | null = null
 
+const USERS = [{ id: 3, name: '李四' }, { id: 2, name: '我' }]
+let mounted: any = null
+
 async function mountAs(role: 'admin' | 'member') {
   vi.mocked(projectApi.list).mockResolvedValue(PROJECTS as never)
-  vi.mocked(userApi.simple).mockResolvedValue([] as never)
+  vi.mocked(userApi.simple).mockResolvedValue(USERS as never)
+  vi.mocked(projectApi.update).mockResolvedValue({} as never)
   const { default: ProjectManage } = await import('../ProjectManage.vue')
   const ElementPlus = (await import('element-plus')).default
   const pinia = createPinia()
@@ -62,9 +66,17 @@ async function mountAs(role: 'admin' | 'member') {
   app.use(ElementPlus)
   const div = document.createElement('div')
   document.body.appendChild(div)
-  app.mount(div)
+  mounted = app.mount(div)
   await waitFor(() => div.querySelectorAll('.el-table__body tr').length === PROJECTS.length)
   return { div }
+}
+
+async function saveTheDialog(div: HTMLElement) {
+  const save = div.querySelector<HTMLElement>('.el-dialog__footer .el-button--primary')
+  if (!save) throw new Error('弹窗里没有保存按钮')
+  save.click()
+  await waitFor(() => vi.mocked(projectApi.update).mock.calls.length > 0)
+  return vi.mocked(projectApi.update).mock.calls[0]
 }
 
 function deleteButtons(div: HTMLElement) {
@@ -81,6 +93,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  mounted = null
   app?.unmount()
   app = null
   document.body.innerHTML = ''
@@ -97,5 +110,30 @@ describe('项目管理页的删除入口', () => {
     const { div } = await mountAs('admin')
 
     expect(deleteButtons(div)).toEqual([1, 1, 1])
+  })
+
+  it('管理员：编辑项目时可以移交归属', async () => {
+    const { div } = await mountAs('admin')
+    mounted.$.setupState.onEdit(PROJECTS[1])
+    await waitFor(() => div.querySelectorAll('.el-dialog .el-form-item__label').length === 3)
+    expect([...div.querySelectorAll('.el-dialog .el-form-item__label')].map((el) => el.textContent?.trim()))
+      .toEqual(['项目名称', '描述', '创建人'])
+    mounted.$.setupState.form.ownerId = 3                       // 移交给李四
+
+    const [, payload] = await saveTheDialog(div)
+
+    expect(payload).toEqual({ name: '别人建的', description: '', owner_id: 3 })
+  })
+
+  it('普通成员：编辑表单里没有归属，提交时不带这一项', async () => {
+    const { div } = await mountAs('member')
+    mounted.$.setupState.onEdit(PROJECTS[0])
+    await waitFor(() => div.querySelectorAll('.el-dialog .el-form-item__label').length === 2)
+    mounted.$.setupState.form.name = '我建的（改名）'
+
+    const [, payload] = await saveTheDialog(div)
+
+    expect(payload).toEqual({ name: '我建的（改名）', description: '' })
+    expect('owner_id' in payload).toBe(false)
   })
 })

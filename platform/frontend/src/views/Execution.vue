@@ -512,7 +512,9 @@ function openCleanup() {
 
 async function onCleanup() {
   const wholePlatform = store.user?.role === 'admin'
-  const scope = wholePlatform ? '全部项目' : `当前项目「${currentProject.value?.name ?? ''}」`
+  const scope = wholePlatform
+    ? '全部项目'
+    : `当前项目「${currentProject.value?.name ?? ''}」（只算用例属于它的记录；别的项目的用例引用了本项目接口的，那些记录不在范围内）`
   try {
     await ElMessageBox.confirm(
       `确认删除 ${cleanupDays.value} 天前的所有执行记录？范围是${scope}，记录连同步骤、断言明细一起删除，此操作不可恢复`,

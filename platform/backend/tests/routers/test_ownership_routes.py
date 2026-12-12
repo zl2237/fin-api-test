@@ -167,6 +167,57 @@ class TestEnvironmentDeletion:
         assert client.delete(f"/api/environments/{orphan_id}").status_code == 200
 
 
+class TestHandingAProjectOver:
+    def test_an_admin_can_hand_a_project_to_someone_else(self, people):
+        """创建人离职、或要把项目换个人管：此前没有任何办法改归属（PUT 带 owner_id 被静默忽略）"""
+        _as(people, ADMIN, "admin")
+
+        response = people.client.put(f"/api/projects/{people['a']}", json={"owner_id": OTHER})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["owner_id"] == OTHER
+        _as(people, OWNER)                                       # 原来的创建人：不再是他的
+        assert people.client.delete(f"/api/projects/{people['a']}").status_code == 403
+        _as(people, OTHER)                                       # 接手的：环境和项目都能管
+        assert people.client.delete(f"/api/environments/{people['env']}").status_code == 200
+
+    def test_a_member_cannot_hand_it_over(self, people):
+        _as(people, OWNER)                                       # 自己就是创建人也不行
+
+        response = people.client.put(f"/api/projects/{people['a']}", json={"owner_id": OTHER})
+
+        assert (response.status_code, response.json()) == (403, {"detail": "只有管理员能移交项目"})
+        with people.factory() as db:
+            assert db.get(models.Project, people["a"]).owner_id is None          # 没动
+
+    def test_handing_it_to_someone_who_does_not_exist_is_refused(self, people):
+        _as(people, ADMIN, "admin")
+
+        response = people.client.put(f"/api/projects/{people['a']}", json={"owner_id": 999})
+
+        assert (response.status_code, response.json()) == (404, {"detail": "要移交给的用户不存在"})
+
+    def test_the_form_that_sends_no_owner_changes_nothing(self, people):
+        """编辑表单不带 owner_id：照旧只改名和描述"""
+        _as(people, OWNER)
+
+        response = people.client.put(f"/api/projects/{people['a']}", json={"name": "新名字", "description": "说明"})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["owner_id"] is None and response.json()["name"] == "新名字"
+
+    def test_deleting_the_owner_hands_their_projects_to_the_admin_who_did_it(self, people):
+        """删掉一个建过项目的成员：他的项目移交给操作的管理员（回话里说），
+        不然这些项目以后只有管理员能管，而且谁也改不了归属"""
+        _as(people, ADMIN, "admin")
+
+        response = people.client.delete("/api/users/2")
+
+        assert (response.status_code, response.json()) == (200, {"message": "已删除；其名下 1 个项目已移交给你"})
+        with people.factory() as db:
+            assert db.get(models.Project, people["a"]).owner_id == ADMIN
+
+
 class TestApiKeyRevocation:
     def test_the_project_owner_can_revoke_a_key_they_did_not_create(self, people):
         _as(people, OWNER)

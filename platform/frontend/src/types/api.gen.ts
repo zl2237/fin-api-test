@@ -354,7 +354,11 @@ export interface paths {
         };
         /** Get One */
         get: operations["get_one_api_projects__project_id__get"];
-        /** Update */
+        /**
+         * Update
+         * @description 编辑项目。带 owner_id 且和现在的归属不同 = 移交归属，只有管理员能做：
+         *     创建人离职、或要把项目换个人管时用（此前没有任何办法改归属）
+         */
         put: operations["update_api_projects__project_id__put"];
         post?: never;
         /**
@@ -3952,6 +3956,8 @@ export interface components {
             name?: string | null;
             /** Description */
             description?: string | null;
+            /** Owner Id */
+            owner_id?: number | null;
         };
         /**
          * ProjectVersionCreate
