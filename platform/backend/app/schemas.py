@@ -323,6 +323,45 @@ class CallbackVerifyRequest(BaseModel):
     payload: dict[str, Any]
 
 
+# ---- 环境工具类端点的响应（结论 + 可选明细；失败时只回结论，路由用 exclude_unset 保持原键集）----
+class EnvDbTestOut(BaseModel):
+    """环境「测试数据库连接」：结论一句；test_result 仅成功时有值（SELECT 1 的行）"""
+    model_config = ConfigDict(extra="allow")
+
+    ok: bool
+    message: str
+    test_result: list[dict[str, Any]] | None = None
+
+
+class EnvLoginTestOut(BaseModel):
+    """环境「测试登录」：只回结论与 base_url，不回显被测系统的 token / Cookie 值（审计 SEC-13）"""
+    model_config = ConfigDict(extra="allow")
+
+    ok: bool
+    message: str
+    base_url: str | None = None
+
+
+class EnvCipherTestOut(BaseModel):
+    """环境「测试加解密」：自检结论；密钥位数 / 样本密文长度仅成功时有值"""
+    model_config = ConfigDict(extra="allow")
+
+    ok: bool
+    message: str
+    sample_cipher_len: int | None = None
+    key_size: int | None = None
+
+
+class EnvCallbackVerifyOut(BaseModel):
+    """回调验签工具：验签结论 + 重建的待签原串（人工比对用）；items_json 仅成功时有值"""
+    model_config = ConfigDict(extra="allow")
+
+    passed: bool
+    canonical_string: str
+    reason: str
+    items_json: str | None = None
+
+
 class EnvironmentOut(ORMBase, AuditMixin):
     id: int
     project_id: int
@@ -621,6 +660,86 @@ class ApiOut(ORMBase):
     updated_by_name: str | None = None
 
 
+# ---- 接口导入 / 调试 / 契约同步的响应（原裸 dict 出参定型；明细形状由数据决定，一律 extra=allow）----
+class ApiImportItemOut(BaseModel):
+    """导入结果里的单个接口：id / 名称 / 方法 / 路径 / 字段数"""
+    model_config = ConfigDict(extra="allow")
+
+    id: int
+    name: str
+    method: str
+    path: str
+    fields: int
+
+
+class ApiImportResultOut(BaseModel):
+    """Swagger / HAR / cURL 三路导入的共同结果：消息 + 导入明细 + 跳过原因"""
+    model_config = ConfigDict(extra="allow")
+
+    message: str
+    imported: list[ApiImportItemOut] = []
+    skipped: list[str] = []
+
+
+class ApiContractImpactItemOut(BaseModel):
+    """契约变更影响面条目：一个（数据集, 节点）引用点及其出入；节点绑定了契约模板时带模板名"""
+    model_config = ConfigDict(extra="allow")
+
+    dataset_id: int
+    dataset_name: str
+    case_id: int
+    case_name: str
+    node_id: str
+    node_label: str
+    gaps: dict[str, Any] = {}
+
+
+class ApiContractSyncStatsOut(BaseModel):
+    """契约同步总计：落库节点数与补 / 清 / 跳过的参数条数"""
+    nodes: int = 0
+    added: int = 0
+    removed: int = 0
+    skipped_dynamic: int = 0
+
+
+class ApiContractSyncDetailOut(BaseModel):
+    """契约同步逐数据集明细（实际无变化的数据集不落库不计数，不在列表里）"""
+    model_config = ConfigDict(extra="allow")
+
+    dataset_id: int
+    dataset_name: str
+    node_id: str
+    added: int = 0
+    removed: int = 0
+    skipped_dynamic: int = 0
+
+
+class ApiContractSyncOut(BaseModel):
+    """契约同步结果：总计 + 逐数据集明细"""
+    total: ApiContractSyncStatsOut
+    details: list[ApiContractSyncDetailOut] = []
+
+
+class ApiDebugOut(BaseModel):
+    """单接口调试：请求 / 响应详情快照（请求体、响应体的形状由被测系统决定）"""
+    model_config = ConfigDict(extra="allow")
+
+    api_id: int
+    api_name: str
+    method: str
+    path: str
+    request_headers: dict[str, Any] = {}
+    request_body: Any = None
+    response_status: int
+    response_body: Any = None
+    response_time_ms: int
+    started_at: str
+    ok: bool
+    login_failed: bool = False
+    error: str | None = None
+    cipher: dict[str, Any] | None = None
+
+
 # ============ CaseGroup ============
 class CaseGroupCreate(BaseModel):
     project_id: int
@@ -791,6 +910,42 @@ class CaseImportRequest(BaseModel):
     dry_run: bool = False        # 预演：只统计将创建/复用资产，不落库
 
 
+class CaseImportResultOut(BaseModel):
+    """用例导入结果：dry_run 预演与整批重建是两种形状（其余键随 extra 原样带出）"""
+    model_config = ConfigDict(extra="allow")
+
+    dry_run: bool
+    case_count: int
+    warnings: list[str] = []
+
+
+class CaseSplitRefOut(BaseModel):
+    """拆分跨界引用：变量（产出节点）+ 引用方节点"""
+    model_config = ConfigDict(extra="allow")
+
+    var: str
+    providers: list[str] = []
+    consumer: str
+
+
+class CaseScanSplitOut(BaseModel):
+    """拆分前置扫描：抽离节点后的跨界引用清单（确认弹窗数据源）"""
+    model_config = ConfigDict(extra="allow")
+
+    node_ids: list[str]
+    outgoing_count: int
+    incoming_count: int
+    outgoing: list[CaseSplitRefOut] = []
+    incoming: list[CaseSplitRefOut] = []
+
+
+class CaseSplitOut(BaseModel):
+    """执行拆分：新用例与收缩后的原用例"""
+    message: str
+    new_case: TestCaseOut
+    origin_case: TestCaseOut
+
+
 # ============ ProjectVersion 项目版本快照 ============
 class ProjectVersionCreate(BaseModel):
     """手动创建版本快照"""
@@ -806,6 +961,18 @@ class ProjectVersionOut(ORMBase):
     name: str
     description: str | None = None
     snapshot: dict[str, Any] | None = None
+    created_by: int | None = None
+    created_by_name: str | None = None
+    created_at: datetime | None = None
+
+
+class ProjectVersionSummaryOut(BaseModel):
+    """版本列表项：不含 snapshot 大字段（列表接口刻意不返回整个快照）"""
+    id: int
+    project_id: int
+    version_no: int
+    name: str
+    description: str | None = None
     created_by: int | None = None
     created_by_name: str | None = None
     created_at: datetime | None = None
@@ -830,6 +997,22 @@ class ExecutionCreate(BaseModel):
 class StepReplayRequest(BaseModel):
     """报告页节点重放：body_override 为编辑后的请求体（null=用原快照请求体）"""
     body_override: Any = None
+
+
+class StepReplayOut(BaseModel):
+    """报告页节点重放：重发一次的结论与快照；assertions / extracted / cipher 仅真正发过请求时有值
+    （登录失败提前返回时只有结论六键，路由用 exclude_unset 保持原键集）"""
+    model_config = ConfigDict(extra="allow")
+
+    status_code: int
+    response_body: Any = None
+    error: str | None = None
+    elapsed_ms: int
+    request_body: Any = None
+    passed: bool
+    assertions: list[dict[str, Any]] | None = None
+    extracted: dict[str, Any] | None = None
+    cipher: dict[str, Any] | None = None
 
 
 class BatchExecutionCreate(BaseModel):
@@ -1100,6 +1283,19 @@ class FileBatchDeleteRequest(BaseModel):
     dry_run: bool = True
 
 
+class FileBatchDeleteOut(BaseModel):
+    """批量删除结果：dry_run=True 回命中数与样例；执行删除回三个计数（两种形状键不重叠，
+    路由用 exclude_unset 保持各自原键集）。physical_removed 是真正删掉的物理文件个数"""
+    model_config = ConfigDict(extra="allow")
+
+    dry_run: bool
+    count: int | None = None
+    sample: list[dict[str, Any]] | None = None
+    deleted: int | None = None
+    decremented: int | None = None
+    physical_removed: int | None = None
+
+
 # ============ DataSet 数据集（行数据承载各节点入参配置，单套语义） ============
 class DataSetCreate(BaseModel):
     project_id: int
@@ -1271,3 +1467,19 @@ class ApiKeyOut(ORMBase):
 class ApiKeyCreatedOut(ApiKeyOut):
     """创建响应：附明文 api_key——仅此一次返回，关闭弹窗后不可再查"""
     api_key: str
+
+
+# ============ Health 健康检查 ============
+class HealthOut(BaseModel):
+    """GET /api/health：状态与计数（免登录接口，只放状态和数字，不放表名列名）。
+    executor / pool / schema 的键随执行主管实现与结构对账产出，模型随 extra 容纳。
+    响应键 schema_ 用别名 schema：路由直接返回 JSONResponse，模型只作 OpenAPI 文档"""
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    status: str
+    version: str
+    db: str
+    scheduler: str
+    executor: dict[str, Any] = {}
+    pool: dict[str, Any] = {}
+    schema_: dict[str, Any] = Field(default={}, alias="schema")

@@ -31,6 +31,7 @@ class TestDefaults:
         assert (s.admin_initial_password, s.register_enabled) == (None, False)
         assert (s.upload_root, s.max_upload_size_mb) == ("uploads", 50)
         assert s.token_cache_ttl_seconds == 1800
+        assert (s.execution_max_concurrency, s.execution_max_run_count) == (16, 9999)
         assert (s.outbound_allowed_targets, s.outbound_allow_loopback) == ((), False)
         assert (s.log_format, s.log_level, s.log_http_traffic) == ("text", "INFO", False)
 
@@ -93,6 +94,14 @@ class TestParsing:
     def test_a_non_positive_upload_limit_is_refused_with_a_message(self, name):
         """配成 0 或负数：启动时用中文提示拦下。此前它能通过配置校验，服务在装配请求体上限时
         才因为上限不大于 0 起不来，日志里只有一句英文异常"""
+        for raw in ("0", "-5", "abc"):
+            with pytest.raises(ConfigError) as exc:
+                Settings.from_env(_complete(**{name: raw}))
+            assert name in str(exc.value), raw
+
+    @pytest.mark.parametrize("name", ["EXECUTION_MAX_CONCURRENCY", "EXECUTION_MAX_RUN_COUNT"])
+    def test_a_non_positive_execution_limit_is_refused_with_a_message(self, name):
+        """并发数 / 执行次数的上限配成 0 或负数：所有批次提交都会 400，启动时就拦下"""
         for raw in ("0", "-5", "abc"):
             with pytest.raises(ConfigError) as exc:
                 Settings.from_env(_complete(**{name: raw}))

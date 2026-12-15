@@ -167,7 +167,8 @@ def update(api_id: int, data: schemas.ApiUpdate, db: Session = Depends(get_db), 
     return obj
 
 
-@router.get("/{api_id}/contract-impact")
+@router.get("/{api_id}/contract-impact", response_model=list[schemas.ApiContractImpactItemOut],
+            response_model_exclude_unset=True)
 def contract_impact(api_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """接口契约变更影响面：所有引用该接口的数据集节点及参数出入（同步弹窗预览数据）。"""
     if not crud.get_api(db, api_id):
@@ -175,7 +176,7 @@ def contract_impact(api_id: int, db: Session = Depends(get_db), user: models.Use
     return api_contract_impact(db, api_id)
 
 
-@router.post("/{api_id}/contract-sync")
+@router.post("/{api_id}/contract-sync", response_model=schemas.ApiContractSyncOut)
 def contract_sync(api_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """按接口当前字段契约同步所有引用数据集（用户在预览弹窗许可后调用）。
 
@@ -338,7 +339,7 @@ def _api_or_400(where: str, **values) -> schemas.ApiCreate:
         raise HTTPException(400, f"{where} 导入不了：{reasons}；这一批都没有导入")
 
 
-@router.post("/import")
+@router.post("/import", response_model=schemas.ApiImportResultOut)
 def import_apis(data: schemas.ApiImportRequest, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """从 Swagger/OpenAPI JSON 导入接口定义，自动生成字段。
     文档的形状不对（paths / 操作 / 请求体定义不是对象）回 400，说清是哪里，整批不导入"""
@@ -444,7 +445,7 @@ def _previews_to_api_create(data, occupied):
         raise HTTPException(400, f"导入不了：{reasons}；这一批都没有导入")
 
 
-@router.post("/import-har/preview")
+@router.post("/import-har/preview", response_model=schemas.HarPreviewResponse)
 async def preview_har(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -471,7 +472,7 @@ async def preview_har(
     return {"total": len(previews), "previews": previews}
 
 
-@router.post("/import-har")
+@router.post("/import-har", response_model=schemas.ApiImportResultOut)
 def import_har(
     data: schemas.HarImportRequest,
     db: Session = Depends(get_db),
@@ -503,7 +504,7 @@ def import_har(
     }
 
 
-@router.post("/import-curl/preview")
+@router.post("/import-curl/preview", response_model=schemas.CurlPreviewResponse)
 def preview_curl(
     data: schemas.CurlPreviewRequest,
     db: Session = Depends(get_db),
@@ -518,7 +519,7 @@ def preview_curl(
     return {"total": len(previews), "previews": previews, "errors": errors}
 
 
-@router.post("/import-curl")
+@router.post("/import-curl", response_model=schemas.ApiImportResultOut)
 def import_curl(
     data: schemas.CurlImportRequest,
     db: Session = Depends(get_db),
@@ -614,7 +615,7 @@ def import_fields_from_swagger(
     )
 
 
-@router.post("/{api_id}/debug")
+@router.post("/{api_id}/debug", response_model=schemas.ApiDebugOut)
 def debug_api(
     api_id: int,
     data: schemas.ApiDebugRequest,

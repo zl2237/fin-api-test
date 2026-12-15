@@ -21,11 +21,9 @@ from sqlalchemy.orm import Session
 
 from .. import crud, models
 from ..crud.executions import FINAL_STATUSES
+from ..core.settings import settings
 from . import dataset_service
 from .execution_launcher import LaunchMember, build_launch_plans, commit_launch, fail_unlaunched_records
-
-# 与 executions 路由的批量执行同上限（routers/executions.py MAX_RUN_COUNT）
-MAX_RUN_COUNT = 9999
 
 
 def validate_plan_items(db, items: list) -> None:
@@ -33,16 +31,17 @@ def validate_plan_items(db, items: list) -> None:
 
     - case 必须存在（可跨项目）
     - dataset_ids 非空时：各数据集存在且属于该成员用例（复用执行面板换绑同口径）
-    - run_count 1~9999
+    - run_count 1~EXECUTION_MAX_RUN_COUNT（与执行路由的批量执行共用同一口径）
     """
+    run_cap = settings.execution_max_run_count
     for i, item in enumerate(items, start=1):
         case = crud.get_testcase(db, item.case_id)
         if not case:
             raise ValueError(f"第 {i} 个成员的用例不存在（id={item.case_id}）")
         for ds_id in (item.dataset_ids or []):
             dataset_service.validate_binding(db, case, ds_id)
-        if not 1 <= item.run_count <= MAX_RUN_COUNT:
-            raise ValueError(f"第 {i} 个成员「{case.name}」执行次数须在 1~{MAX_RUN_COUNT} 之间")
+        if not 1 <= item.run_count <= run_cap:
+            raise ValueError(f"第 {i} 个成员「{case.name}」执行次数须在 1~{run_cap} 之间")
 
 
 def _validate_item_launchable(db: Session, item: models.ExecutionPlanItem, case) -> None:

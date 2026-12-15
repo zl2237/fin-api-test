@@ -7,6 +7,7 @@ from .. import crud, models, schemas
 from ..auth import get_current_user, require_project_manager
 from ..crud import executions as exec_domain
 from ..database import get_db
+from ..core.settings import settings
 from ..services.execution_launcher import (
     LaunchMember,
     build_launch_plans,
@@ -20,15 +21,15 @@ from ..services import replay_service
 
 router = APIRouter(prefix="/api", tags=["执行"])
 
-# 并发数上限：防止误配置过大打爆线程与目标系统
-MAX_CONCURRENCY = 16
-# 单用例执行次数上限：放开到 9999（防手滑输天文数字刷爆记录表，正常用例远达不到）
-MAX_RUN_COUNT = 9999
+
+# 并发数与单用例执行次数的上限配置在 core/settings.py
+# （EXECUTION_MAX_CONCURRENCY / EXECUTION_MAX_RUN_COUNT），批量执行与方案共用同一口径
 
 
 def _validate_concurrency(concurrency: int) -> None:
-    if concurrency < 1 or concurrency > MAX_CONCURRENCY:
-        raise HTTPException(400, f"并发数须在 1~{MAX_CONCURRENCY} 之间")
+    cap = settings.execution_max_concurrency
+    if concurrency < 1 or concurrency > cap:
+        raise HTTPException(400, f"并发数须在 1~{cap} 之间")
 
 
 @router.post("/testcases/{case_id}/execute", response_model=schemas.ExecutionRecordOut)
@@ -94,8 +95,9 @@ def batch_execute(data: schemas.BatchExecutionCreate, db: Session = Depends(get_
     else:
         if len(data.counts) != len(data.case_ids):
             raise HTTPException(400, "counts 长度必须与 case_ids 一致")
-        if any(c < 1 or c > MAX_RUN_COUNT for c in data.counts):
-            raise HTTPException(400, f"执行次数须在 1~{MAX_RUN_COUNT} 之间")
+        run_cap = settings.execution_max_run_count
+        if any(c < 1 or c > run_cap for c in data.counts):
+            raise HTTPException(400, f"执行次数须在 1~{run_cap} 之间")
         counts = data.counts
 
     # 先校验、后建记录。此前逐个用例「建记录 → 下一个校验失败」，前面用例的记录
@@ -191,7 +193,8 @@ def cleanup_executions(days: int = 30, project_id: int | None = None, db: Sessio
     return {"message": f"已清理 {count} 条 {days} 天前的执行记录", "deleted": count, "days": days}
 
 
-@router.post("/executions/steps/{step_id}/replay")
+@router.post("/executions/steps/{step_id}/replay", response_model=schemas.StepReplayOut,
+             response_model_exclude_unset=True)
 def replay_step(step_id: int, data: schemas.StepReplayRequest,
                 db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """报告页节点重放：按步骤快照定位接口，用原执行环境重发一次并同口径跑

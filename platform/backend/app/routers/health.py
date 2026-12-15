@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from .. import schemas
 from ..core import APP_VERSION
 from ..core.settings import settings
 from ..database import engine, last_schema_check
@@ -61,7 +62,7 @@ def _executor_state() -> dict:
     return {"mode": "supervisor", **get_supervisor().stats()}
 
 
-@router.get("/health")
+@router.get("/health", response_model=schemas.HealthOut)
 def health():
     db = _db_state()
     schema_ok = bool(last_schema_check.get("ok", True))

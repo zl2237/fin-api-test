@@ -2133,6 +2133,100 @@ export interface components {
             /** Group Id */
             group_id?: number | null;
         };
+        /**
+         * ApiContractImpactItemOut
+         * @description 契约变更影响面条目：一个（数据集, 节点）引用点及其出入；节点绑定了契约模板时带模板名
+         */
+        ApiContractImpactItemOut: {
+            /** Dataset Id */
+            dataset_id: number;
+            /** Dataset Name */
+            dataset_name: string;
+            /** Case Id */
+            case_id: number;
+            /** Case Name */
+            case_name: string;
+            /** Node Id */
+            node_id: string;
+            /** Node Label */
+            node_label: string;
+            /**
+             * Gaps
+             * @default {}
+             */
+            gaps: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ApiContractSyncDetailOut
+         * @description 契约同步逐数据集明细（实际无变化的数据集不落库不计数，不在列表里）
+         */
+        ApiContractSyncDetailOut: {
+            /** Dataset Id */
+            dataset_id: number;
+            /** Dataset Name */
+            dataset_name: string;
+            /** Node Id */
+            node_id: string;
+            /**
+             * Added
+             * @default 0
+             */
+            added: number;
+            /**
+             * Removed
+             * @default 0
+             */
+            removed: number;
+            /**
+             * Skipped Dynamic
+             * @default 0
+             */
+            skipped_dynamic: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ApiContractSyncOut
+         * @description 契约同步结果：总计 + 逐数据集明细
+         */
+        ApiContractSyncOut: {
+            total: components["schemas"]["ApiContractSyncStatsOut"];
+            /**
+             * Details
+             * @default []
+             */
+            details: components["schemas"]["ApiContractSyncDetailOut"][];
+        };
+        /**
+         * ApiContractSyncStatsOut
+         * @description 契约同步总计：落库节点数与补 / 清 / 跳过的参数条数
+         */
+        ApiContractSyncStatsOut: {
+            /**
+             * Nodes
+             * @default 0
+             */
+            nodes: number;
+            /**
+             * Added
+             * @default 0
+             */
+            added: number;
+            /**
+             * Removed
+             * @default 0
+             */
+            removed: number;
+            /**
+             * Skipped Dynamic
+             * @default 0
+             */
+            skipped_dynamic: number;
+        };
         /** ApiContractTemplateIn */
         ApiContractTemplateIn: {
             /** Name */
@@ -2202,6 +2296,52 @@ export interface components {
             crypto_config?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * ApiDebugOut
+         * @description 单接口调试：请求 / 响应详情快照（请求体、响应体的形状由被测系统决定）
+         */
+        ApiDebugOut: {
+            /** Api Id */
+            api_id: number;
+            /** Api Name */
+            api_name: string;
+            /** Method */
+            method: string;
+            /** Path */
+            path: string;
+            /**
+             * Request Headers
+             * @default {}
+             */
+            request_headers: {
+                [key: string]: unknown;
+            };
+            /** Request Body */
+            request_body?: unknown;
+            /** Response Status */
+            response_status: number;
+            /** Response Body */
+            response_body?: unknown;
+            /** Response Time Ms */
+            response_time_ms: number;
+            /** Started At */
+            started_at: string;
+            /** Ok */
+            ok: boolean;
+            /**
+             * Login Failed
+             * @default false
+             */
+            login_failed: boolean;
+            /** Error */
+            error?: string | null;
+            /** Cipher */
+            cipher?: {
+                [key: string]: unknown;
+            } | null;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * ApiDebugRequest
@@ -2351,6 +2491,24 @@ export interface components {
             fields: components["schemas"]["ApiFieldIn"][];
         };
         /**
+         * ApiImportItemOut
+         * @description 导入结果里的单个接口：id / 名称 / 方法 / 路径 / 字段数
+         */
+        ApiImportItemOut: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Method */
+            method: string;
+            /** Path */
+            path: string;
+            /** Fields */
+            fields: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * ApiImportRequest
          * @description Swagger/OpenAPI 接口导入请求
          */
@@ -2363,6 +2521,26 @@ export interface components {
             spec: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * ApiImportResultOut
+         * @description Swagger / HAR / cURL 三路导入的共同结果：消息 + 导入明细 + 跳过原因
+         */
+        ApiImportResultOut: {
+            /** Message */
+            message: string;
+            /**
+             * Imported
+             * @default []
+             */
+            imported: components["schemas"]["ApiImportItemOut"][];
+            /**
+             * Skipped
+             * @default []
+             */
+            skipped: string[];
+        } & {
+            [key: string]: unknown;
         };
         /**
          * ApiKeyCreate
@@ -2718,6 +2896,23 @@ export interface components {
             dry_run: boolean;
         };
         /**
+         * CaseImportResultOut
+         * @description 用例导入结果：dry_run 预演与整批重建是两种形状（其余键随 extra 原样带出）
+         */
+        CaseImportResultOut: {
+            /** Dry Run */
+            dry_run: boolean;
+            /** Case Count */
+            case_count: number;
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * CaseProjectEnvIn
          * @description 设置跨系统用例在指定项目视角的执行环境（2026-11-13）。
          *
@@ -2738,6 +2933,57 @@ export interface components {
         CaseReorderRequest: {
             /** Items */
             items: components["schemas"]["ReorderItem"][];
+        };
+        /**
+         * CaseScanSplitOut
+         * @description 拆分前置扫描：抽离节点后的跨界引用清单（确认弹窗数据源）
+         */
+        CaseScanSplitOut: {
+            /** Node Ids */
+            node_ids: string[];
+            /** Outgoing Count */
+            outgoing_count: number;
+            /** Incoming Count */
+            incoming_count: number;
+            /**
+             * Outgoing
+             * @default []
+             */
+            outgoing: components["schemas"]["CaseSplitRefOut"][];
+            /**
+             * Incoming
+             * @default []
+             */
+            incoming: components["schemas"]["CaseSplitRefOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CaseSplitOut
+         * @description 执行拆分：新用例与收缩后的原用例
+         */
+        CaseSplitOut: {
+            /** Message */
+            message: string;
+            new_case: components["schemas"]["TestCaseOut"];
+            origin_case: components["schemas"]["TestCaseOut"];
+        };
+        /**
+         * CaseSplitRefOut
+         * @description 拆分跨界引用：变量（产出节点）+ 引用方节点
+         */
+        CaseSplitRefOut: {
+            /** Var */
+            var: string;
+            /**
+             * Providers
+             * @default []
+             */
+            providers: string[];
+            /** Consumer */
+            consumer: string;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * CaseSplitRequest
@@ -2818,6 +3064,24 @@ export interface components {
         CurlPreviewRequest: {
             /** Text */
             text: string;
+        };
+        /**
+         * CurlPreviewResponse
+         * @description cURL 解析预览响应
+         */
+        CurlPreviewResponse: {
+            /** Total */
+            total: number;
+            /**
+             * Previews
+             * @default []
+             */
+            previews: components["schemas"]["HarPreviewItem"][];
+            /**
+             * Errors
+             * @default []
+             */
+            errors: string[];
         };
         /** DataSetCreate */
         DataSetCreate: {
@@ -2974,6 +3238,68 @@ export interface components {
              * @default []
              */
             orphan_node_ids: string[];
+        };
+        /**
+         * EnvCallbackVerifyOut
+         * @description 回调验签工具：验签结论 + 重建的待签原串（人工比对用）；items_json 仅成功时有值
+         */
+        EnvCallbackVerifyOut: {
+            /** Passed */
+            passed: boolean;
+            /** Canonical String */
+            canonical_string: string;
+            /** Reason */
+            reason: string;
+            /** Items Json */
+            items_json?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * EnvCipherTestOut
+         * @description 环境「测试加解密」：自检结论；密钥位数 / 样本密文长度仅成功时有值
+         */
+        EnvCipherTestOut: {
+            /** Ok */
+            ok: boolean;
+            /** Message */
+            message: string;
+            /** Sample Cipher Len */
+            sample_cipher_len?: number | null;
+            /** Key Size */
+            key_size?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * EnvDbTestOut
+         * @description 环境「测试数据库连接」：结论一句；test_result 仅成功时有值（SELECT 1 的行）
+         */
+        EnvDbTestOut: {
+            /** Ok */
+            ok: boolean;
+            /** Message */
+            message: string;
+            /** Test Result */
+            test_result?: {
+                [key: string]: unknown;
+            }[] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * EnvLoginTestOut
+         * @description 环境「测试登录」：只回结论与 base_url，不回显被测系统的 token / Cookie 值（审计 SEC-13）
+         */
+        EnvLoginTestOut: {
+            /** Ok */
+            ok: boolean;
+            /** Message */
+            message: string;
+            /** Base Url */
+            base_url?: string | null;
+        } & {
+            [key: string]: unknown;
         };
         /** EnvironmentCreate */
         EnvironmentCreate: {
@@ -3466,6 +3792,29 @@ export interface components {
             label?: string | null;
         };
         /**
+         * FileBatchDeleteOut
+         * @description 批量删除结果：dry_run=True 回命中数与样例；执行删除回三个计数（两种形状键不重叠，
+         *     路由用 exclude_unset 保持各自原键集）。physical_removed 是真正删掉的物理文件个数
+         */
+        FileBatchDeleteOut: {
+            /** Dry Run */
+            dry_run: boolean;
+            /** Count */
+            count?: number | null;
+            /** Sample */
+            sample?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Deleted */
+            deleted?: number | null;
+            /** Decremented */
+            decremented?: number | null;
+            /** Physical Removed */
+            physical_removed?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * FileBatchDeleteRequest
          * @description 批量删除条件（AND 组合；至少传一个条件，dry_run=True 仅统计预览）
          */
@@ -3620,6 +3969,91 @@ export interface components {
             group_id?: number | null;
             /** Previews */
             previews: components["schemas"]["ImportPreviewIn"][];
+        };
+        /**
+         * HarPreviewItem
+         * @description HAR 解析后的单个接口预览
+         */
+        HarPreviewItem: {
+            /** Method */
+            method: string;
+            /** Path */
+            path: string;
+            /** Url */
+            url: string;
+            /** Name */
+            name: string;
+            /** Field Count */
+            field_count: number;
+            /**
+             * Fields
+             * @default []
+             */
+            fields: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Is Array Body
+             * @default false
+             */
+            is_array_body: boolean;
+            /**
+             * Content Type
+             * @default
+             */
+            content_type: string;
+        };
+        /**
+         * HarPreviewResponse
+         * @description HAR 文件解析预览响应
+         */
+        HarPreviewResponse: {
+            /** Total */
+            total: number;
+            /**
+             * Previews
+             * @default []
+             */
+            previews: components["schemas"]["HarPreviewItem"][];
+        };
+        /**
+         * HealthOut
+         * @description GET /api/health：状态与计数（免登录接口，只放状态和数字，不放表名列名）。
+         *     executor / pool / schema 的键随执行主管实现与结构对账产出，模型随 extra 容纳。
+         *     响应键 schema_ 用别名 schema：路由直接返回 JSONResponse，模型只作 OpenAPI 文档
+         */
+        HealthOut: {
+            /** Status */
+            status: string;
+            /** Version */
+            version: string;
+            /** Db */
+            db: string;
+            /** Scheduler */
+            scheduler: string;
+            /**
+             * Executor
+             * @default {}
+             */
+            executor: {
+                [key: string]: unknown;
+            };
+            /**
+             * Pool
+             * @default {}
+             */
+            pool: {
+                [key: string]: unknown;
+            };
+            /**
+             * Schema
+             * @default {}
+             */
+            schema: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
         };
         /**
          * HomeRecentCaseOut
@@ -4013,6 +4447,28 @@ export interface components {
             created_at?: string | null;
         };
         /**
+         * ProjectVersionSummaryOut
+         * @description 版本列表项：不含 snapshot 大字段（列表接口刻意不返回整个快照）
+         */
+        ProjectVersionSummaryOut: {
+            /** Id */
+            id: number;
+            /** Project Id */
+            project_id: number;
+            /** Version No */
+            version_no: number;
+            /** Name */
+            name: string;
+            /** Description */
+            description?: string | null;
+            /** Created By */
+            created_by?: number | null;
+            /** Created By Name */
+            created_by_name?: string | null;
+            /** Created At */
+            created_at?: string | null;
+        };
+        /**
          * RegisterRequest
          * @description 自助注册（受 REGISTER_ENABLED 开关控制）
          */
@@ -4123,6 +4579,39 @@ export interface components {
              * @default []
              */
             assertions: components["schemas"]["AssertionRecordOut"][];
+        };
+        /**
+         * StepReplayOut
+         * @description 报告页节点重放：重发一次的结论与快照；assertions / extracted / cipher 仅真正发过请求时有值
+         *     （登录失败提前返回时只有结论六键，路由用 exclude_unset 保持原键集）
+         */
+        StepReplayOut: {
+            /** Status Code */
+            status_code: number;
+            /** Response Body */
+            response_body?: unknown;
+            /** Error */
+            error?: string | null;
+            /** Elapsed Ms */
+            elapsed_ms: number;
+            /** Request Body */
+            request_body?: unknown;
+            /** Passed */
+            passed: boolean;
+            /** Assertions */
+            assertions?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Extracted */
+            extracted?: {
+                [key: string]: unknown;
+            } | null;
+            /** Cipher */
+            cipher?: {
+                [key: string]: unknown;
+            } | null;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * StepReplayRequest
@@ -4430,7 +4919,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["HealthOut"];
                 };
             };
         };
@@ -5546,7 +6035,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["EnvDbTestOut"];
                 };
             };
             /** @description Validation Error */
@@ -5579,7 +6068,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["EnvLoginTestOut"];
                 };
             };
             /** @description Validation Error */
@@ -5616,7 +6105,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["EnvCipherTestOut"];
                 };
             };
             /** @description Validation Error */
@@ -5653,7 +6142,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["EnvCallbackVerifyOut"];
                 };
             };
             /** @description Validation Error */
@@ -5896,7 +6385,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ApiContractImpactItemOut"][];
                 };
             };
             /** @description Validation Error */
@@ -5929,7 +6418,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ApiContractSyncOut"];
                 };
             };
             /** @description Validation Error */
@@ -6207,7 +6696,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ApiImportResultOut"];
                 };
             };
             /** @description Validation Error */
@@ -6242,7 +6731,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["HarPreviewResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6277,7 +6766,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ApiImportResultOut"];
                 };
             };
             /** @description Validation Error */
@@ -6312,7 +6801,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CurlPreviewResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6347,7 +6836,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ApiImportResultOut"];
                 };
             };
             /** @description Validation Error */
@@ -6421,7 +6910,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ApiDebugOut"];
                 };
             };
             /** @description Validation Error */
@@ -6701,7 +7190,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CaseImportResultOut"];
                 };
             };
             /** @description Validation Error */
@@ -7021,7 +7510,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CaseScanSplitOut"];
                 };
             };
             /** @description Validation Error */
@@ -7058,7 +7547,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CaseSplitOut"];
                 };
             };
             /** @description Validation Error */
@@ -8022,7 +8511,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ProjectVersionSummaryOut"][];
                 };
             };
             /** @description Validation Error */
@@ -8415,7 +8904,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["StepReplayOut"];
                 };
             };
             /** @description Validation Error */
@@ -8718,7 +9207,9 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": {
+                        [key: string]: string;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -9105,7 +9596,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["FileBatchDeleteOut"];
                 };
             };
             /** @description Validation Error */

@@ -210,7 +210,8 @@ def delete_file(
 
 
 # ============ 批量删除（多条件组合：ID/时间/名称/类型/上传人/分类） ============
-@router.post("/batch-delete")
+@router.post("/batch-delete", response_model=schemas.FileBatchDeleteOut,
+             response_model_exclude_unset=True)
 def batch_delete_files(
     data: schemas.FileBatchDeleteRequest,
     db: Session = Depends(get_db),

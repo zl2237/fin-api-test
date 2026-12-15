@@ -137,6 +137,8 @@ class Settings:
     execution_supervisor: bool
     max_concurrent_executions: int
     max_execution_queue: int
+    execution_max_concurrency: int
+    execution_max_run_count: int
     shutdown_grace_seconds: int
     allow_multi_worker_unsafe: bool
     outbound_allowed_targets: tuple[str, ...]
@@ -176,6 +178,10 @@ class Settings:
          "整个进程同时执行的用例数上限；多出来的排队（须 ≥ 1）"),
         ("max_execution_queue", "MAX_EXECUTION_QUEUE", _as_non_negative_int, 200,
          "等待执行的队列长度上限，放不下时提交被拒（HTTP 429）；0 表示不排队（须 ≥ 0）"),
+        ("execution_max_concurrency", "EXECUTION_MAX_CONCURRENCY", _as_positive_int, 16,
+         "单批执行（手动 / 批量 / 方案）允许配置的并发数上限，防止打爆线程与目标系统（1~此值，须 ≥ 1）"),
+        ("execution_max_run_count", "EXECUTION_MAX_RUN_COUNT", _as_positive_int, 9999,
+         "单个用例在一次执行里的次数上限（批量执行与方案成员共用口径，须 ≥ 1）"),
         ("shutdown_grace_seconds", "SHUTDOWN_GRACE_SECONDS", _as_non_negative_int, 30,
          "服务停止时等待在途执行结束的秒数，到点仍在跑的标成已中断（须 ≥ 0）"),
         ("allow_multi_worker_unsafe", "ALLOW_MULTI_WORKER_UNSAFE", _as_bool, False,

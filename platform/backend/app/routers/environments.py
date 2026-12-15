@@ -111,7 +111,7 @@ def copy(env_id: int, db: Session = Depends(get_db), user: models.User = Depends
     return masked_environment(new_obj)
 
 
-@router.post("/{env_id}/test-db")
+@router.post("/{env_id}/test-db", response_model=schemas.EnvDbTestOut, response_model_exclude_unset=True)
 def test_db(env_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """
     测试数据库连接：按 env 已保存的 db_config 尝试连接并执行 SELECT 1。
@@ -156,7 +156,7 @@ def test_db(env_id: int, db: Session = Depends(get_db), user: models.User = Depe
     }
 
 
-@router.post("/{env_id}/test-login")
+@router.post("/{env_id}/test-login", response_model=schemas.EnvLoginTestOut, response_model_exclude_unset=True)
 def test_login(env_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """
     测试登录配置：按 env 已保存的 login_config 尝试登录并提取 token。
@@ -207,7 +207,7 @@ def test_login(env_id: int, db: Session = Depends(get_db), user: models.User = D
         return {"ok": False, "message": str(e)}
 
 
-@router.post("/{env_id}/test-cipher")
+@router.post("/{env_id}/test-cipher", response_model=schemas.EnvCipherTestOut, response_model_exclude_unset=True)
 def test_cipher(env_id: int, payload: schemas.CipherTestRequest | None = None,
                 db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """
@@ -248,7 +248,7 @@ def test_cipher(env_id: int, payload: schemas.CipherTestRequest | None = None,
         return {"ok": False, "message": f"加解密测试失败：{e}"}
 
 
-@router.post("/{env_id}/verify-callback")
+@router.post("/{env_id}/verify-callback", response_model=schemas.EnvCallbackVerifyOut, response_model_exclude_unset=True)
 def verify_callback(env_id: int, payload: schemas.CallbackVerifyRequest,
                     db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """

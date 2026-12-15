@@ -22,7 +22,7 @@ def list_all(
     return objs
 
 
-@router.get("/map")
+@router.get("/map", response_model=dict[str, str])
 def get_map(
     project_id: int,
     db: Session = Depends(get_db),

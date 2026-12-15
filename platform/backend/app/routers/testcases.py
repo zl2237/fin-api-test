@@ -202,7 +202,7 @@ def export_list(
     )
 
 
-@router.post("/import")
+@router.post("/import", response_model=schemas.CaseImportResultOut, response_model_exclude_unset=True)
 def import_cases(data: schemas.CaseImportRequest, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """用例导入（导出 v2 迁移包）：dry_run 先预演（接口复用/新建统计），确认后整批重建。
     注意：此路由需在 /{case_id} 之前注册（同 /export，避免被 path 参数拦截）。"""
@@ -424,7 +424,7 @@ def copy(case_id: int, db: Session = Depends(get_db), user: models.User = Depend
     return new_obj
 
 
-@router.post("/{case_id}/scan-split")
+@router.post("/{case_id}/scan-split", response_model=schemas.CaseScanSplitOut)
 def scan_split(case_id: int, data: schemas.CaseSplitRequest, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """拆分前置扫描：返回跨界变量清单，前端弹窗供用户确认后再执行拆分。
     outgoing = 被抽离节点提取、留驻节点引用（随迁后留驻方悬空）
@@ -442,7 +442,7 @@ def scan_split(case_id: int, data: schemas.CaseSplitRequest, db: Session = Depen
     }
 
 
-@router.post("/{case_id}/split")
+@router.post("/{case_id}/split", response_model=schemas.CaseSplitOut)
 def split(case_id: int, data: schemas.CaseSplitRequest, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """执行拆分：抽离节点 + 相关边 + 节点配置到新用例，原用例同步收缩。"""
     from ..services.case_combine_service import split_case
