@@ -1,8 +1,12 @@
 name: Mirror to Gitee
 
+# 只推 master 与 tags（OPS-17，2026-12-15）：此前 --mirror 强推全部引用，会报
+# 「refusing to delete the current branch」天天失败——Gitee 仓库的默认分支还指向
+# 早已不存在的 main；且会把 dependabot 分支一并镜像过去。改推 master 后不再碰
+# 其它引用。Gitee 网页上的默认分支请改成 master（一次性人工操作，改完显示才正常）。
 on:
   push:
-    branches: [main]
+    branches: [master]
   schedule:
     - cron: '23 15 * * *'  # 每天 UTC 15:23（北京 23:23）兜底同步一次
   workflow_dispatch:
@@ -18,4 +22,5 @@ jobs:
         run: |
           git clone --bare "https://github.com/${GITHUB_REPOSITORY}.git" repo.git
           cd repo.git
-          git push --mirror "https://oauth2:${GITEE_TOKEN}@gitee.com/${GITEE_REPO}.git"
+          git push --force "https://oauth2:${GITEE_TOKEN}@gitee.com/${GITEE_REPO}.git" \
+            "refs/heads/master:refs/heads/master" "refs/tags/*:refs/tags/*"

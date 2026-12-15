@@ -1,8 +1,9 @@
 """依赖锁文件体检（scripts/check_lock.py）。
 
-部署、CI、Render 镜像装的都是 requirements.lock（带哈希校验）。改了 requirements.txt 忘了重新
-生成锁文件，或者手改锁文件删了哈希，都会让「带哈希的安装」名存实亡——CI 的 backend-lint
-用同一个脚本挡住，这里锁住判定逻辑和仓库里的现状。
+部署、CI、Render 镜像装的都是 requirements.lock（带哈希校验）；CI 装开发工具链用的
+requirements-dev.lock 同样带哈希（OPS-14）。改了 requirements*.txt 忘了重新生成锁文件，
+或者手改锁文件删了哈希，都会让「带哈希的安装」名存实亡——CI 的 backend-lint 用同一个
+脚本挡住，这里锁住判定逻辑和仓库里的现状。
 
 另一条：app/ 直接 import 的第三方包必须在 requirements.txt 里声明（见 TestDirectDependencies）。
 """
@@ -46,35 +47,50 @@ pillow==13.0.0 \\
 class TestCheckLock:
     def test_the_committed_lock_covers_the_committed_requirements(self):
         problems = check_lock.check((BACKEND / "requirements.txt").read_text(encoding="utf-8"),
-                                    (BACKEND / "requirements.lock").read_text(encoding="utf-8"))
+                                    (BACKEND / "requirements.lock").read_text(encoding="utf-8"),
+                                    "requirements.txt")
         assert problems == []
 
-    def test_every_pinned_package_in_the_real_lock_is_hashed(self):
-        pins = check_lock.parse_lock((BACKEND / "requirements.lock").read_text(encoding="utf-8"))
-        assert len(pins) >= 40
-        assert all(pin.hashes >= 1 for pin in pins.values()), [p.name for p in pins.values() if not p.hashes]
+    def test_the_committed_dev_lock_covers_the_committed_dev_requirements(self):
+        problems = check_lock.check((BACKEND / "requirements-dev.txt").read_text(encoding="utf-8"),
+                                    (BACKEND / "requirements-dev.lock").read_text(encoding="utf-8"),
+                                    "requirements-dev.txt")
+        assert problems == []
+
+    def test_every_pinned_package_in_the_real_locks_is_hashed(self):
+        for lock, floor in (("requirements.lock", 40), ("requirements-dev.lock", 30)):
+            pins = check_lock.parse_lock((BACKEND / lock).read_text(encoding="utf-8"))
+            assert len(pins) >= floor, lock
+            assert all(pin.hashes >= 1 for pin in pins.values()), [p.name for p in pins.values() if not p.hashes]
+
+    def test_overlapping_packages_agree_across_the_two_locks(self):
+        """两份锁的重叠包版本必须一致：CI 先装主锁再装 dev 锁，不一致时重叠包被二次升级。"""
+        problems = check_lock.cross_lock_problems(
+            (BACKEND / "requirements.lock").read_text(encoding="utf-8"),
+            (BACKEND / "requirements-dev.lock").read_text(encoding="utf-8"))
+        assert problems == []
 
     @pytest.mark.parametrize("line", ["alpha>=1.0", "alpha==1.2.3", "alpha", "alpha<2,>=1", "Pillow>=10"])
     def test_satisfied_requirements_pass(self, line):
-        assert check_lock.check(line + "\n", SAMPLE_LOCK) == []
+        assert check_lock.check(line + "\n", SAMPLE_LOCK, "requirements.txt") == []
 
     def test_requirement_not_satisfied_by_the_lock(self):
-        problems = check_lock.check("alpha>=2.0\n", SAMPLE_LOCK)
+        problems = check_lock.check("alpha>=2.0\n", SAMPLE_LOCK, "requirements.txt")
         assert problems == ["requirements.txt 要求 alpha>=2.0，锁文件里是 1.2.3：请重新生成锁文件"]
 
     def test_requirement_missing_from_the_lock(self):
-        problems = check_lock.check("gamma==1.0\n", SAMPLE_LOCK)
+        problems = check_lock.check("gamma==1.0\n", SAMPLE_LOCK, "requirements.txt")
         assert problems == ["requirements.txt 里有 gamma，锁文件里没有：请重新生成锁文件"]
 
     def test_pin_without_hash_is_rejected(self):
         unhashed = SAMPLE_LOCK.replace("    --hash=sha256:cccc\n", "")
-        assert check_lock.check("alpha\n", unhashed) == ["锁文件里 beta==2.0.0 没有哈希：请重新生成，不要手改"]
+        assert check_lock.check("alpha\n", unhashed, "requirements.txt") == ["锁文件里 beta==2.0.0 没有哈希：请重新生成，不要手改"]
 
     def test_empty_lock_is_rejected(self):
-        assert check_lock.check("alpha\n", "") == ["锁文件里没有解析到任何依赖项"]
+        assert check_lock.check("alpha\n", "", "requirements.txt") == ["requirements.txt 对应的锁文件里没有解析到任何依赖项"]
 
     def test_all_problems_are_reported_together(self):
-        problems = check_lock.check("gamma\nalpha>=2.0\n", SAMPLE_LOCK)
+        problems = check_lock.check("gamma\nalpha>=2.0\n", SAMPLE_LOCK, "requirements.txt")
         assert len(problems) == 2
 
     def test_direct_requirements_skips_comments_and_option_lines(self):

@@ -121,7 +121,7 @@ pip install --require-hashes -r platform/backend/requirements.lock
 pip install -r platform/backend/requirements-dev.txt
 
 cd platform/backend
-python -m pytest tests/ -q          # 3262 passed, 1 skipped
+python -m pytest tests/ -q          # 3263 passed, 1 skipped
 python -m ruff check --select F .   # 与 CI backend-lint 同口径
 python -m mypy app                  # 与 CI backend-check 同口径（0 错误基线）
 python ../../scripts/export_openapi.py --check   # 接口变了要重新导出 openapi.json
@@ -130,7 +130,7 @@ cd ../frontend && npm run test            # vitest 485 passed
 ```
 
 提交时本地钩子会自动跑类型检查、ruff 与前端单测（`.pre-commit-config.yaml`）。
-改了 `requirements.txt` 之后要重新生成锁文件，方法见 [`scripts/check_lock.py`](scripts/check_lock.py) 的文件头。
+改了 `requirements*.txt` 之后要重新生成对应锁文件，方法见 [`scripts/check_lock.py`](scripts/check_lock.py) 的文件头。
 
 测试布局（fake-db 单测，不依赖真实 MySQL）：
 
