@@ -64,7 +64,7 @@ CI 在 Linux + Python 3.12 上跑；本机是 Windows + 3.14 时全绿不代表 
 - **密钥落库**：承载凭证的 JSON 列（环境的五个配置列、步骤记录的 `request_headers`）用 `EncryptedJSON("列名")`
   （`core/encrypted_json.py`），哪些键算密钥只在 `core/secret_fields.py` 改——下发脱敏和落库加密共用这一份规则，两边才不会走样。新承载凭证的列要同时加进 `SECRET_FIELDS`
 - **出站请求**：平台对外只走四个出口（HTTP 会话的传输层 `core/http_client.py`——自己发请求一律用
-  `guarded_session()`，重定向之后的每一跳也会被查；`core/db_client.py`、`core/wecom.py`、邮件 SMTP），都过 `core/outbound.policy`（环回 / 云元数据地址默认不连，可选白名单）。新加出口必须先过策略，不要直接 `requests.get` / 建连接
+  `guarded_session()`，重定向之后的每一跳也会被查；`core/db_client.py`、`core/wecom.py`、邮件 SMTP），都过 `core/outbound.py`（环回 / 云元数据地址默认不连，可选白名单）。新加出口必须先过策略，不要直接 `requests.get` / 建连接
 - **项目归属**：判断「谁能管这个项目」只走 `auth.can_manage_project` / `require_project_manager`（归属为空时看创建人），界面用 `utils/permissions.ts` 的同名函数决定给不给入口。新加「会伤到整个项目」的操作接在这两个函数上，别再各写一份 `role == "admin"`，也不要不判
 - **登录令牌**：签发只走 `auth.create_token(user)`（令牌里带着账号的令牌版本）。改密码、重置密码、改角色这类「旧会话不该再有效」的地方要涨 `users.token_version`（`crud/users._retire_tokens`）；别在新接口里自己解析令牌内容。
 - **上传文件**：类型只由 `services/file_helpers.content_type_for` 按扩展名定，别信客户端声明的 Content-Type；能预览的只有位图图片和 PDF，往 `IMAGE_TYPES` / `CONTENT_TYPES` 里加类型前先想清楚它能不能带脚本。
