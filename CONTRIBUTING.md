@@ -43,6 +43,22 @@ npm run test
 
 装了 pre-commit 的话，提交时会自动跑其中的类型检查、ruff、前端单测和密钥指纹扫描。
 
+## 界面冒烟（改前端后跑一次）
+
+`scripts/ui_smoke.py` 是仓库自己的端到端冒烟：起一个 Vite 开发服务器、拦截全部 `/api` 请求返回固定数据，
+逐条断言「界面在给定接口行为下应该长什么样」。不连后端、不碰真实数据，也不进 CI（浏览器依赖太重）；
+改了前端某处行为，它守的规则被破坏时这里会红。
+
+```bash
+pip install -r platform/backend/requirements-dev.txt   # 里面有 playwright
+python -m playwright install chromium
+
+cd platform/frontend && npx vite --host 127.0.0.1 --port 5199 --strictPort   # 终端 1
+python scripts/ui_smoke.py http://127.0.0.1:5199                             # 终端 2，结尾给 N/N passed
+```
+
+冒烟项随批次增加（界面新行为要在这里补一条守着）；拦截的假数据与断言都在脚本里，改接口形状时同步。
+
 ## 排障入口
 
 - 健康检查：`GET /api/health`（免登录）——数据库不可用返回 503；模型与库结构有出入时状态为 `degraded`；`executor` 是执行队列的排队 / 在跑条数
