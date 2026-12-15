@@ -749,6 +749,18 @@ class TestCleanup:
             assert sorted(r.id for r in db.query(models.ExecutionRecord).all()) == sorted(
                 [ids.old, ids.ancient, ids.recent])
 
+    def test_unknown_project_is_404(self, app_client, monkeypatch):
+        monkeypatch.setattr(executions_router, "datetime", _FrozenDatetime)
+        ids = _seed_for_cleanup(app_client)
+
+        response = app_client.client.delete(f"{LIST}/cleanup", params={"days": 30, "project_id": 999})
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "项目不存在"}
+        with app_client.factory() as db:
+            assert sorted(r.id for r in db.query(models.ExecutionRecord).all()) == sorted(
+                [ids.old, ids.ancient, ids.recent])
+
     def test_only_admins_may_clean_up(self, app_client, monkeypatch):
         monkeypatch.setattr(executions_router, "datetime", _FrozenDatetime)
         ids = _seed_for_cleanup(app_client)

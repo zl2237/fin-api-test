@@ -82,6 +82,17 @@ repos:
         exclude: ^platform/frontend/package-lock\.json$
         pass_filenames: false
 
+  # ---- 前端：api.gen.ts 漂移检查（与 CI frontend-lint 的 npm run check:api 同口径）----
+  # openapi.json 或生成物本身有变动时跑：接口变了没重新生成 api.gen.ts 在这里失败
+  - repo: local
+    hooks:
+      - id: frontend-api-drift
+        name: api.gen.ts 漂移检查 (frontend)
+        entry: node platform/frontend/scripts/check-api-gen.mjs
+        language: system
+        files: (^platform/backend/openapi\.json$|^platform/frontend/src/types/api\.gen\.ts$)
+        pass_filenames: false
+
   # ---- 密钥防复发（2026-11-18 泄漏处置配套；python 内建，零依赖）----
   - repo: local
     hooks:

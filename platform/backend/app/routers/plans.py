@@ -11,13 +11,17 @@ from .. import crud, models, schemas
 from ..auth import get_current_user
 from ..crud.plans import get_plan, list_plans
 from ..database import get_db
+from ..core.settings import settings
 from ..services import plan_executor
 from ..services.scheduler import _validate_schedule_payload, scheduler_service
 
 router = APIRouter(prefix="/api/plans", tags=["执行方案"])
 
-# 与 executions 路由的并发上限一致（批次线程池 max_workers 封顶）
-MAX_CONCURRENCY = 16
+# 并发数上限配置在 core/settings.py（EXECUTION_MAX_CONCURRENCY），与执行路由共用同一口径
+
+
+def _concurrency_cap() -> int:
+    return settings.execution_max_concurrency
 
 
 def _get_or_404(db: Session, plan_id: int) -> models.ExecutionPlan:
@@ -77,8 +81,8 @@ def list_all(project_id: int | None = None, db: Session = Depends(get_db),
 @router.post("", response_model=schemas.ExecutionPlanDetailOut)
 def create(data: schemas.ExecutionPlanCreate, db: Session = Depends(get_db),
            user: models.User = Depends(get_current_user)):
-    if not 1 <= data.concurrency <= MAX_CONCURRENCY:
-        raise HTTPException(400, f"并发数须在 1~{MAX_CONCURRENCY} 之间")
+    if not 1 <= data.concurrency <= _concurrency_cap():
+        raise HTTPException(400, f"并发数须在 1~{_concurrency_cap()} 之间")
     if data.project_id is not None and not crud.get_project(db, data.project_id):
         raise HTTPException(404, "项目不存在")
     if not data.name.strip():
@@ -112,8 +116,8 @@ def update(plan_id: int, data: schemas.ExecutionPlanUpdate, db: Session = Depend
     if data.description is not None:
         obj.description = data.description
     if data.concurrency is not None:
-        if not 1 <= data.concurrency <= MAX_CONCURRENCY:
-            raise HTTPException(400, f"并发数须在 1~{MAX_CONCURRENCY} 之间")
+        if not 1 <= data.concurrency <= _concurrency_cap():
+            raise HTTPException(400, f"并发数须在 1~{_concurrency_cap()} 之间")
         obj.concurrency = data.concurrency
     if data.enabled is not None:
         obj.enabled = data.enabled

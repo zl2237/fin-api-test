@@ -18,7 +18,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/HealthOut"
+                }
               }
             }
           }
@@ -2237,7 +2239,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EnvDbTestOut"
+                }
               }
             }
           },
@@ -2299,7 +2303,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EnvLoginTestOut"
+                }
               }
             }
           },
@@ -2378,7 +2384,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EnvCipherTestOut"
+                }
               }
             }
           },
@@ -2450,7 +2458,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EnvCallbackVerifyOut"
+                }
               }
             }
           },
@@ -2995,7 +3005,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApiContractImpactItemOut"
+                  },
+                  "title": "Response Contract Impact Api Apis  Api Id  Contract Impact Get"
+                }
               }
             }
           },
@@ -3057,7 +3073,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ApiContractSyncOut"
+                }
               }
             }
           },
@@ -3586,7 +3604,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ApiImportResultOut"
+                }
               }
             }
           },
@@ -3649,7 +3669,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/HarPreviewResponse"
+                }
               }
             }
           },
@@ -3712,7 +3734,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ApiImportResultOut"
+                }
               }
             }
           },
@@ -3775,7 +3799,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CurlPreviewResponse"
+                }
               }
             }
           },
@@ -3838,7 +3864,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ApiImportResultOut"
+                }
               }
             }
           },
@@ -3984,7 +4012,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ApiDebugOut"
+                }
               }
             }
           },
@@ -4598,7 +4628,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CaseImportResultOut"
+                }
               }
             }
           },
@@ -5224,7 +5256,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CaseScanSplitOut"
+                }
               }
             }
           },
@@ -5296,7 +5330,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CaseSplitOut"
+                }
               }
             }
           },
@@ -7282,7 +7318,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProjectVersionSummaryOut"
+                  },
+                  "title": "Response List Versions Api Projects  Project Id  Versions Get"
+                }
               }
             }
           },
@@ -8147,7 +8189,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/StepReplayOut"
+                }
               }
             }
           },
@@ -8758,7 +8802,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Get Map Api Field Dictionaries Map Get"
+                }
               }
             }
           },
@@ -9541,7 +9591,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/FileBatchDeleteOut"
+                }
               }
             }
           },
@@ -9853,6 +9905,140 @@
         "title": "ApiBatchMove",
         "description": "批量移动接口到指定分组（group_id 为 null 表示移到未分组）"
       },
+      "ApiContractImpactItemOut": {
+        "properties": {
+          "dataset_id": {
+            "type": "integer",
+            "title": "Dataset Id"
+          },
+          "dataset_name": {
+            "type": "string",
+            "title": "Dataset Name"
+          },
+          "case_id": {
+            "type": "integer",
+            "title": "Case Id"
+          },
+          "case_name": {
+            "type": "string",
+            "title": "Case Name"
+          },
+          "node_id": {
+            "type": "string",
+            "title": "Node Id"
+          },
+          "node_label": {
+            "type": "string",
+            "title": "Node Label"
+          },
+          "gaps": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Gaps",
+            "default": {}
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "dataset_id",
+          "dataset_name",
+          "case_id",
+          "case_name",
+          "node_id",
+          "node_label"
+        ],
+        "title": "ApiContractImpactItemOut",
+        "description": "契约变更影响面条目：一个（数据集, 节点）引用点及其出入；节点绑定了契约模板时带模板名"
+      },
+      "ApiContractSyncDetailOut": {
+        "properties": {
+          "dataset_id": {
+            "type": "integer",
+            "title": "Dataset Id"
+          },
+          "dataset_name": {
+            "type": "string",
+            "title": "Dataset Name"
+          },
+          "node_id": {
+            "type": "string",
+            "title": "Node Id"
+          },
+          "added": {
+            "type": "integer",
+            "title": "Added",
+            "default": 0
+          },
+          "removed": {
+            "type": "integer",
+            "title": "Removed",
+            "default": 0
+          },
+          "skipped_dynamic": {
+            "type": "integer",
+            "title": "Skipped Dynamic",
+            "default": 0
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "dataset_id",
+          "dataset_name",
+          "node_id"
+        ],
+        "title": "ApiContractSyncDetailOut",
+        "description": "契约同步逐数据集明细（实际无变化的数据集不落库不计数，不在列表里）"
+      },
+      "ApiContractSyncOut": {
+        "properties": {
+          "total": {
+            "$ref": "#/components/schemas/ApiContractSyncStatsOut"
+          },
+          "details": {
+            "items": {
+              "$ref": "#/components/schemas/ApiContractSyncDetailOut"
+            },
+            "type": "array",
+            "title": "Details",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "total"
+        ],
+        "title": "ApiContractSyncOut",
+        "description": "契约同步结果：总计 + 逐数据集明细"
+      },
+      "ApiContractSyncStatsOut": {
+        "properties": {
+          "nodes": {
+            "type": "integer",
+            "title": "Nodes",
+            "default": 0
+          },
+          "added": {
+            "type": "integer",
+            "title": "Added",
+            "default": 0
+          },
+          "removed": {
+            "type": "integer",
+            "title": "Removed",
+            "default": 0
+          },
+          "skipped_dynamic": {
+            "type": "integer",
+            "title": "Skipped Dynamic",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "ApiContractSyncStatsOut",
+        "description": "契约同步总计：落库节点数与补 / 清 / 跳过的参数条数"
+      },
       "ApiContractTemplateIn": {
         "properties": {
           "name": {
@@ -10013,6 +10199,96 @@
         ],
         "title": "ApiCreate",
         "description": "新建接口。名称 / 编码 / 路径有列宽上限、不能空白（超了到 MySQL 严格模式下是 500）；\n方法统一存大写——导入的去重按方法比较，库里混着小写时同一个接口会被重复导入"
+      },
+      "ApiDebugOut": {
+        "properties": {
+          "api_id": {
+            "type": "integer",
+            "title": "Api Id"
+          },
+          "api_name": {
+            "type": "string",
+            "title": "Api Name"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "request_headers": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Request Headers",
+            "default": {}
+          },
+          "request_body": {
+            "title": "Request Body"
+          },
+          "response_status": {
+            "type": "integer",
+            "title": "Response Status"
+          },
+          "response_body": {
+            "title": "Response Body"
+          },
+          "response_time_ms": {
+            "type": "integer",
+            "title": "Response Time Ms"
+          },
+          "started_at": {
+            "type": "string",
+            "title": "Started At"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "login_failed": {
+            "type": "boolean",
+            "title": "Login Failed",
+            "default": false
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "cipher": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cipher"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "api_id",
+          "api_name",
+          "method",
+          "path",
+          "response_status",
+          "response_time_ms",
+          "started_at",
+          "ok"
+        ],
+        "title": "ApiDebugOut",
+        "description": "单接口调试：请求 / 响应详情快照（请求体、响应体的形状由被测系统决定）"
       },
       "ApiDebugRequest": {
         "properties": {
@@ -10370,6 +10646,41 @@
         "title": "ApiImportFieldsResponse",
         "description": "Swagger 解析后的字段列表 + 操作定位信息"
       },
+      "ApiImportItemOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "fields": {
+            "type": "integer",
+            "title": "Fields"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "method",
+          "path",
+          "fields"
+        ],
+        "title": "ApiImportItemOut",
+        "description": "导入结果里的单个接口：id / 名称 / 方法 / 路径 / 字段数"
+      },
       "ApiImportRequest": {
         "properties": {
           "project_id": {
@@ -10400,6 +10711,37 @@
         ],
         "title": "ApiImportRequest",
         "description": "Swagger/OpenAPI 接口导入请求"
+      },
+      "ApiImportResultOut": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "imported": {
+            "items": {
+              "$ref": "#/components/schemas/ApiImportItemOut"
+            },
+            "type": "array",
+            "title": "Imported",
+            "default": []
+          },
+          "skipped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Skipped",
+            "default": []
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "ApiImportResultOut",
+        "description": "Swagger / HAR / cURL 三路导入的共同结果：消息 + 导入明细 + 跳过原因"
       },
       "ApiKeyCreate": {
         "properties": {
@@ -11369,6 +11711,34 @@
         "title": "CaseImportRequest",
         "description": "用例导入（导出 v2 迁移包）：payload 为导出 JSON 解析后的完整对象"
       },
+      "CaseImportResultOut": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run"
+          },
+          "case_count": {
+            "type": "integer",
+            "title": "Case Count"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "default": []
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "dry_run",
+          "case_count"
+        ],
+        "title": "CaseImportResultOut",
+        "description": "用例导入结果：dry_run 预演与整批重建是两种形状（其余键随 extra 原样带出）"
+      },
       "CaseProjectEnvIn": {
         "properties": {
           "project_id": {
@@ -11410,6 +11780,100 @@
         ],
         "title": "CaseReorderRequest",
         "description": "批量重排序用例（组内拖拽排序）"
+      },
+      "CaseScanSplitOut": {
+        "properties": {
+          "node_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Node Ids"
+          },
+          "outgoing_count": {
+            "type": "integer",
+            "title": "Outgoing Count"
+          },
+          "incoming_count": {
+            "type": "integer",
+            "title": "Incoming Count"
+          },
+          "outgoing": {
+            "items": {
+              "$ref": "#/components/schemas/CaseSplitRefOut"
+            },
+            "type": "array",
+            "title": "Outgoing",
+            "default": []
+          },
+          "incoming": {
+            "items": {
+              "$ref": "#/components/schemas/CaseSplitRefOut"
+            },
+            "type": "array",
+            "title": "Incoming",
+            "default": []
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "node_ids",
+          "outgoing_count",
+          "incoming_count"
+        ],
+        "title": "CaseScanSplitOut",
+        "description": "拆分前置扫描：抽离节点后的跨界引用清单（确认弹窗数据源）"
+      },
+      "CaseSplitOut": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "new_case": {
+            "$ref": "#/components/schemas/TestCaseOut"
+          },
+          "origin_case": {
+            "$ref": "#/components/schemas/TestCaseOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message",
+          "new_case",
+          "origin_case"
+        ],
+        "title": "CaseSplitOut",
+        "description": "执行拆分：新用例与收缩后的原用例"
+      },
+      "CaseSplitRefOut": {
+        "properties": {
+          "var": {
+            "type": "string",
+            "title": "Var"
+          },
+          "providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Providers",
+            "default": []
+          },
+          "consumer": {
+            "type": "string",
+            "title": "Consumer"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "var",
+          "consumer"
+        ],
+        "title": "CaseSplitRefOut",
+        "description": "拆分跨界引用：变量（产出节点）+ 引用方节点"
       },
       "CaseSplitRequest": {
         "properties": {
@@ -11582,6 +12046,36 @@
         ],
         "title": "CurlPreviewRequest",
         "description": "cURL 命令预览请求：粘贴一条或多条 cURL 命令文本"
+      },
+      "CurlPreviewResponse": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "previews": {
+            "items": {
+              "$ref": "#/components/schemas/HarPreviewItem"
+            },
+            "type": "array",
+            "title": "Previews",
+            "default": []
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Errors",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "total"
+        ],
+        "title": "CurlPreviewResponse",
+        "description": "cURL 解析预览响应"
       },
       "DataSetCreate": {
         "properties": {
@@ -11950,6 +12444,150 @@
         ],
         "title": "DatasetParamsViewOut"
       },
+      "EnvCallbackVerifyOut": {
+        "properties": {
+          "passed": {
+            "type": "boolean",
+            "title": "Passed"
+          },
+          "canonical_string": {
+            "type": "string",
+            "title": "Canonical String"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "items_json": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Items Json"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "passed",
+          "canonical_string",
+          "reason"
+        ],
+        "title": "EnvCallbackVerifyOut",
+        "description": "回调验签工具：验签结论 + 重建的待签原串（人工比对用）；items_json 仅成功时有值"
+      },
+      "EnvCipherTestOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "sample_cipher_len": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Cipher Len"
+          },
+          "key_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Size"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "ok",
+          "message"
+        ],
+        "title": "EnvCipherTestOut",
+        "description": "环境「测试加解密」：自检结论；密钥位数 / 样本密文长度仅成功时有值"
+      },
+      "EnvDbTestOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "test_result": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Result"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "ok",
+          "message"
+        ],
+        "title": "EnvDbTestOut",
+        "description": "环境「测试数据库连接」：结论一句；test_result 仅成功时有值（SELECT 1 的行）"
+      },
+      "EnvLoginTestOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "ok",
+          "message"
+        ],
+        "title": "EnvLoginTestOut",
+        "description": "环境「测试登录」：只回结论与 base_url，不回显被测系统的 token / Cookie 值（审计 SEC-13）"
+      },
       "EnvironmentCreate": {
         "properties": {
           "project_id": {
@@ -12187,6 +12825,14 @@
               }
             ],
             "title": "Updated By Name"
+          },
+          "config_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Config Warnings",
+            "default": []
           }
         },
         "type": "object",
@@ -13361,6 +14007,80 @@
         "title": "FieldDictionaryUpdate",
         "description": "更新一条：带的字段才改。key / label 显式传 null 是 422——此前一路落到数据库的非空约束上"
       },
+      "FileBatchDeleteOut": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "sample": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample"
+          },
+          "deleted": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deleted"
+          },
+          "decremented": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decremented"
+          },
+          "physical_removed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Physical Removed"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "dry_run"
+        ],
+        "title": "FileBatchDeleteOut",
+        "description": "批量删除结果：dry_run=True 回命中数与样例；执行删除回三个计数（两种形状键不重叠，\n路由用 exclude_unset 保持各自原键集）。physical_removed 是真正删掉的物理文件个数"
+      },
       "FileBatchDeleteRequest": {
         "properties": {
           "project_id": {
@@ -13833,6 +14553,129 @@
         ],
         "title": "HarImportRequest",
         "description": "HAR 导入请求：用户勾选的接口列表"
+      },
+      "HarPreviewItem": {
+        "properties": {
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "field_count": {
+            "type": "integer",
+            "title": "Field Count"
+          },
+          "fields": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Fields",
+            "default": []
+          },
+          "is_array_body": {
+            "type": "boolean",
+            "title": "Is Array Body",
+            "default": false
+          },
+          "content_type": {
+            "type": "string",
+            "title": "Content Type",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "method",
+          "path",
+          "url",
+          "name",
+          "field_count"
+        ],
+        "title": "HarPreviewItem",
+        "description": "HAR 解析后的单个接口预览"
+      },
+      "HarPreviewResponse": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "previews": {
+            "items": {
+              "$ref": "#/components/schemas/HarPreviewItem"
+            },
+            "type": "array",
+            "title": "Previews",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "total"
+        ],
+        "title": "HarPreviewResponse",
+        "description": "HAR 文件解析预览响应"
+      },
+      "HealthOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "db": {
+            "type": "string",
+            "title": "Db"
+          },
+          "scheduler": {
+            "type": "string",
+            "title": "Scheduler"
+          },
+          "executor": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Executor",
+            "default": {}
+          },
+          "pool": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Pool",
+            "default": {}
+          },
+          "schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Schema",
+            "default": {}
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "status",
+          "version",
+          "db",
+          "scheduler"
+        ],
+        "title": "HealthOut",
+        "description": "GET /api/health：状态与计数（免登录接口，只放状态和数字，不放表名列名）。\nexecutor / pool / schema 的键随执行主管实现与结构对账产出，模型随 extra 容纳。\n响应键 schema_ 用别名 schema：路由直接返回 JSONResponse，模型只作 OpenAPI 文档"
       },
       "HomeRecentCaseOut": {
         "properties": {
@@ -14833,6 +15676,80 @@
         "title": "ProjectVersionOut",
         "description": "项目版本输出（列表/详情通用，列表时 snapshot 可选省略）"
       },
+      "ProjectVersionSummaryOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "project_id": {
+            "type": "integer",
+            "title": "Project Id"
+          },
+          "version_no": {
+            "type": "integer",
+            "title": "Version No"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "created_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Name"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "version_no",
+          "name"
+        ],
+        "title": "ProjectVersionSummaryOut",
+        "description": "版本列表项：不含 snapshot 大字段（列表接口刻意不返回整个快照）"
+      },
       "RegisterRequest": {
         "properties": {
           "username": {
@@ -15174,6 +16091,87 @@
           "execution_id"
         ],
         "title": "StepRecordOut"
+      },
+      "StepReplayOut": {
+        "properties": {
+          "status_code": {
+            "type": "integer",
+            "title": "Status Code"
+          },
+          "response_body": {
+            "title": "Response Body"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "title": "Elapsed Ms"
+          },
+          "request_body": {
+            "title": "Request Body"
+          },
+          "passed": {
+            "type": "boolean",
+            "title": "Passed"
+          },
+          "assertions": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assertions"
+          },
+          "extracted": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extracted"
+          },
+          "cipher": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cipher"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "status_code",
+          "elapsed_ms",
+          "passed"
+        ],
+        "title": "StepReplayOut",
+        "description": "报告页节点重放：重发一次的结论与快照；assertions / extracted / cipher 仅真正发过请求时有值\n（登录失败提前返回时只有结论六键，路由用 exclude_unset 保持原键集）"
       },
       "StepReplayRequest": {
         "properties": {

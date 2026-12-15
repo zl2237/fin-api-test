@@ -196,6 +196,41 @@ class TestCreate:
             ("create", "project", project["id"], "订单系统"),
             ("create", "environment", body["id"], "test")]
 
+    def test_a_clean_config_returns_no_warnings(self, app_client, project, tester, keys):
+        body = _create(app_client, project["id"], **_full_config(keys.k1))
+        assert body["config_warnings"] == []
+
+    def test_config_warnings_travel_with_the_save_response_and_values_stay_raw(self, app_client, project):
+        """类型不对 / 键名不认识只警告：警告随保存响应返回，值原样入库（先只警告不拦截）。"""
+        response = app_client.client.post("/api/environments", json={
+            "project_id": project["id"], "name": "test", "base_url": BASE_URL,
+            "db_config": {"host": "h", "port": "abc", "passwd": "s"}})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert any("db_config.port" in w for w in body["config_warnings"])
+        assert any("passwd" in w for w in body["config_warnings"])
+        # 值原样入库：port 还是字符串 "abc"，未知键也在（警告不改数据）
+        stored = _rows(app_client, models.Environment, "db_config")[0]
+        assert stored["port"] == "abc" and stored["passwd"] == "s"
+
+    def test_update_carries_warnings_for_the_restored_payload(self, app_client, project, keys):
+        """更新时占位符已还原成库中原值再校验——警告的是真正会落库的内容。"""
+        env = _create(app_client, project["id"], **_full_config(keys.k1))
+        masked = app_client.client.get(f"/api/environments/{env['id']}").json()
+        response = app_client.client.put(f"/api/environments/{env['id']}", json={
+            "db_config": {**masked["db_config"], "port": "not-a-port", "typo_key": 1}})
+        assert response.status_code == 200, response.text
+        warnings = response.json()["config_warnings"]
+        assert any("db_config.port" in w for w in warnings)
+        assert any("typo_key" in w for w in warnings)
+        # 密钥占位符照常还原成原值（password 未进警告，MASK 还原路径不受影响）
+        assert _rows(app_client, models.Environment, "db_config")[0]["password"] == DB_CONFIG["password"]
+
+    def test_listing_and_details_carry_no_warnings(self, app_client, project):
+        env = _create(app_client, project["id"], db_config={"port": "abc"})
+        assert app_client.client.get("/api/environments").json()[0]["config_warnings"] == []
+        assert app_client.client.get(f"/api/environments/{env['id']}").json()["config_warnings"] == []
+
     def test_rejects_a_payload_without_base_url(self, app_client, project):
         response = app_client.client.post("/api/environments", json={"project_id": project["id"], "name": "test"})
 
@@ -501,6 +536,15 @@ class TestCopy:
 
         assert (first.json()["name"], second.json()["name"]) == ("test_copy", "test_copy_2")
         assert _rows(app_client, models.Environment, "name") == ["test", "test_copy", "test_copy_2"]
+
+    def test_copy_never_carries_warnings_even_for_a_broken_config(self, app_client, project):
+        """警告只属于保存那一刻：副本响应恒不带 config_warnings（列表/详情同理）。"""
+        source = _create(app_client, project["id"], db_config={"port": "abc"})
+
+        response = app_client.client.post(f"/api/environments/{source['id']}/copy")
+
+        assert response.status_code == 200, response.text
+        assert response.json()["config_warnings"] == []
 
     def test_unknown_environment_is_404(self, app_client):
         response = app_client.client.post("/api/environments/999/copy")

@@ -39,7 +39,7 @@ def create_version(
     return v
 
 
-@router.get("/api/projects/{project_id}/versions")
+@router.get("/api/projects/{project_id}/versions", response_model=list[schemas.ProjectVersionSummaryOut])
 def list_versions(
     project_id: int,
     db: Session = Depends(get_db),
