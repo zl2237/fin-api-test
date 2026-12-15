@@ -18,10 +18,13 @@ try {
   process.exit(1);
 }
 
-execSync("npx openapi-typescript ../backend/openapi.json -o src/types/api.gen.ts", {
+// --no-install：node_modules 没装时快速失败，而不是让 npx 临时拉最新版生成器
+// 产出一份与锁定版本不同的 api.gen.ts、误报漂移还覆盖工作区。
+// 两个平台都经 shell 跑（Node 对 execSync 的 shell 选项非字符串值一律按 true 处理）。
+execSync("npx --no-install openapi-typescript ../backend/openapi.json -o src/types/api.gen.ts", {
   cwd: frontendDir,
   stdio: "inherit",
-  shell: process.platform === "win32", // Windows 下 npx 是 npx.cmd，需经 shell
+  shell: true,
 });
 
 const after = readFileSync(genFile);

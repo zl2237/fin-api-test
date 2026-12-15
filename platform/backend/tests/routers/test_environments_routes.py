@@ -537,6 +537,15 @@ class TestCopy:
         assert (first.json()["name"], second.json()["name"]) == ("test_copy", "test_copy_2")
         assert _rows(app_client, models.Environment, "name") == ["test", "test_copy", "test_copy_2"]
 
+    def test_copy_never_carries_warnings_even_for_a_broken_config(self, app_client, project):
+        """警告只属于保存那一刻：副本响应恒不带 config_warnings（列表/详情同理）。"""
+        source = _create(app_client, project["id"], db_config={"port": "abc"})
+
+        response = app_client.client.post(f"/api/environments/{source['id']}/copy")
+
+        assert response.status_code == 200, response.text
+        assert response.json()["config_warnings"] == []
+
     def test_unknown_environment_is_404(self, app_client):
         response = app_client.client.post("/api/environments/999/copy")
 

@@ -73,6 +73,10 @@ class TestWarningList:
         )
         assert any("key_pairs[1].name" in w and "字符串" in w for w in warnings)
 
+    def test_nested_email_errors_carry_the_full_path(self):
+        warnings = environment_config_warnings({"notify_config": {"email": {"smtp_port": "x"}}})
+        assert any("notify_config.email.smtp_port" in w and "整数" in w for w in warnings)
+
     def test_empty_or_missing_columns_stay_silent(self):
         assert environment_config_warnings({}) == []
         assert environment_config_warnings({"db_config": None, "notify_config": {}}) == []
