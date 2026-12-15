@@ -14,8 +14,8 @@ jobs:
     name: Backend Lint (ruff F, lock file)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       # ruff 用开发依赖清单里钉死的版本（与 GitLab CI、本地钩子同一个）
@@ -33,17 +33,18 @@ jobs:
       run:
         working-directory: platform/backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: |
             platform/backend/requirements.lock
-            platform/backend/requirements-dev.txt
-      # 依赖按锁文件安装（带哈希校验）：与内网部署、Render 镜像装的是同一份
+            platform/backend/requirements-dev.lock
+      # 依赖按锁文件安装（带哈希校验）：与内网部署、Render 镜像装的是同一份；
+      # 开发工具链同理按 requirements-dev.lock 锁定（传递依赖不随装随变）
       - run: pip install --require-hashes -r requirements.lock
-      - run: pip install -r requirements-dev.txt
+      - run: pip install --require-hashes -r requirements-dev.lock
       # fake-db 单测不依赖真实 MySQL；环境变量仅为通过模块导入校验
       # 覆盖率口径见 platform/backend/.coveragerc（仅统计 app 包）
       - run: python -m pytest tests -q --cov=app --cov-report=
@@ -63,14 +64,14 @@ jobs:
       run:
         working-directory: platform/backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: platform/backend/requirements.lock
       - run: pip install --require-hashes -r requirements.lock
-      - run: pip install -r requirements-dev.txt
+      - run: pip install --require-hashes -r requirements-dev.lock
       # blocking：0 错误基线（2026-10-10 起），回归即卡点
       - run: mypy app
 
@@ -81,8 +82,8 @@ jobs:
     continue-on-error: true
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       # Audit the pinned versions straight from the lock file: no project dependencies are installed
@@ -99,8 +100,8 @@ jobs:
       run:
         working-directory: platform/frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -116,8 +117,8 @@ jobs:
       run:
         working-directory: platform/frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -134,8 +135,8 @@ jobs:
       run:
         working-directory: platform/frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       # npm audit reads package-lock.json only; no npm ci needed
