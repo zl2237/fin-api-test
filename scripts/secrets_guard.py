@@ -22,6 +22,7 @@ FINGERPRINTS = [
     "yhd" + "123456",             # SUT 旧口令（auth_data / codegen 规则，含荣洋账号）
     "182343" + "37456",           # SUT 登录手机号
     "WMzx" + "0532",              # 测试库旧口令（env_test.yaml 历史）
+    "Wmfnzx0532" + "**!@;",       # 预发库口令（env_pre.yaml 历史，2026-11-30 审计补录）
     "Dev%" + "%0532",             # 线上库旧口令（ops 脚本历史）
     "3d6ff" + "002-3d60-47e2",    # 企微 webhook key 前段（env_test.yaml 历史）
     "101.126." + "44.222",        # SUT 公网负载（测试）
