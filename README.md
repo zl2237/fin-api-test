@@ -121,7 +121,7 @@ pip install --require-hashes -r platform/backend/requirements.lock
 pip install -r platform/backend/requirements-dev.txt
 
 cd platform/backend
-python -m pytest tests/ -q          # 3262 passed, 1 skipped
+python -m pytest tests/ -q          # 3263 passed, 1 skipped
 python -m ruff check --select F .   # 与 CI backend-lint 同口径
 python -m mypy app                  # 与 CI backend-check 同口径（0 错误基线）
 python ../../scripts/export_openapi.py --check   # 接口变了要重新导出 openapi.json
