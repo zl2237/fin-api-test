@@ -58,10 +58,17 @@ class TestCheckLock:
         assert problems == []
 
     def test_every_pinned_package_in_the_real_locks_is_hashed(self):
-        for lock in ("requirements.lock", "requirements-dev.lock"):
+        for lock, floor in (("requirements.lock", 40), ("requirements-dev.lock", 30)):
             pins = check_lock.parse_lock((BACKEND / lock).read_text(encoding="utf-8"))
-            assert len(pins) >= 30, lock
+            assert len(pins) >= floor, lock
             assert all(pin.hashes >= 1 for pin in pins.values()), [p.name for p in pins.values() if not p.hashes]
+
+    def test_overlapping_packages_agree_across_the_two_locks(self):
+        """两份锁的重叠包版本必须一致：CI 先装主锁再装 dev 锁，不一致时重叠包被二次升级。"""
+        problems = check_lock.cross_lock_problems(
+            (BACKEND / "requirements.lock").read_text(encoding="utf-8"),
+            (BACKEND / "requirements-dev.lock").read_text(encoding="utf-8"))
+        assert problems == []
 
     @pytest.mark.parametrize("line", ["alpha>=1.0", "alpha==1.2.3", "alpha", "alpha<2,>=1", "Pillow>=10"])
     def test_satisfied_requirements_pass(self, line):

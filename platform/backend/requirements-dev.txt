@@ -3,8 +3,8 @@
 # CI（backend-check / GitHub Actions）装的是 requirements-dev.lock（传递依赖全部锁定，
 # 新版本不会让流水线在代码没动的情况下变红，OPS-14）；本地开发装本清单即可。
 # 工具本身精确固定：pytest / mypy / ruff 新版本可能让流水线变红；
-# 要升级就改这里、本地重跑一遍再提交。改完必须重新生成锁文件：
-# uv pip compile requirements-dev.txt ... 生成命令见 scripts/check_lock.py 文件头。
+# 要升级就改这里、本地重跑一遍再提交。改完必须重新生成锁文件（以 requirements.lock
+# 为约束，保证两份锁的重叠包版本一致）：生成命令见 scripts/check_lock.py 文件头。
 pytest==9.2.0
 pytest-cov==7.1.0
 mypy==2.4.1

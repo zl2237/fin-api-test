@@ -40,7 +40,7 @@ lint（backend-lint: ruff + 依赖锁文件体检；
 **deploy 是原子设计**（2026-09-17 事故教训；2026-12-15 收紧为失败即不重启）：
 1. CI 侧先准备 .env 与前端产物并上传（失败无服务器副作用）。.env 里带 `DOCS_ENABLED=true`——交互式文档默认关闭，内网靠它显式打开
 2. 服务器单脚本执行：`git reset --hard origin/main` → 解压前端（先解到临时目录再整体替换，解压失败不毁现有 dist）→ 按锁文件 `pip install --require-hashes -r requirements.lock` → **迁移前自动备份当前库**（`/opt/fin-api-test/backups/`，保留最近 7 份；服务器没有 mysqldump 则跳过并警告）→ `alembic upgrade head`
-3. **依赖安装或迁移失败就不重启**：旧进程继续跑旧代码（与旧依赖/旧 schema 配套），流水线标红、企微通知带失败摘要；修复后重跑流水线即可，不存在半部署状态。库被迁移改坏时用 backups/ 下最近一份恢复
+3. **依赖安装或迁移失败就不重启**：旧进程继续跑旧代码（与旧依赖/旧 schema 配套），流水线标红、企微通知带失败摘要；修复后重跑流水线即可。注意此时前端产物已换成新版本——接口有变更的提交失败时，新前端调旧后端可能报错；后端代码本身不存在半部署状态。库被迁移改坏时用 backups/ 下最近一份恢复
 4. 全部成功才重启。重启后请求 `GET /api/health`（最多 10 次、间隔 3 秒；直连本机、不经过 `http_proxy`）：数据库连不上时服务进程是起来的，只有这里能当场发现；不通则流水线标红
 
 依赖只认锁文件：部署、Render 镜像、CI 装的都是 `platform/backend/requirements.lock`；CI 的开发工具链装 `requirements-dev.lock`（传递依赖也全部锁定）。改了 `requirements*.txt` 要重新生成对应锁文件（方法见 `scripts/check_lock.py` 文件头），忘了会在 backend-lint 失败。

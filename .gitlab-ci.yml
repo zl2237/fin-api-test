@@ -97,7 +97,8 @@ backend-check:
   script:
     - cd platform/backend
     - pip install --require-hashes -r requirements.lock -i $PIP_INDEX
-    # 开发工具链也按锁文件安装（传递依赖全部锁定）：代码没动、工具版本就不会漂移
+    # 开发工具链也按锁文件安装（传递依赖全部锁定）：代码没动、工具版本就不会漂移。
+    # 两份锁的重叠包版本一致（dev 锁以主锁为约束编译），二次安装不会升级任何包
     - pip install --require-hashes -r requirements-dev.lock -i $PIP_INDEX
     # 类型检查（2026-10-10 起 0 错误基线，回归即阻塞部署）
     - mypy app
@@ -271,12 +272,14 @@ deploy:
         git fetch origin main
         git reset --hard origin/main
 
-        # 前端产物解压：先解到临时目录再整体替换，tar 失败不毁现有 dist（nginx 继续用旧文件）
-        rm -rf /tmp/frontend-dist.new
-        mkdir -p /tmp/frontend-dist.new
-        tar xzf /tmp/frontend-dist.tar.gz -C /tmp/frontend-dist.new
+        # 前端产物解压：先解到 dist 同级的临时目录再整体替换——同文件系统下 mv 是原子
+        # rename，tar / mv 任一失败都不毁现有 dist（nginx 继续用旧文件）。
+        # 不能放 /tmp：跨文件系统时 mv 退化为复制+删除，rm 之后失败会毁掉 dist
+        rm -rf "$DEPLOY_DIR/platform/frontend/.dist.new"
+        mkdir -p "$DEPLOY_DIR/platform/frontend/.dist.new"
+        tar xzf /tmp/frontend-dist.tar.gz -C "$DEPLOY_DIR/platform/frontend/.dist.new"
         rm -rf "$DEPLOY_DIR/platform/frontend/dist"
-        mv /tmp/frontend-dist.new "$DEPLOY_DIR/platform/frontend/dist"
+        mv "$DEPLOY_DIR/platform/frontend/.dist.new" "$DEPLOY_DIR/platform/frontend/dist"
         rm -f /tmp/frontend-dist.tar.gz
 
         # 后端依赖：按锁文件安装（带哈希校验，装的就是 CI 测过的那一份）。
@@ -289,7 +292,7 @@ deploy:
           pip install -U pip -q -i https://pypi.tuna.tsinghua.edu.cn/simple
           pip install --require-hashes -r requirements.lock -q -i https://pypi.tuna.tsinghua.edu.cn/simple
         ); then
-          echo "[deploy][严重] 依赖安装失败：服务未重启，仍运行旧代码。依赖或网络修复后重跑流水线即可（代码已更新到工作目录）"
+          echo "[deploy][严重] 依赖安装失败：服务未重启，仍运行旧代码。依赖或网络修复后重跑流水线即可（代码已更新到工作目录；前端产物已换成新版本，接口有变更时与旧后端可能不兼容）"
           exit 1
         fi
 
@@ -320,7 +323,7 @@ deploy:
         if ! (
           cd "$BACKEND_DIR" && source venv/bin/activate && alembic upgrade head
         ); then
-          echo "[deploy][严重] 数据库迁移失败：服务未重启，仍运行旧代码。库如有半途变更，可用 $BACKUP_DIR 下最近一份备份恢复"
+          echo "[deploy][严重] 数据库迁移失败：服务未重启，仍运行旧代码。库如有半途变更，可用 $BACKUP_DIR 下最近一份备份恢复（前端产物已换成新版本，接口有变更时与旧后端可能不兼容）"
           exit 1
         fi
 

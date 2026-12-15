@@ -11,9 +11,11 @@ requirements.txt / requirements-dev.txt，且每一项都带哈希。
     uv pip compile platform/backend/requirements.txt --python-version 3.12 --universal --generate-hashes \\
         --index-url https://mirrors.aliyun.com/pypi/simple/ --output-file platform/backend/requirements.lock \\
         --custom-compile-command "uv pip compile platform/backend/requirements.txt --python-version 3.12 --universal --generate-hashes --index-url https://mirrors.aliyun.com/pypi/simple/ --output-file platform/backend/requirements.lock"
+    # dev 锁以主锁为约束：两份锁的重叠包版本保持一致（CI 先装主锁再装 dev 锁，重叠包不会被二次升级）
     uv pip compile platform/backend/requirements-dev.txt --python-version 3.12 --universal --generate-hashes \\
-        --index-url https://mirrors.aliyun.com/pypi/simple/ --output-file platform/backend/requirements-dev.lock \\
-        --custom-compile-command "uv pip compile platform/backend/requirements-dev.txt --python-version 3.12 --universal --generate-hashes --index-url https://mirrors.aliyun.com/pypi/simple/ --output-file platform/backend/requirements-dev.lock"
+        --index-url https://mirrors.aliyun.com/pypi/simple/ --constraint platform/backend/requirements.lock \\
+        --output-file platform/backend/requirements-dev.lock \\
+        --custom-compile-command "uv pip compile platform/backend/requirements-dev.txt --python-version 3.12 --universal --generate-hashes --index-url https://mirrors.aliyun.com/pypi/simple/ --constraint platform/backend/requirements.lock --output-file platform/backend/requirements-dev.lock"
 """
 import re
 import sys
@@ -94,10 +96,27 @@ def check(requirements_text: str, lock_text: str, requirements_name: str) -> lis
     return problems
 
 
+def cross_lock_problems(main_lock_text: str, dev_lock_text: str) -> list[str]:
+    """两份锁重叠包的版本必须一致：CI 先装主锁再装 dev 锁，版本不一致时重叠包会被
+    dev 锁二次升级，CI 实测的依赖组合就和部署装的不一样了。"""
+    main_pins = parse_lock(main_lock_text)
+    dev_pins = parse_lock(dev_lock_text)
+    problems: list[str] = []
+    for name, pin in sorted(dev_pins.items()):
+        other = main_pins.get(name)
+        if other is not None and other.version != pin.version:
+            problems.append(
+                f"重叠包 {name}：requirements.lock 是 {other.version}，requirements-dev.lock 是 {pin.version}"
+                f"——以 requirements.lock 为约束重新生成 dev 锁")
+    return problems
+
+
 def main() -> int:
     found: list[str] = []
     for requirements_path, lock_path, requirements_name in LOCKED_PAIRS:
         found += check(requirements_path.read_text(encoding="utf-8"), lock_path.read_text(encoding="utf-8"), requirements_name)
+    found += cross_lock_problems(
+        LOCK.read_text(encoding="utf-8"), LOCK_DEV.read_text(encoding="utf-8"))
     if found:
         print("[lock] 依赖锁文件与 requirements 清单不一致：")
         for problem in found:
