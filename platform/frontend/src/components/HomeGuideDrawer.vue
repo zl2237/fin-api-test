@@ -33,6 +33,15 @@
           </div>
         </template>
       </div>
+
+      <h4 class="guide-section">容易踩的规则</h4>
+      <div class="guide-caps">
+        <!-- 只收「不知道就会做错」的隐含规则：界面不再各处常驻说明小字（界面约定） -->
+        <div v-for="rule in guideRules" :key="rule.title" class="cap-item">
+          <b>{{ rule.title }}</b>
+          <p>{{ rule.desc }}</p>
+        </div>
+      </div>
     </div>
   </el-drawer>
 </template>
@@ -73,6 +82,19 @@ const guideCaps = [
   { title: '数据自动生成', desc: '随机单号、日期格式化、唯一 ID：参数来源选「函数」下拉挑选，无需手写表达式', tab: 'expression' as const },
   { title: '18 种结果校验', desc: 'JSONPath、状态码、DB 交叉校验、响应验签，支持失败重试', tab: 'assertion' as const },
   { title: '批量导入接口', desc: 'cURL 粘贴即用，HAR 抓包文件、Swagger 文档批量导入', tab: null },
+]
+
+// 与后端执行口径一一对应（services/request_sender.py、token_cache、persistence、files_center）；
+// 改了这些行为要同步这里——冒烟脚本 scripts/ui_smoke.py 也守着其中几条
+const guideRules = [
+  { title: '请求方法决定参数去向', desc: 'GET / DELETE 的入参走查询串，POST / PUT / PATCH 走请求体；改了方法记得检查参数位置' },
+  { title: '2xx 都算成功', desc: '不只 200：HTTP 200~299 都按成功记，真实状态码保留在步骤记录里' },
+  { title: '批量执行用各自的环境', desc: '批量跑多个用例时每个严格用它自己绑定的环境，一个批次可以混环境' },
+  { title: '密钥只显示 ******', desc: '环境里的口令、授权码等下发时被遮蔽；保存时保持 ****** 就是「不改」，只有填了新值才覆盖' },
+  { title: '步骤记录有大小上限', desc: '请求 / 响应体超上限会被截断留标记：被截的请求体不能重放，也不进续跑的上下文' },
+  { title: '文件删除删的是「一份引用」', desc: '同一内容传过几次就有几份引用：删一次只减一份，物理文件到最后一份被删时才移除' },
+  { title: '删除前看清连带范围', desc: '删项目 / 用例 / 环境的确认框会列全一起删掉的东西（数据集、定时任务、执行记录等）' },
+  { title: '环境配置先警告不拦截', desc: '保存时类型可疑（端口不是数字、键名不认识）照常保存，警告在保存后弹出提醒' },
 ]
 </script>
 

@@ -562,6 +562,21 @@ with sync_playwright() as p:
     ok(page.locator(".el-notification", has_text="配置有警告").count() == 1, "I4 警告通知不自动关（duration: 0，用户来得及看完）")
     close_notifications()
 
+    # ---------- 上手指南：六步 + 核心能力 + 容易踩的规则（隐含规则收进指南，不在页面加常驻小字） ----------
+    page.goto(BASE + "/home")
+    page.wait_for_selector("button:has-text('六步上手流程')", timeout=20000)
+    page.locator("button", has_text="六步上手流程").first.click()
+    page.wait_for_selector(".guide-body", timeout=8000)
+    guide = page.locator(".guide-body")
+    ok(guide.locator("h4", has_text="六步跑通第一个测试").count() == 1, "J1 上手指南有六步流程")
+    ok(guide.locator("h4", has_text="容易踩的规则").count() == 1, "J2 指南有「容易踩的规则」一节（隐含规则的唯一常驻出口）")
+    rules = guide.locator("h4", has_text="容易踩的规则").locator("xpath=following-sibling::div//b").all_inner_texts()
+    ok(any("请求方法决定参数去向" in r for r in rules) and any("2xx 都算成功" in r for r in rules)
+       and any("密钥只显示" in r for r in rules) and len(rules) >= 8,
+       f"J3 规则条目齐全（{len(rules)} 条）")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(400)
+
     real_errors = [e for e in errors if "ResizeObserver" not in e and "Non-Error promise rejection" not in e]
     ok(not real_errors, f"D1 全程无页面脚本错误（{len(real_errors)} 个）")
     for e in real_errors[:5]:
