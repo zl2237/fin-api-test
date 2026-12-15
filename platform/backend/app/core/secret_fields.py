@@ -19,6 +19,17 @@ from .secret_box import is_sealed
 
 MASK = "******"
 
+
+class Secret:
+    """配置模型里的密钥字段标注（schemas 的 Spec 模型里写 ``Annotated[Any, Secret()]``）。
+
+    不参与脱敏与加密的实现——那仍走本模块的键名规则；标注是声明，测试拿它对账：
+    每一个标注为密钥的字段都必须命中规则（谁往模型里加了新凭证字段、忘了改规则，测试会红）。
+    """
+
+
+SECRET = Secret()
+
 # 环境上承载凭证的五个 JSON 列（与 EnvironmentOut 字段名一致）——下发脱敏按它遍历
 SECRET_FIELDS = ("db_config", "login_config", "notify_config", "common_headers", "cipher_config")
 # 落库加密的列：环境的五个，加步骤记录的请求头 / 响应头（登录后的 Authorization、X-Api-Key、Set-Cookie——

@@ -11,16 +11,20 @@ from ..services import deletion_service
 # 环境里的凭证（数据库密码、登录口令、私钥等）不回显：下发一律走脱敏副本，
 # 更新入参里的占位符按库中原值还原（见 services/environment_secrets.py）
 from ..services.environment_secrets import masked_environment, restore_environment_update
+# 配置类型校验（只警告不拦截）：警告清单随保存响应返回（R4）
+from ..services.environment_config import environment_config_warnings
 
 router = APIRouter(prefix="/api/environments", tags=["环境"])
 
 
 @router.post("", response_model=schemas.EnvironmentOut)
 def create(data: schemas.EnvironmentCreate, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    # 配置类型校验只警告不拦截：警告清单随这次保存的响应返回（先存后验，数据原样入库）
+    warnings = environment_config_warnings(data.model_dump())
     obj = crud.create_environment(db, data, user.id)
     crud.fill_audit_names(db, obj)
     crud.log_operation(db, user, "create", "environment", obj.id, obj.name)
-    return masked_environment(obj)
+    return masked_environment(obj, config_warnings=warnings)
 
 
 @router.get("", response_model=list[schemas.EnvironmentOut])
@@ -46,13 +50,17 @@ def update(env_id: int, data: schemas.EnvironmentUpdate, db: Session = Depends(g
         raise HTTPException(404, "环境不存在")
     # 入参里的占位符（******）表示「保持不变」：按库中原值还原后再落库
     data = schemas.EnvironmentUpdate(**restore_environment_update(obj, data.model_dump(exclude_unset=True)))
+    # 类型校验对还原后的整份入参做（占位符已还原成库中原值，警告的是真正会落库的内容）
+    warnings = environment_config_warnings(
+        {f: getattr(data, f) for f in ("db_config", "login_config", "notify_config", "cipher_config")}
+    )
     obj = crud.update_environment(db, obj, data, user.id)
     # 登录配置可能变更：失效共享 token 缓存，下次执行重新登录
     from ..services.token_cache import EnvTokenCache
     EnvTokenCache.invalidate(env_id)
     crud.fill_audit_names(db, obj)
     crud.log_operation(db, user, "update", "environment", obj.id, obj.name)
-    return masked_environment(obj)
+    return masked_environment(obj, config_warnings=warnings)
 
 
 @router.delete("/{env_id}", response_model=schemas.MessageOut)

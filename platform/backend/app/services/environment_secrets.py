@@ -89,9 +89,14 @@ def environments_with_unopenable_secrets(db) -> list[tuple[int, str, list[str]]]
     return broken
 
 
-def masked_environment(obj: Any) -> "schemas.EnvironmentOut":
-    """由环境 ORM 对象构造脱敏后的 EnvironmentOut 副本（不触碰 ORM 对象本身）。"""
+def masked_environment(obj: Any, config_warnings: list[str] | None = None) -> "schemas.EnvironmentOut":
+    """由环境 ORM 对象构造脱敏后的 EnvironmentOut 副本（不触碰 ORM 对象本身）。
+
+    config_warnings：刚保存的那次响应带上类型校验的警告清单（services/environment_config.py）；
+    列表 / 详情查询不带，为空。"""
     data = schemas.EnvironmentOut.model_validate(obj).model_dump()
     for field in SECRET_FIELDS:
         data[field] = mask_environment_config(field, data[field])
+    if config_warnings:
+        data["config_warnings"] = config_warnings
     return schemas.EnvironmentOut(**data)

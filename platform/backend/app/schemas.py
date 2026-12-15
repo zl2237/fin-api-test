@@ -1,8 +1,10 @@
 """Pydantic V2 schemas：请求/响应数据模型"""
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .core.secret_fields import Secret
 
 
 # ============ 通用 ============
@@ -204,6 +206,74 @@ class ProjectOut(ORMBase, AuditMixin):
 
 
 # ============ Environment ============
+# ---- 环境配置的类型说明（R4：先只警告不拦截）----
+# 五个 JSON 配置列照旧按 dict 原样存取（不转换、不强改值的类型）；这组 Spec 模型只在
+# 保存时校验「认识的键的类型」，产出 config_warnings 随保存响应返回——类型不对的值
+# 原样入库，由使用处兜底（test-db 会点名端口不是整数，执行时引擎各有兜底）。
+# 约定：
+# - extra="allow"：未认识的键不报错、原样保留（兼容存量数据）；但顶层未认识的键会进
+#   警告——键名写错的值引擎根本不读，存进去是个安静的大坑
+# - login_body / common_headers 的键由被测系统决定：不做未知键警告，值不校验
+# - 标注 Secret() 的字段是凭证：核对账测试保证它们都命中 core/secret_fields 的
+#   脱敏 / 加密键名规则（模型是声明的唯一来源，规则漏了测试会红）
+class _EnvConfigSpec(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class DbConfigSpec(_EnvConfigSpec):
+    host: str | None = None
+    port: int | None = None
+    user: str | None = None
+    password: Annotated[Any | None, Secret()] = None
+    database: str | None = None
+
+
+class LoginConfigSpec(_EnvConfigSpec):
+    enabled: bool | None = None
+    login_mode: str | None = None            # token（默认）/ session
+    login_path: str | None = None
+    login_body: dict[str, Any] | None = None  # 被测系统决定键名，不校验
+    token_jsonpath: str | None = None
+    auth_header_name: str | None = None
+    auth_header_value_template: str | None = None
+    token_share_mode: str | None = None      # shared（默认）/ isolated
+    login_content_type: str | None = None    # json（默认）/ form
+    login_check_jsonpath: str | None = None
+    login_check_value: str | None = None
+    captcha_url: str | None = None
+    captcha_field: str | None = None
+    captcha_retry: int | None = None
+    auth_expire_codes: list[int | str] | None = None
+
+
+class NotifyEmailSpec(_EnvConfigSpec):
+    smtp_host: str | None = None
+    smtp_port: int | None = None
+    use_ssl: bool | None = None
+    from_addr: str | None = None
+    auth_code: Annotated[Any | None, Secret()] = None
+    recipients: list[str] | None = None
+    enable_on_success: bool | None = None
+    enable_on_failure: bool | None = None
+
+
+class NotifyConfigSpec(_EnvConfigSpec):
+    wecom_webhook: Annotated[Any | None, Secret()] = None
+    enable_on_success: bool | None = None
+    enable_on_failure: bool | None = None
+    email: NotifyEmailSpec | None = None
+
+
+class CipherKeyPairSpec(_EnvConfigSpec):
+    name: str | None = None
+    public_key: str | None = None
+    private_key: Annotated[Any | None, Secret()] = None
+
+
+class CipherConfigSpec(_EnvConfigSpec):
+    key_pairs: list[CipherKeyPairSpec] | None = None
+
+
 class EnvironmentCreate(BaseModel):
     project_id: int
     name: str
@@ -273,6 +343,9 @@ class EnvironmentOut(ORMBase, AuditMixin):
     sort_order: int = 0
     updated_by: int | None = None
     updated_by_name: str | None = None
+    # 配置类型校验的警告（只警告不拦截，见 _EnvConfigSpec）：只在刚保存的那次响应里有值，
+    # 列表 / 详情查询不重算，恒为空
+    config_warnings: list[str] = []
 
 
 # ============ ApiGroup ============

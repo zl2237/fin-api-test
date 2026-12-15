@@ -3123,6 +3123,11 @@ export interface components {
             updated_by?: number | null;
             /** Updated By Name */
             updated_by_name?: string | null;
+            /**
+             * Config Warnings
+             * @default []
+             */
+            config_warnings: string[];
         };
         /**
          * EnvironmentReorderRequest

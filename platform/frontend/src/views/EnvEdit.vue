@@ -327,9 +327,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, reactive, watch, nextTick } from 'vue'
+import { ref, computed, h, onMounted, onUnmounted, reactive, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import { ElMessage, ElNotification, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowLeft, QuestionFilled, WarningFilled } from '@element-plus/icons-vue'
 import { envApi, type Environment } from '@/api'
 import { useAppStore } from '@/stores'
@@ -602,6 +602,19 @@ const onBeforeUnload = (e: BeforeUnloadEvent) => {
 onMounted(() => window.addEventListener('beforeunload', onBeforeUnload))
 onUnmounted(() => window.removeEventListener('beforeunload', onBeforeUnload))
 
+/** 配置类型校验只警告不拦截：保存成功但配置有疑点（未认识的键、类型不对）时，
+ *  弹一条不自动关的通知列全警告——保存已生效，警告是提醒不是失败 */
+function showConfigWarnings(saved?: Partial<Environment> | null) {
+  const ws = saved?.config_warnings || []
+  if (!ws.length) return
+  ElNotification({
+    title: '配置有警告（已保存）',
+    message: h('div', { style: 'white-space: pre-line' }, ws.map((w) => `・${w}`).join('\n')),
+    type: 'warning',
+    duration: 0,
+  })
+}
+
 async function onSave() {
   if (!formRef.value) return
   await formRef.value.validate(async (valid) => {
@@ -658,10 +671,12 @@ async function onSave() {
         },
       }
       if (isEdit.value) {
-        await envApi.update(formData.id!, payload)
+        const saved = await envApi.update(formData.id!, payload)
         pulseSaved()
+        showConfigWarnings(saved)
       } else {
-        await envApi.create(payload)
+        const saved = await envApi.create(payload)
+        showConfigWarnings(saved)
         ElMessage.success('已创建')
         router.push('/envs')
       }

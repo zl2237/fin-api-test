@@ -151,6 +151,8 @@ export interface Environment {
   is_default: boolean; sort_order?: number; created_at?: string
   created_by?: number | null; updated_by?: number | null
   created_by_name?: string | null; updated_by_name?: string | null
+  /** 配置类型校验警告（只警告不拦截）：只在刚保存的那次响应里有值，查询恒为空 */
+  config_warnings?: string[]
 }
 export type ApiGroup = components['schemas']['ApiGroupOut']
 export interface ApiField {

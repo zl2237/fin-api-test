@@ -9,6 +9,8 @@ venv/
 platform/backend/.vendor/
 # mypy 缓存（pre-commit backend-mypy advisory）
 .mypy_cache/
+# pytest 覆盖率数据（--cov 产物）
+platform/backend/.coverage
 
 # ================= 前端 / Node =================
 platform/frontend/node_modules/

@@ -12187,6 +12187,14 @@
               }
             ],
             "title": "Updated By Name"
+          },
+          "config_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Config Warnings",
+            "default": []
           }
         },
         "type": "object",
