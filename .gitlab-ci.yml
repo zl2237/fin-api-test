@@ -19,7 +19,9 @@
 # -----------------------------------------------------------------------------
 # Runner 依赖（/srv/gitlab-runner/config/config.toml，改后需重启 gitlab-runner 容器）：
 #   - pull_policy = ["if-not-present"]：本文件所有 job 镜像（python:3.12-slim /
-#     node:20-alpine / alpine:latest）优先走宿主机本地缓存，缺失时才拉取。
+#     node:22-alpine / alpine:latest）优先走宿主机本地缓存，缺失时才拉取。
+#     node:22-alpine（2026-12-15 起与 GHA / Dockerfile 对齐，OPS-03）：合并本改动前
+#     先在 runner 宿主机 docker pull node:22-alpine 预拉，避免部署时才去拉镜像。
 #   - 2026-10-21 事故记录：此前 pull_policy 含 "always" 导致每次 job 强连 Docker Hub，
 #     当天服务器到 Docker Hub 网络抖动，拉镜像超时 1h 后 backend-lint/backend-check
 #     全部 failed to pull image（与代码无关）。勿再改回 "always"。
@@ -95,7 +97,8 @@ backend-check:
   script:
     - cd platform/backend
     - pip install --require-hashes -r requirements.lock -i $PIP_INDEX
-    - pip install -r requirements-dev.txt -i $PIP_INDEX
+    # 开发工具链也按锁文件安装（传递依赖全部锁定）：代码没动、工具版本就不会漂移
+    - pip install --require-hashes -r requirements-dev.lock -i $PIP_INDEX
     # 类型检查（2026-10-10 起 0 错误基线，回归即阻塞部署）
     - mypy app
     # 后端全量单测（fake-db，不依赖真实 MySQL）。覆盖率有门槛、只升不降：整体一个数、路由层单独一个数。
@@ -110,7 +113,7 @@ backend-check:
 
 frontend-lint:
   stage: lint
-  image: node:20-alpine
+  image: node:22-alpine
   script:
     - cd platform/frontend
     - npm config set registry $NPM_REGISTRY
@@ -147,7 +150,7 @@ backend-audit:
 frontend-audit:
   stage: audit
   timeout: 10 minutes
-  image: node:20-alpine
+  image: node:22-alpine
   allow_failure: true
   script:
     # npm audit 只读 package-lock.json，不需要 npm ci
@@ -162,7 +165,7 @@ frontend-audit:
 # ===========================================================================
 frontend-build:
   stage: build
-  image: node:20-alpine
+  image: node:22-alpine
   script:
     - cd platform/frontend
     - npm config set registry $NPM_REGISTRY
@@ -179,15 +182,18 @@ frontend-build:
 # ===========================================================================
 # 3. Deploy 部署到服务器
 # ===========================================================================
-# 结构性设计（fix 2026-09-17，教训：2fba17b 部署）：
-#   旧版顺序 reset(最前) → .env/pip/alembic/前端上传 → restart(最后)，
-#   中间任一步失败即整 job 失败：代码已更新但服务未重启，跑的还是旧代码，
-#   且流水线仅标红、线上无感知（次日定时任务用旧代码触发 multipart bug）。
-#   现改为：
+# 结构性设计（fix 2026-09-17 教训：2fba17b 部署；2026-12-15 收紧为失败即不重启，OPS-02）：
+#   旧版顺序 reset(最前) → .env/pip/alembic/前端上传 → restart(最后)，中间任一步失败即整
+#   job 失败，且「无论成败都重启」——依赖/迁移失败时用旧依赖或旧 schema 拉起新代码，服务
+#   起不来就当场宕机。现改为：
 #   - 本地先把 .env / 前端产物准备并上传（失败无服务器副作用）
-#   - 单远程脚本原子部署，trap EXIT 保证 restart 必达——无论成败都先重启
-#   - pip / alembic 失败降级为警告：汇总后 exit 1 标红流水线，但服务已用
-#     新代码重启（真缺依赖/迁移时服务起不来会立刻暴露，好过静默跑旧代码）
+#   - 单远程脚本顺序执行：git reset → 前端产物（先解压到临时目录再整体替换，tar 失败
+#     不毁现有 dist）→ 依赖安装 → 迁移前自动备份当前库 → alembic → 全部成功才重启
+#   - 依赖安装或迁移失败：不重启。旧进程继续跑旧代码（内存里的旧代码与旧依赖/旧 schema
+#     仍是配套的），流水线标红、企微通知带失败摘要；代码已 reset 到工作目录，修复后重跑
+#     流水线即可，不存在「半部署」状态
+#   - 迁移前备份保留最近 7 份（/opt/fin-api-test/backups/）；服务器没有 mysqldump 时
+#     跳过备份并警告，备份失败则不迁移、不重启
 deploy:
   stage: deploy
   image: alpine:latest
@@ -221,7 +227,7 @@ deploy:
     - scp -P $SSH_PORT /tmp/.env.deploy $SSH_USER@$SSH_HOST:$DEPLOY_DIR/platform/backend/.env
     - scp -P $SSH_PORT /tmp/frontend-dist.tar.gz $SSH_USER@$SSH_HOST:/tmp/frontend-dist.tar.gz
     - rm -f /tmp/.env.deploy /tmp/frontend-dist.tar.gz
-    # ---- 3.2 服务器：单脚本原子部署（trap 兜底重启）----
+    # ---- 3.2 服务器：单脚本顺序部署，全部成功才重启 ----
     # heredoc 带引号阻断本地展开；$SYSTEMD_SERVICE、$HEALTH_URL 经 ssh 命令行注入远程环境
     # （远程 shell 看不到流水线变量，不注入的话 set -u 会直接报未定义）
     - |
@@ -229,10 +235,12 @@ deploy:
         set -u
         DEPLOY_DIR=/opt/fin-api-test
         BACKEND_DIR=$DEPLOY_DIR/platform/backend
-        warn=""
+        BACKUP_DIR=$DEPLOY_DIR/backups
+        BACKUP_KEEP=7
 
-        finish() {
-          # 重启必达：代码已 reset，不重启的半部署比带着警告重启危险得多
+        # 重启后请求健康检查：进程起来了但连不上库、迁移没跑到最新，都在这里当场暴露，
+        # 不用等用户发现。最多等 30 秒（启动对账、建连接池需要几秒）。
+        start_service() {
           echo "[deploy] 重启服务 $SYSTEMD_SERVICE ..."
           systemctl restart "$SYSTEMD_SERVICE"
           sleep 2
@@ -242,8 +250,6 @@ deploy:
             echo "[deploy][严重] 重启后服务未运行！请执行 journalctl -u $SYSTEMD_SERVICE -n 50 排查"
             exit 1
           fi
-          # 重启后请求健康检查：进程起来了但连不上库、迁移没跑到最新，都在这里当场暴露，
-          # 不用等用户发现。最多等 30 秒（启动对账、建连接池需要几秒）。
           healthy=0
           for i in 1 2 3 4 5 6 7 8 9 10; do
             if "$DEPLOY_DIR/platform/backend/venv/bin/python" -c "import urllib.request,sys; sys.exit(0 if urllib.request.build_opener(urllib.request.ProxyHandler({})).open('$HEALTH_URL', timeout=5).status == 200 else 1)" 2>/dev/null; then
@@ -258,21 +264,23 @@ deploy:
           fi
           echo "[deploy] 健康检查通过"
         }
-        trap finish EXIT
 
         set -e
+        set -o pipefail
         cd "$DEPLOY_DIR"
         git fetch origin main
         git reset --hard origin/main
 
-        # 前端产物解压（已上传至 /tmp）
+        # 前端产物解压：先解到临时目录再整体替换，tar 失败不毁现有 dist（nginx 继续用旧文件）
+        rm -rf /tmp/frontend-dist.new
+        mkdir -p /tmp/frontend-dist.new
+        tar xzf /tmp/frontend-dist.tar.gz -C /tmp/frontend-dist.new
         rm -rf "$DEPLOY_DIR/platform/frontend/dist"
-        mkdir -p "$DEPLOY_DIR/platform/frontend/dist"
-        tar xzf /tmp/frontend-dist.tar.gz -C "$DEPLOY_DIR/platform/frontend/dist"
+        mv /tmp/frontend-dist.new "$DEPLOY_DIR/platform/frontend/dist"
         rm -f /tmp/frontend-dist.tar.gz
 
-        # 后端依赖：按锁文件安装（带哈希校验，装的就是 CI 测过的那一份）
-        # 失败降级警告（依赖通常未变；真缺依赖时服务起不来会立刻暴露）
+        # 后端依赖：按锁文件安装（带哈希校验，装的就是 CI 测过的那一份）。
+        # 失败不重启：旧进程继续跑旧代码（OPS-02，2026-12-15 起）
         if ! (
           cd "$BACKEND_DIR"
           # 首次部署自动创建 venv（需 python3.12）
@@ -281,20 +289,43 @@ deploy:
           pip install -U pip -q -i https://pypi.tuna.tsinghua.edu.cn/simple
           pip install --require-hashes -r requirements.lock -q -i https://pypi.tuna.tsinghua.edu.cn/simple
         ); then
-          warn="$warn 依赖安装失败(已用现有依赖重启);"
+          echo "[deploy][严重] 依赖安装失败：服务未重启，仍运行旧代码。依赖或网络修复后重跑流水线即可（代码已更新到工作目录）"
+          exit 1
         fi
 
-        # 数据库迁移：失败降级警告（新表未建时相关接口报错可见，优于静默跑旧代码）
+        # 迁移前自动备份当前库（保留最近 $BACKUP_KEEP 份）：迁移失败可拿它回滚。
+        # .env 是本次部署刚写好的，连接信息从那里取；MYSQL_PWD 方式不进 ps 列表
+        mkdir -p "$BACKUP_DIR"
+        if command -v mysqldump >/dev/null 2>&1; then
+          db_host=$(grep -E '^DB_HOST=' "$BACKEND_DIR/.env" | head -n 1 | cut -d= -f2-)
+          db_port=$(grep -E '^DB_PORT=' "$BACKEND_DIR/.env" | head -n 1 | cut -d= -f2-)
+          db_user=$(grep -E '^DB_USER=' "$BACKEND_DIR/.env" | head -n 1 | cut -d= -f2-)
+          db_password=$(grep -E '^DB_PASSWORD=' "$BACKEND_DIR/.env" | head -n 1 | cut -d= -f2-)
+          db_name=$(grep -E '^DB_NAME=' "$BACKEND_DIR/.env" | head -n 1 | cut -d= -f2-)
+          backup_file="$BACKUP_DIR/db-$(date +%Y%m%d-%H%M%S).sql.gz"
+          # --single-transaction：InnoDB 一致性快照，不锁业务表
+          if MYSQL_PWD="$db_password" mysqldump --single-transaction --quick --routines --triggers --events \
+              -h "${db_host:-127.0.0.1}" -P "${db_port:-3306}" -u "$db_user" "$db_name" | gzip > "$backup_file"; then
+            echo "[deploy] 迁移前备份完成：$backup_file ($(du -h "$backup_file" | cut -f1))"
+            ls -1t "$BACKUP_DIR"/db-*.sql.gz | tail -n +$((BACKUP_KEEP + 1)) | xargs -r rm -f
+          else
+            echo "[deploy][严重] 迁移前备份失败：不做迁移、不重启。确认数据库可连后重跑流水线"
+            exit 1
+          fi
+        else
+          echo "[deploy][警告] 服务器上没有 mysqldump，跳过迁移前备份。建议安装 mysql-client"
+        fi
+
+        # 数据库迁移：失败不重启（旧代码与旧 schema 仍配套；库如有半途变更，用备份恢复）
         if ! (
           cd "$BACKEND_DIR" && source venv/bin/activate && alembic upgrade head
         ); then
-          warn="$warn 数据库迁移失败;"
-        fi
-
-        if [ -n "$warn" ]; then
-          echo "[deploy][警告]$warn"
+          echo "[deploy][严重] 数据库迁移失败：服务未重启，仍运行旧代码。库如有半途变更，可用 $BACKUP_DIR 下最近一份备份恢复"
           exit 1
         fi
+
+        # 依赖与迁移都成功，才用新代码重启
+        start_service
         echo "[deploy] 部署完成"
       REMOTE
   rules:

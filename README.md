@@ -130,7 +130,7 @@ cd ../frontend && npm run test            # vitest 485 passed
 ```
 
 提交时本地钩子会自动跑类型检查、ruff 与前端单测（`.pre-commit-config.yaml`）。
-改了 `requirements.txt` 之后要重新生成锁文件，方法见 [`scripts/check_lock.py`](scripts/check_lock.py) 的文件头。
+改了 `requirements*.txt` 之后要重新生成对应锁文件，方法见 [`scripts/check_lock.py`](scripts/check_lock.py) 的文件头。
 
 测试布局（fake-db 单测，不依赖真实 MySQL）：
 

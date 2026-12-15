@@ -17,7 +17,7 @@ cd platform/backend
 cp .env.example .env        # 填写本机 MySQL 与 JWT_SECRET_KEY；本地要看 /docs 需 DOCS_ENABLED=true
 python -m uvicorn app.main:app --port 8001
 
-# 前端（Node 20+）
+# 前端（Node 22+，与 CI / Dockerfile 对齐；nvm 用户见 platform/frontend/.nvmrc）
 cd ../frontend
 npm install && npm run dev   # http://localhost:5173
 ```
@@ -26,7 +26,7 @@ npm install && npm run dev   # http://localhost:5173
 
 ```bash
 # 仓库根
-python scripts/check_lock.py                    # 改过依赖？锁文件要覆盖 requirements.txt 且带哈希
+python scripts/check_lock.py                    # 改过依赖？requirements.lock / requirements-dev.lock 要覆盖对应清单且带哈希
 
 # platform/backend 下
 python -m ruff check --select F .
