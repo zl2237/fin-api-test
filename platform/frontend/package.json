@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview",
-    "gen:api": "npx -y openapi-typescript ../backend/openapi.json -o src/types/api.gen.ts",
+    "gen:api": "openapi-typescript ../backend/openapi.json -o src/types/api.gen.ts",
+    "check:api": "node scripts/check-api-gen.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"
@@ -31,6 +32,7 @@
     "@vitejs/plugin-vue": "^5.2.1",
     "@vitest/coverage-v8": "^4.1.11",
     "jsdom": "^25.0.1",
+    "openapi-typescript": "^7.13.0",
     "typescript": "~5.6.3",
     "vite": "^6.0.5",
     "vitest": "^4.1.11",

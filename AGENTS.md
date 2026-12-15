@@ -33,7 +33,7 @@ python -m coverage report --include="*/routers/*" --skip-covered --fail-under=99
 python -m ruff check --select F .
 python -m mypy app
 python ../../scripts/export_openapi.py --check     # 接口变了要重新导出 openapi.json
-cd ../frontend && npx vue-tsc --noEmit && npm run test
+cd ../frontend && npx vue-tsc --noEmit && npm run check:api && npm run test
 ```
 
 CI 在 Linux + Python 3.12 上跑；本机是 Windows + 3.14 时全绿不代表 CI 全绿，合并前做一次 Linux 彩排。

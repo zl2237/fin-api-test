@@ -117,6 +117,9 @@ frontend-lint:
     - npm ci
     # vue-tsc 类型检查（与本地 build 前的类型校验一致）
     - npx vue-tsc --noEmit
+    # 前端接口类型漂移检查：api.gen.ts 是 openapi.json 的生成物，接口变了没重新生成在这里失败
+    # （backend-check 里 export_openapi.py --check 管 openapi.json 对代码，这里管生成物对 openapi.json）
+    - npm run check:api
     # vitest 单测（utils 纯函数 + composables，blocking）
     - npm run test
   rules:
