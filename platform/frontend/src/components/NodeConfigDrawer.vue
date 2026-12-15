@@ -96,8 +96,10 @@
 
     <template #footer>
       <el-button @click="$emit('update:visible', false)">取消</el-button>
-      <!-- 双层保存语义：此处仅应用到画布，持久化需再点画布右上「保存用例」 -->
-      <el-button type="primary" @click="onSave">应用配置</el-button>
+      <!-- 双层保存语义：此处仅应用到画布，持久化需再点画布右上「保存用例」——两层各干各的事，容易只做第一层就离开 -->
+      <el-tooltip content="先应用到画布草稿；要真正保存还需点画布右上角的「保存用例」" placement="top">
+        <el-button type="primary" @click="onSave">应用配置</el-button>
+      </el-tooltip>
     </template>
   </el-drawer>
 </template>

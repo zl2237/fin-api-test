@@ -11,3 +11,6 @@ ruff==0.17.6
 httpx2==2.18.1
 # 本地提交前检查（.pre-commit-config.yaml）；CI 不需要
 pre-commit==4.7.0
+# 界面冒烟（scripts/ui_smoke.py，Playwright + Vite 开发服务器 + 拦截全部接口）；CI 不需要。
+# 装完依赖还要装浏览器：python -m playwright install chromium
+playwright==1.55.0
