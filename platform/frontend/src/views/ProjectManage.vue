@@ -70,7 +70,7 @@
             </template>
           </el-table-column>
           <el-table-column label="创建人" width="100" align="center">
-            <template #default="{ row }">{{ row.created_by_name || '—' }}</template>
+            <template #default="{ row }">{{ row.owner_name || row.created_by_name || '—' }}</template>
           </el-table-column>
           <el-table-column label="更新人" width="100" align="center">
             <template #default="{ row }">{{ row.updated_by_name || '—' }}</template>

@@ -98,6 +98,54 @@ class TestCreate:
         assert _rows(app_client, models.OperationLog, "user_id", "action", "target_type", "target_id", "target_name",
                      target_type="project") == [(tester, "create", "project", body["id"], "订单系统")]
 
+
+class TestOwnerName:
+    """列表 / 详情的「创建人」展示 = 归属人（owner 优先），归属为空才看字面创建人——
+    界面编辑里改归属（owner_id），列表展示必须跟着变（此前编辑改 owner_id、列表显示
+    created_by_name，同一个「创建人」标签两个口径，改完像没生效）"""
+
+    @pytest.fixture()
+    def two_users(self, app_client):
+        with app_client.factory() as db:
+            db.add_all([
+                models.User(id=2, username="alice", name="甲", role="member", password_hash="x"),
+                models.User(id=3, username="bob", name="乙", role="member", password_hash="x"),
+            ])
+            db.commit()
+
+    def test_handover_changes_owner_name_in_list_and_detail(self, app_client, tester, two_users):
+        proj = _create(app_client.client, "移交项目")
+        response = app_client.client.put(f"/api/projects/{proj['id']}", json={"owner_id": 2})
+        assert response.status_code == 200, response.text
+
+        listed = next(r for r in app_client.client.get("/api/projects").json() if r["id"] == proj["id"])
+        detail = app_client.client.get(f"/api/projects/{proj['id']}").json()
+
+        assert listed["owner_name"] == "甲"
+        assert listed["created_by_name"] == "测试员"          # 字面创建人不变
+        assert detail["owner_name"] == "甲"
+
+    def test_owner_name_empty_for_legacy_rows(self, app_client, tester, two_users):
+        """迁移前的历史行归属为空：owner_name 就是 None，界面回落到 created_by_name"""
+        with app_client.factory() as db:
+            db.add(models.Project(name="历史项目", created_by=2, owner_id=None))
+            db.commit()
+
+        listed = next(r for r in app_client.client.get("/api/projects").json() if r["name"] == "历史项目")
+
+        assert listed["owner_id"] is None and listed["owner_name"] is None
+        assert listed["created_by_name"] == "甲"
+
+    def test_handover_to_same_owner_is_noop(self, app_client, tester, two_users):
+        proj = _create(app_client.client, "原样项目")
+        response = app_client.client.put(f"/api/projects/{proj['id']}", json={"owner_id": 2})
+        assert response.status_code == 200, response.text
+
+        again = app_client.client.put(f"/api/projects/{proj['id']}", json={"owner_id": 2})
+
+        assert again.status_code == 200, again.text
+        assert again.json()["owner_name"] == "甲"
+
     def test_rejects_a_payload_without_a_name(self, app_client):
         response = app_client.client.post("/api/projects", json={"description": "没有名字"})
 

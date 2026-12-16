@@ -201,6 +201,9 @@ class ProjectOut(ORMBase, AuditMixin):
     sort_order: int = 0
     # 项目创建人：删除项目 / 环境、管理本项目的 API 密钥和执行记录，只有管理员或他能做
     owner_id: int | None = None
+    # 归属人的显示名（fill_audit_names 填充）；界面「创建人」列 = owner 优先、created_by 兜底，
+    # 与 can_manage_project 同口径——编辑里移交归属后列表立刻能对上
+    owner_name: str | None = None
     updated_by: int | None = None
     updated_by_name: str | None = None
 

@@ -15456,6 +15456,17 @@
             ],
             "title": "Owner Id"
           },
+          "owner_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Name"
+          },
           "updated_by": {
             "anyOf": [
               {

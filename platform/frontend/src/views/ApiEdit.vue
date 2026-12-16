@@ -289,9 +289,9 @@
         </template>
 
         <!-- 加密配置（接口级开关；密钥材料在环境「加密配置」按名称引用）
-             请求 encrypt=加密信封（海关 requestCipher：内层 JSON 整体 RSA 分段
-             加密，单段上限随密钥位数、2048 位=245B，密文拼接后整体一次 Base64）；
-             sign=参数签名（亿海融：data=Base64(JSON) 不加密 + 私钥 RSA-MD5 签名）。
+             请求 encrypt=加密信封（内层 JSON 整体 RSA 分段加密，单段上限随密钥位数、
+             2048 位=245B，密文拼接后整体一次 Base64）；
+             sign=参数签名（data=Base64(JSON) 不加密 + 私钥 RSA-MD5 签名）。
              仅支持 JSON 请求体（GET / DELETE、表单、文件不适用）；明文仍落报告，重放按当前
              配置自动重新加密/签名；请求/响应开关关闭 = 明文直发/明文处理；
              响应解密仅对端回密文时开（解密结果整体替换响应体，断言直接打业务
@@ -312,7 +312,7 @@
                   </el-radio-group>
                 </el-form-item>
                 <el-form-item label="密钥对名称" required>
-                  <el-input v-model="cryptoForm.reqKey" placeholder="如 customs / yhr（与环境「加密配置」名称一致）" />
+                  <el-input v-model="cryptoForm.reqKey" placeholder="与环境「加密配置」的密钥对名称一致" />
                 </el-form-item>
                 <template v-if="cryptoForm.reqMode === 'encrypt'">
                   <el-form-item label="包裹字段">

@@ -20,14 +20,16 @@ vi.mock('@/api', () => ({
 import { projectApi, userApi } from '@/api'
 
 const NOW = '2026-12-12 10:00:00'
+// owner_name = 归属人的显示名（后端填）；归属为空时界面回落到字面创建人 created_by_name
 const row = (id: number, name: string, owner_id: number | null) => ({
   id, name, description: null, sort_order: 0, owner_id, created_by: owner_id, created_by_name: 'someone',
+  owner_name: owner_id != null ? `归属人${id}` : null,
   updated_by: null, updated_by_name: null, created_at: NOW,
 })
 const PROJECTS = [
   row(1, '我建的', 2),
   row(2, '别人建的', 3),
-  { ...row(3, '没记归属、是我建的', null), created_by: 2 },      // 归属为空时看创建人
+  { ...row(3, '没记归属、是我建的', null), created_by: 2, created_by_name: '字面创建人' },  // 归属为空时看创建人
 ]
 
 async function waitFor(cond: () => boolean, ms = 10_000) {
@@ -84,6 +86,14 @@ function deleteButtons(div: HTMLElement) {
     (tableRow) => tableRow.querySelectorAll('.el-button--danger').length)
 }
 
+/** 按「创建人」表头的列序号取每行该列的文本 */
+function creatorColumn(div: HTMLElement) {
+  const headers = [...div.querySelectorAll('.el-table__header th')]
+  const idx = headers.findIndex((th) => th.textContent?.trim() === '创建人')
+  return [...div.querySelectorAll('.el-table__body tr')].map(
+    (tableRow) => tableRow.querySelectorAll('td')[idx]?.textContent?.trim())
+}
+
 beforeEach(() => {
   ;(global as any).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
   if (!window.matchMedia) {
@@ -123,6 +133,12 @@ describe('项目管理页的删除入口', () => {
     const [, payload] = await saveTheDialog(div)
 
     expect(payload).toEqual({ name: '别人建的', description: '', owner_id: 3 })
+  })
+
+  it('列表创建人列 = 归属人（owner 优先），归属为空回落到字面创建人——编辑里改了归属，列表立刻能对上', async () => {
+    const { div } = await mountAs('admin')
+
+    expect(creatorColumn(div)).toEqual(['归属人1', '归属人2', '字面创建人'])
   })
 
   it('普通成员：编辑表单里没有归属，提交时不带这一项', async () => {

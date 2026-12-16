@@ -4376,6 +4376,8 @@ export interface components {
             sort_order: number;
             /** Owner Id */
             owner_id?: number | null;
+            /** Owner Name */
+            owner_name?: string | null;
             /** Updated By */
             updated_by?: number | null;
             /** Updated By Name */

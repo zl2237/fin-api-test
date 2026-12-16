@@ -716,7 +716,7 @@ const assertionData = {
     { type: 'db_vs_jsonpath_not_equals', desc: 'DB 值不等于响应 JSONPath 取值', example: "{type:'db_vs_jsonpath_not_equals', sql:'...', field:'status', path:'$.data.status'}" },
   ],
   sign: [
-    { type: 'response_sign_verify', desc: '响应验签：按 Fastjson2 规则重建待签串，用环境密钥库公钥做 RSA2 校验；失败原因带重建原串', example: "{type:'response_sign_verify', path:'$.data', key:'customs'}（path 指向 sign 所在对象，缺省 $；key 留空按接口加密配置→环境第一对）" },
+    { type: 'response_sign_verify', desc: '响应验签：按 Fastjson2 规则重建待签串，用环境密钥库公钥做 RSA2 校验；失败原因带重建原串', example: "{type:'response_sign_verify', path:'$.data', key:'pair1'}（path 指向 sign 所在对象，缺省 $；key 留空按接口加密配置→环境第一对）" },
   ],
 }
 // 侧边栏折叠状态：localStorage 记忆，默认展开

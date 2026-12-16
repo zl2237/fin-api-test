@@ -6,7 +6,7 @@
           <div class="codec-col">
             <div class="io-title">原文<CopyBtn v-if="urlRaw" :value="urlRaw" /></div>
             <el-input v-model="urlRaw" type="textarea" :rows="9" class="mono-input" spellcheck="false"
-                      placeholder="https://example.com/搜索?q= customs 报文" />
+                      placeholder="https://example.com/search?q=hello 世界" />
           </div>
           <div class="codec-actions">
             <el-button type="primary" @click="onUrlEncode">编码 →</el-button>

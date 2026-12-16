@@ -25,19 +25,26 @@ def get_user_name_map(db: Session, user_ids: set) -> dict:
 
 
 def fill_audit_names(db: Session, obj) -> None:
-    """给业务对象动态填充 created_by_name / updated_by_name（就地修改属性）"""
+    """给业务对象动态填充 created_by_name / updated_by_name（就地修改属性）。
+    带归属（owner_id，目前只有 Project）的对象顺带填 owner_name——界面的「创建人」
+    列与权限判定（owner 优先、created_by 兜底）同一个口径"""
     ids = set()
     for f in ("created_by", "updated_by"):
         v = getattr(obj, f, None)
         if v is not None:
             ids.add(v)
+    owner_id = getattr(obj, "owner_id", None)
+    if owner_id is not None:
+        ids.add(owner_id)
     name_map = get_user_name_map(db, ids)
     obj.created_by_name = name_map.get(getattr(obj, "created_by", None))
     obj.updated_by_name = name_map.get(getattr(obj, "updated_by", None))
+    if hasattr(obj, "owner_id"):
+        obj.owner_name = name_map.get(owner_id)
 
 
 def fill_audit_names_batch(db: Session, objs: list) -> None:
-    """批量填充审计名（一次查询）"""
+    """批量填充审计名（一次查询）；同 fill_audit_names，带归属的对象顺带填 owner_name"""
     if not objs:
         return
     ids = set()
@@ -46,10 +53,14 @@ def fill_audit_names_batch(db: Session, objs: list) -> None:
             v = getattr(o, f, None)
             if v is not None:
                 ids.add(v)
+        if getattr(o, "owner_id", None) is not None:
+            ids.add(o.owner_id)
     name_map = get_user_name_map(db, ids)
     for o in objs:
         o.created_by_name = name_map.get(getattr(o, "created_by", None))
         o.updated_by_name = name_map.get(getattr(o, "updated_by", None))
+        if hasattr(o, "owner_id"):
+            o.owner_name = name_map.get(o.owner_id)
 
 
 def fill_case_env_names(db: Session, objs) -> None:

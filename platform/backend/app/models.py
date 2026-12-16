@@ -93,6 +93,9 @@ class Project(Base):
     versions: Mapped[list["ProjectVersion"]] = relationship("ProjectVersion", back_populates="project", cascade="all, delete-orphan",
                             order_by="ProjectVersion.version_no.desc()")
 
+    # 运行时填充的展示名（非数据库列，仅 API 响应用）：归属人的显示名，fill_audit_names 填
+    owner_name: ClassVar[str | None] = None
+
 
 class Environment(Base):
     __tablename__ = "environments"
