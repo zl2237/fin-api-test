@@ -3,7 +3,7 @@
   "info": {
     "title": "fin-api-test 平台",
     "description": "API 测试平台：DAG 编排 + 可视化断言/提取 + 结构化报告",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "paths": {
     "/api/health": {
