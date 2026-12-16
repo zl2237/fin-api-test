@@ -94,6 +94,18 @@ backend-lint:
 backend-check:
   stage: lint
   image: python:3.12-slim
+  # pip 下载缓存按两份锁文件哈希做 key：锁没变就直接命中缓存解压，安装从冷拉的
+  # 几分钟降到一分钟上下；锁变了 key 变化，自动重建。runner 的 volumes=["/cache"]
+  # 已就绪，缓存落在 runner 宿主机，服务器侧零配置
+  cache:
+    - key:
+        files:
+          - platform/backend/requirements.lock
+          - platform/backend/requirements-dev.lock
+      paths:
+        - .pip-cache/
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
   script:
     - cd platform/backend
     - pip install --require-hashes -r requirements.lock -i $PIP_INDEX
@@ -115,12 +127,22 @@ backend-check:
 frontend-lint:
   stage: lint
   image: node:22-alpine
+  # npm 下载缓存按 package-lock.json 哈希做 key，与 frontend-build 共用：lint 先跑并
+  # 上传，build 直接拉同一份，npm ci 的网络下载（慢时数分钟）变成缓存解压
+  cache:
+    - key:
+        files:
+          - platform/frontend/package-lock.json
+      paths:
+        - .npm-cache/
+  variables:
+    npm_config_cache: "$CI_PROJECT_DIR/.npm-cache"
   script:
     - cd platform/frontend
     - npm config set registry $NPM_REGISTRY
     - npm ci
-    # vue-tsc 类型检查（与本地 build 前的类型校验一致）
-    - npx vue-tsc --noEmit
+    # vue-tsc 类型检查不在这里跑：npm run build 的 vue-tsc -b 会拦截类型错误
+    # （lint 先于 build，类型回归最终仍挡在部署前，报错出现在 build 作业）
     # 前端接口类型漂移检查：api.gen.ts 是 openapi.json 的生成物，接口变了没重新生成在这里失败
     # （backend-check 里 export_openapi.py --check 管 openapi.json 对代码，这里管生成物对 openapi.json）
     - npm run check:api
@@ -167,6 +189,16 @@ frontend-audit:
 frontend-build:
   stage: build
   image: node:22-alpine
+  # 与 frontend-lint 共用同一份 npm 缓存（key 为 package-lock.json 哈希）：lint 已上传，
+  # 这里 npm ci 直接命中缓存，不再全量下载
+  cache:
+    - key:
+        files:
+          - platform/frontend/package-lock.json
+      paths:
+        - .npm-cache/
+  variables:
+    npm_config_cache: "$CI_PROJECT_DIR/.npm-cache"
   script:
     - cd platform/frontend
     - npm config set registry $NPM_REGISTRY
