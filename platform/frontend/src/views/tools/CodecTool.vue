@@ -91,7 +91,7 @@ function onB64Decode() {
 .codec-row {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
-  gap: 14px;
+  gap: var(--sp-4);
   align-items: start;
 }
 @media (max-width: 860px) {
@@ -111,14 +111,14 @@ function onB64Decode() {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-text);
   margin-bottom: 6px;
 }
 .mono-input :deep(.el-textarea__inner) {
   font-family: var(--app-font-mono, Consolas, monospace);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
 }
 </style>

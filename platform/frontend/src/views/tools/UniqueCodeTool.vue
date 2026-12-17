@@ -297,14 +297,14 @@ function localStamp(): string {
 .rule {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr);
-  row-gap: 12px;
+  row-gap: var(--sp-3);
   align-items: center;
 }
 .span {
   grid-column: 1 / -1;
 }
 .lbl {
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--app-text-muted);
   white-space: nowrap;
 }
@@ -312,21 +312,23 @@ function localStamp(): string {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 10px;
+  gap: var(--sp-2) 10px;
   min-width: 0;
 }
 .grow {
   flex: 1;
 }
 .muted {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 .mono {
   font-family: var(--app-font-mono, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
 }
 .mono-input :deep(.el-input__inner) {
   font-family: var(--app-font-mono, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
 }
 .num {
   width: 96px;
@@ -348,11 +350,11 @@ function localStamp(): string {
   flex-wrap: wrap;
   gap: 4px 16px;
   margin-top: 2px;
-  padding: 8px 12px;
+  padding: var(--sp-2) var(--sp-3);
   border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-sm);
-  background: var(--app-bg);
-  font-size: 12px;
+  border-radius: var(--app-radius);
+  background: var(--app-canvas-bg);
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -364,21 +366,22 @@ function localStamp(): string {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin: 16px 0 6px;
+  gap: var(--sp-2);
+  margin: var(--sp-4) 0 6px;
 }
 .fmt-select {
   width: 112px;
 }
 .mono-pre {
   margin: 0;
-  padding: 10px 12px;
+  padding: 10px var(--sp-3);
   border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-sm);
-  background: var(--app-bg);
-  font-size: 12px;
+  border-radius: var(--app-radius);
+  background: var(--app-canvas-bg);
+  font-size: var(--fs-sm);
   font-family: var(--app-font-mono, Consolas, monospace);
-  line-height: 1.8;
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-md);
   /* 逗号/JSON 等单行格式需要折行；换行格式保持一行一个 */
   white-space: pre-wrap;
   word-break: break-all;

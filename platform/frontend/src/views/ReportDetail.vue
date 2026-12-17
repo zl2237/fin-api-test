@@ -170,7 +170,7 @@
                 <div class="step-idx">#{{ stepNo(s) }}</div>
                 <div class="step-main">
                   <div class="step-title">{{ s.api_name || s.node_id || '未命名步骤' }}</div>
-                  <div class="step-sub">{{ s.api_method }} {{ s.api_path }}</div>
+                  <div class="step-sub app-mono">{{ s.api_method }} {{ s.api_path }}</div>
                   <div class="step-tags">
                     <!-- 状态由时间轴节点色表达（去三重冗余）；tag 只承载增量信息：
                          HTTP 码（非 2xx 升 danger 警示）与耗时（mono 机器数据） -->
@@ -257,8 +257,10 @@
                   请求头
                   <CopyBtn v-if="currentStep.request_headers" :value="currentStep.request_headers" class="section-copy" />
                 </div>
-                <VueJsonPretty v-if="currentStep.request_headers" :data="currentStep.request_headers" />
-                <EmptyState v-else description="无请求头" :image-size="40" />
+                <div class="json-panel">
+                  <VueJsonPretty v-if="currentStep.request_headers" :data="currentStep.request_headers" />
+                  <EmptyState v-else description="无请求头" :image-size="40" />
+                </div>
               </div>
               <div class="section">
                 <div class="section-title">
@@ -266,8 +268,10 @@
                   <el-button text size="small" class="json-expand-btn" @click="openReplay">编辑并重放…</el-button>
                   <CopyBtn v-if="currentStep.request_body" :value="currentStep.request_body" />
                 </div>
-                <VueJsonPretty v-if="currentStep.request_body" :data="currentStep.request_body" :deep="jsonDeep" />
-                <EmptyState v-else description="无请求体" :image-size="40" />
+                <div class="json-panel">
+                  <VueJsonPretty v-if="currentStep.request_body" :data="currentStep.request_body" :deep="jsonDeep" />
+                  <EmptyState v-else description="无请求体" :image-size="40" />
+                </div>
               </div>
               <div v-if="currentStep.cipher_snapshot?.request" class="section">
                 <div class="section-title">
@@ -289,7 +293,7 @@
               </div>
               <div class="section">
                 <div class="section-title">响应耗时</div>
-                <span>{{ currentStep.response_time_ms ?? '-' }} ms</span>
+                <span class="app-mono">{{ currentStep.response_time_ms ?? '-' }} ms</span>
               </div>
               <div v-if="currentStep.retry_count" class="section">
                 <div class="section-title">失败重试</div>
@@ -317,8 +321,10 @@
                   >{{ jsonDeep === 2 ? '展开全部' : '收起' }}</el-button>
                   <CopyBtn v-if="currentStep.response_body != null" :value="currentStep.response_body" />
                 </div>
-                <VueJsonPretty v-if="currentStep.response_body != null" :data="currentStep.response_body" :deep="jsonDeep" />
-                <EmptyState v-else description="无响应体" :image-size="40" />
+                <div class="json-panel">
+                  <VueJsonPretty v-if="currentStep.response_body != null" :data="currentStep.response_body" :deep="jsonDeep" />
+                  <EmptyState v-else description="无响应体" :image-size="40" />
+                </div>
               </div>
               <div v-if="currentStep.cipher_snapshot?.response" class="section">
                 <div class="section-title">
@@ -999,15 +1005,19 @@ onUnmounted(stopPolling)
 .report {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--sp-3);
   height: 100%;
   min-height: 0;
+  background: var(--app-bg);
 }
 
-/* ===== 摘要横带：紧凑单行（窄窗口自动换行防裁切），高度最小化，垂直空间让给工作区 ===== */
+/* ===== 摘要横带：紧凑单行（窄窗口自动换行防裁切），垂直空间让给工作区 =====
+   审计文档式：页头条（实底 + 底部发丝线，无阴影） */
 .summary-card {
   background: var(--app-card);
-  border-radius: var(--app-radius-lg);
+  border: 1px solid var(--app-border);
+  border-bottom: 1px solid var(--app-border-strong);
+  border-radius: var(--app-radius);
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -1018,41 +1028,53 @@ onUnmounted(stopPolling)
   display: grid;
   grid-template-columns: auto auto minmax(200px, 1fr) auto;
   align-items: center;
-  column-gap: 18px;
-  padding: 10px 16px;
+  column-gap: var(--sp-4);
+  padding: 10px 20px;
 }
 
-/* 结论章：票据审核章（双线框 = border 外线 + inset outline 内线），结论色经 currentColor 派生 */
+/* 结论章：小型审计章（双线框 = border 外线 + inset outline 内线），结论色经 currentColor 派生 */
 .verdict-stamp {
   position: relative; /* 粒子迸发（BurstFx）绝对定位锚点 */
   flex-shrink: 0;
-  width: 74px;
-  display: flex;
+  display: inline-flex;
   flex-direction: column;
   align-items: center;
   gap: 1px;
-  padding: 8px 6px 7px;
-  border: 2px solid currentColor;
+  padding: 4px 10px;
+  border: 1.5px solid currentColor;
   outline: 1px solid currentColor;
-  outline-offset: -5px;
-  border-radius: var(--app-radius-sm);
+  outline-offset: -4px;
+  border-radius: 2px;
+  letter-spacing: 0.04em;
 }
-.verdict-stamp.is-success { color: var(--app-success-text); }
-.verdict-stamp.is-failed { color: var(--app-danger-text); }
-.verdict-stamp.is-running { color: var(--app-warn-text); }
-.verdict-stamp.is-unknown { color: var(--app-text-faint); }
+.verdict-stamp.is-success {
+  color: var(--app-success-text);
+  background: color-mix(in srgb, var(--app-success) 10%, var(--app-card));
+}
+.verdict-stamp.is-failed {
+  color: var(--app-danger-text);
+  background: color-mix(in srgb, var(--app-danger) 10%, var(--app-card));
+}
+.verdict-stamp.is-running {
+  color: var(--app-warn-text);
+  background: color-mix(in srgb, var(--app-warn-accent) 14%, var(--app-card));
+}
+.verdict-stamp.is-unknown {
+  color: var(--app-text-muted);
+  background: var(--app-chip-bg);
+}
 .stamp-text {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  padding-left: 0.12em; /* 抵消末字间距，视觉居中 */
-  line-height: 1.2;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding-left: 0.04em; /* 抵消末字间距，视觉居中 */
 }
 .stamp-id {
   /* 记录号无需语义色：中性 muted 全对比度（原 accent 78% 透明仅 ~3:1） */
   font-family: var(--app-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   color: var(--app-text-muted);
 }
 
@@ -1061,7 +1083,7 @@ onUnmounted(stopPolling)
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: var(--sp-4);
 }
 .vnum {
   display: flex;
@@ -1069,15 +1091,19 @@ onUnmounted(stopPolling)
   gap: 2px;
 }
 .vnum-label {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--app-text-muted);
+  letter-spacing: 0.02em;
 }
 .vnum-value {
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1.1;
+  font-size: var(--fs-xl);
+  line-height: var(--lh-xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--app-text);
   white-space: nowrap;
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .vnum-value .num-ok { color: var(--app-success-text); }
 .vnum-value .num-bad { color: var(--app-danger-text); }
@@ -1098,7 +1124,7 @@ onUnmounted(stopPolling)
   min-width: 0;
   border-left: 1px solid var(--app-border);
   border-right: 1px solid var(--app-border);
-  padding: 0 14px;
+  padding: 0 var(--sp-4);
 }
 
 /* 窄窗口：趋势降级隐藏（信息非关键），其余三列照常 */
@@ -1127,7 +1153,7 @@ onUnmounted(stopPolling)
   align-items: center;
   gap: 10px;
   max-width: 360px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -1142,7 +1168,7 @@ onUnmounted(stopPolling)
 .summary-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   flex-shrink: 0;
 }
 
@@ -1150,7 +1176,7 @@ onUnmounted(stopPolling)
   flex: 1;
   display: grid;
   grid-template-columns: 360px 1fr;
-  gap: 12px;
+  gap: var(--sp-3);
   min-height: 0;
   overflow: hidden;
 }
@@ -1158,7 +1184,8 @@ onUnmounted(stopPolling)
 .steps-card,
 .detail-card {
   background: var(--app-card);
-  border-radius: var(--app-radius-lg);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1166,10 +1193,10 @@ onUnmounted(stopPolling)
 }
 
 .steps-head {
-  font-size: 14px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--app-text);
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1177,7 +1204,7 @@ onUnmounted(stopPolling)
 
 /* 导航搜索框（与导出报告同构） */
 .steps-search {
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
 }
 
 /* ===== 失败摘要卡（与导出报告 fail-card 同构） ===== */
@@ -1191,15 +1218,15 @@ onUnmounted(stopPolling)
 .fail-summary-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   padding: 10px 18px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--app-danger);
   background: color-mix(in srgb, var(--app-danger) 8%, transparent);
 }
 .fail-icon {
-  font-size: 15px;
+  font-size: var(--fs-md);
 }
 .fail-summary-item {
   display: flex;
@@ -1209,20 +1236,22 @@ onUnmounted(stopPolling)
   padding: 9px 18px;
   border-top: 1px solid var(--app-border);
   cursor: pointer;
-  transition: background 0.12s ease;
+  transition: background-color 0.15s var(--app-ease);
 }
 .fail-summary-item:hover {
   /* 失败列表的悬停保持中性底（原主色淡底会让失败语义跑色） */
   background: var(--app-hover);
 }
 .fs-idx {
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--fs-sm);
+  font-weight: 600;
   color: var(--app-danger);
   flex-shrink: 0;
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .fs-name {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--app-text);
   /* 超长步骤名单行截断（title 悬浮全文），防摘要卡被撑高 */
@@ -1234,13 +1263,15 @@ onUnmounted(stopPolling)
 .fs-why {
   flex: 1;
   min-width: 200px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-danger);
 }
 .fs-count {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--app-text-muted);
   flex-shrink: 0;
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .only-failed {
@@ -1253,7 +1284,7 @@ onUnmounted(stopPolling)
 }
 .fail-msg {
   color: var(--el-color-danger);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 /* 断言失败行实际值：结论红 + 加重（与期望值构成 diff 对比） */
 .actual-bad {
@@ -1265,14 +1296,19 @@ onUnmounted(stopPolling)
   flex: 1;
 }
 
+/* 步骤行：审计台账式紧凑行（发丝线分隔，选中态用 active 底，不改类名） */
 .step-item {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
   cursor: pointer;
-  padding: 6px 8px;
-  border-radius: var(--app-radius-md);
-  transition: background 0.15s;
+  min-height: 34px;
+  padding: 6px var(--sp-2);
+  border-bottom: 1px solid var(--app-border);
+  border-radius: 0;
+  transition: background-color 0.15s var(--app-ease);
 }
+
+.step-item:last-child { border-bottom: none; }
 
 .step-item:hover {
   background: var(--app-hover);
@@ -1283,10 +1319,12 @@ onUnmounted(stopPolling)
 }
 
 .step-idx {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-text-muted);
   min-width: 28px;
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .step-main {
@@ -1295,7 +1333,7 @@ onUnmounted(stopPolling)
 }
 
 .step-title {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--app-text);
   overflow: hidden;
@@ -1304,7 +1342,7 @@ onUnmounted(stopPolling)
 }
 
 .step-sub {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--app-text-muted);
   margin-top: 2px;
   overflow: hidden;
@@ -1320,21 +1358,23 @@ onUnmounted(stopPolling)
 }
 
 .detail-head {
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-3);
   flex-shrink: 0;
 }
 
 /* 加密传输密文块：正文保持明文，密文另存折叠展示 */
 .cipher-hint {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 400;
   color: var(--app-text-muted, var(--el-text-color-secondary));
 }
 .cipher-pre {
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
+  background: var(--app-canvas-bg);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-sm);
   padding: 10px 12px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
   font-family: var(--app-font-mono, Consolas, monospace);
   max-height: 180px;
   overflow: auto;
@@ -1349,42 +1389,45 @@ onUnmounted(stopPolling)
   border-bottom: 1px solid var(--app-border);
 }
 .retry-history-title {
-  font-size: 13px;
-  color: var(--el-color-warning);
+  font-size: var(--fs-base);
+  color: var(--app-warn-text);
 }
 .retry-item {
-  padding: 8px 10px;
+  padding: var(--sp-2) 10px;
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-sm);
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
 }
 .retry-item-head {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
   margin-bottom: 4px;
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .retry-item-err {
-  font-size: 13px;
-  color: var(--el-color-danger);
+  font-size: var(--fs-base);
+  color: var(--app-danger-text);
   white-space: pre-wrap;
   word-break: break-all;
   margin-bottom: 4px;
 }
 .retry-item-resp {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text);
   white-space: pre-wrap;
   word-break: break-all;
 }
 /* 徽标 tooltip 里的逐次失败行（app-tip 全局 popper 内，全局样式穿透） */
 .app-tip .retry-tip-line {
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
 }
 
 .detail-title {
-  font-size: 16px;
+  font-size: var(--fs-lg);
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--app-text);
   white-space: nowrap;
   overflow: hidden;
@@ -1396,6 +1439,8 @@ onUnmounted(stopPolling)
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .detail-tabs {
@@ -1414,21 +1459,30 @@ onUnmounted(stopPolling)
 }
 
 .section {
-  margin-bottom: 16px;
+  margin-bottom: var(--sp-4);
 }
 
 .section-title {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--app-text);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   margin-bottom: 6px;
 }
 .json-expand-btn {
   margin-left: auto;
   padding: 0 4px;
+}
+/* 请求/响应 JSON 视图：审计文档的附件框（画布底 + 发丝线，无阴影） */
+.json-panel {
+  background: var(--app-canvas-bg);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-sm);
+  padding: var(--sp-2) var(--sp-3);
+  overflow: auto;
+  max-height: 56vh;
 }
 /* 区块标题右侧的复制 icon（无其他右置按钮时由它推到行尾） */
 .section-copy {
@@ -1457,17 +1511,18 @@ onUnmounted(stopPolling)
 
 .muted {
   color: var(--app-text-muted);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .extract-fail {
-  color: var(--el-color-danger);
-  font-size: 12px;
+  color: var(--app-danger-text);
+  font-size: var(--fs-sm);
 }
 
 .mono {
   font-family: var(--app-font-mono);
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1484,7 +1539,7 @@ onUnmounted(stopPolling)
 }
 /* 弹窗内对照 diff：置顶展示，与完整值之间留呼吸 */
 .value-diff {
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-3);
 }
 /* 完整值展示区：复制 icon 悬停右上角，点击即复制所见内容 */
 .value-pre-wrap {
@@ -1500,16 +1555,17 @@ onUnmounted(stopPolling)
 }
 .value-pre {
   font-family: var(--app-font-mono);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
   white-space: pre-wrap;
   word-break: break-all;
   max-height: 60vh;
   overflow: auto;
   margin: 0;
-  background: var(--app-hover);
-  border-radius: var(--app-radius-xs);
-  padding: 12px;
+  background: var(--app-canvas-bg);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-sm);
+  padding: var(--sp-3);
 }
 
 .config-cell {
@@ -1535,5 +1591,12 @@ onUnmounted(stopPolling)
 
 :deep(.el-timeline-item__node) {
   cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step-item,
+  .fail-summary-item {
+    transition: none;
+  }
 }
 </style>

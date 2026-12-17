@@ -4,44 +4,83 @@
     'Helvetica Neue', Helvetica, Arial, sans-serif;
   --app-font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas,
     'Liberation Mono', 'Courier New', monospace;
+
+  /* 排版阶梯（DESIGN.md §1，与主题无关）：正文默认 --fs-base，标题 md 及以上负字距，xs 及以下微正字距 */
+  --fs-2xs: 10px;
+  --lh-2xs: 14px;
+  --fs-xs: 11px;
+  --lh-xs: 16px;
+  --fs-sm: 12px;
+  --lh-sm: 18px;
+  --fs-base: 13px;
+  --lh-base: 20px;
+  --fs-md: 14px;
+  --lh-md: 22px;
+  --fs-lg: 16px;
+  --lh-lg: 24px;
+  --fs-xl: 20px;
+  --lh-xl: 28px;
+  --fs-2xl: 24px;
+  --lh-2xl: 32px;
+  --fs-3xl: 30px;
+  --lh-3xl: 36px;
+
+  /* 间距阶梯（4px 栅格，DESIGN.md §2） */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* 动效统一缓动（MOTION 3：状态过渡 / 浮层出入 / 路由淡入共用） */
+  --app-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Element Plus 字号对齐排版阶梯 */
+  --el-font-size-base: var(--fs-base);
+  --el-font-size-small: var(--fs-sm);
+  --el-font-size-extra-small: var(--fs-xs);
 }
 
-/* ===== 亮色主题（默认）「测试蓝图」视觉语言：实底面板 + 发丝线 + 近直角 ===== */
+/* ===== 亮色主题（默认）「测试蓝图」视觉语言：实底面板 + 发丝线 + 4px 形状锁 ===== */
 :root {
-  /* 圆角阶梯：近直角系统（工程面板，拒绝通用大圆角） */
-  --app-radius-xs: 2px;
-  --app-radius-sm: 3px;
-  --app-radius: 3px;
-  --app-radius-md: 3px;
+  /* 圆角阶梯：形状锁（面板与按钮同为 4px，不再 2/3/4 混用） */
+  --app-radius-xs: 4px;
+  --app-radius-sm: 4px;
+  --app-radius: 4px;
+  --app-radius-md: 4px;
   --app-radius-lg: 4px;
 
   /* 顶栏高度（MainLayout .topbar 使用，单一事实源） */
-  --app-topbar-h: 52px;
+  --app-topbar-h: 48px;
 
-  /* 表面与背景：实底（去毛玻璃），冷灰图纸底 */
-  --app-bg: #f4f6f9;
+  /* 表面与背景：实底（去毛玻璃），中性冷灰图纸底（去蓝调） */
+  --app-bg: #f5f6f8;
   --app-sidebar: #ffffff;
   --app-card: #ffffff;
   --app-card-solid: #ffffff;
-  --app-canvas-bg: #f8f9fb;
-  --app-input-bg: #eef1f6;
-  --app-hover: rgba(28, 34, 48, 0.045);
+  --app-canvas-bg: #f8f9fa;
+  --app-input-bg: #f3f4f6;
+  --app-hover: rgba(20, 24, 31, 0.045);
   --app-active: rgba(15, 114, 133, 0.09);
-  --app-chip-bg: rgba(15, 114, 133, 0.09);
-  --app-tag-bg: #e9edf4;
+  --app-chip-bg: rgba(15, 114, 133, 0.08);
+  --app-tag-bg: #e9ebef;
 
-  /* 边框与分割：发丝线（实色，替代透明度描边） */
-  --app-border: #e2e6ee;
+  /* 边框与分割：发丝线（实色，替代透明度描边）；strong 为强分割线 */
+  --app-border: #e4e6ea;
+  --app-border-strong: #cfd3d9;
 
   /* 文字：冷墨色阶 */
-  --app-text: #1c2230;
-  --app-text-muted: #5c6470;
-  --app-text-faint: #9aa1ad;
+  --app-text: #1a1d23;
+  --app-text-muted: #5a616b;
+  --app-text-faint: #8e959f;
   --app-text-inverse: #ffffff;
 
   /* 主色与点缀：「审计青」金融终端墨青谱系（弃用借用的 Apple 蓝） */
   --app-primary: #0f7285;
   --app-primary-light: #3fa8bc;
+  --app-brand-deep: #0e2a33;
   --app-warn-accent: #ff9500;
 
   /* 状态色（前景） */
@@ -59,9 +98,11 @@
   /* 浮层 */
   --app-tooltip-bg: rgba(28, 34, 48, 0.92);
 
-  /* 阴影：单层低扩散，带底色色相（去 AI 式双层柔影） */
-  --app-shadow-sm: 0 1px 2px rgba(28, 34, 48, 0.06);
-  --app-shadow-lg: 0 4px 16px rgba(28, 34, 48, 0.08);
+  /* 阴影：单层低扩散，带底色色相（去 AI 式双层柔影）。卡片去阴影只留发丝线，阴影只给浮层：
+     sm 轻浮层 / lg popper·dialog·drawer / pop CommandPalette 等大浮层 */
+  --app-shadow-sm: 0 1px 2px rgba(20, 24, 31, 0.06);
+  --app-shadow-lg: 0 8px 24px rgba(20, 24, 31, 0.1);
+  --app-shadow-pop: 0 12px 32px rgba(20, 24, 31, 0.14);
 
   /* 发光环（选中态/焦点环，功能性反馈，非装饰） */
   --app-glow-primary: 0 0 0 2px rgba(15, 114, 133, 0.22);
@@ -70,9 +111,9 @@
   /* 票据切角（签名形状：主按钮/激活项右上 45° 切口，隐喻账票边缘） */
   --app-chamfer: 8px;
 
-  /* 蓝图网格（品牌母题：工程制图纸纹理，用于深色品牌面） */
-  --app-grid-line: rgba(255, 255, 255, 0.055);
-  --app-grid-line-strong: rgba(255, 255, 255, 0.09);
+  /* 蓝图网格（品牌母题：工程制图纸纹理，用于深色品牌面；降到几乎不可见） */
+  --app-grid-line: rgba(255, 255, 255, 0.04);
+  --app-grid-line-strong: rgba(255, 255, 255, 0.07);
   --app-grid-size: 24px;
 
   /* 环境色点（test 蓝 / pre 绿 / prod 红）：环境是测试平台最关键的业务维度，
@@ -94,46 +135,50 @@
   --el-color-primary-light-9: color-mix(in srgb, #0f7285 10%, white);
   --el-color-primary-dark-2: color-mix(in srgb, #0f7285 80%, black);
   --el-border-radius-base: var(--app-radius-sm);
+  /* EP 默认灰阶跟随调色板：regular = 次要文字，secondary = 极次要 */
+  --el-text-color-regular: var(--app-text-muted);
+  --el-text-color-secondary: var(--app-text-faint);
 }
 
 /* ===== 暗色主题（与亮色成对定义） ===== */
 html.dark {
-  /* 圆角阶梯（与亮色一致：近直角系统） */
-  --app-radius-xs: 2px;
-  --app-radius-sm: 3px;
-  --app-radius: 3px;
-  --app-radius-md: 3px;
+  /* 圆角阶梯（与亮色一致：形状锁 4px） */
+  --app-radius-xs: 4px;
+  --app-radius-sm: 4px;
+  --app-radius: 4px;
+  --app-radius-md: 4px;
   --app-radius-lg: 4px;
 
   /* 表面与背景：实底分层（去毛玻璃）。
-     背景 #12151a 比卡片再压暗一档：明度差从 ~4% 提到 ~7%，卡片「浮起」感增强 */
-  --app-bg: #12151a;
-  --app-sidebar: #171b21;
-  --app-card: #1d2128;
-  --app-card-solid: #1d2128;
-  --app-canvas-bg: #191d24;
-  --app-input-bg: #262b34;
-  /* hover 幅度 0.06→0.09：暗色下行追踪感与浅色主题对齐 */
-  --app-hover: rgba(232, 234, 239, 0.09);
-  --app-active: rgba(56, 195, 214, 0.18);
-  --app-chip-bg: rgba(56, 195, 214, 0.14);
+     背景 #0f1115 比卡片再压暗一档，卡片「浮起」感靠明度差与发丝线 */
+  --app-bg: #0f1115;
+  --app-sidebar: #15181d;
+  --app-card: #191c22;
+  --app-card-solid: #191c22;
+  --app-canvas-bg: #1d2126;
+  --app-input-bg: #22262d;
+  --app-hover: rgba(230, 232, 236, 0.07);
+  --app-active: rgba(60, 199, 217, 0.16);
+  --app-chip-bg: rgba(60, 199, 217, 0.12);
   --app-tag-bg: #2a2f3a;
 
   /* 边框与分割：发丝线；卡片亮边让面与面在深底上有轮廓 */
-  --app-border: #2a2f3a;
+  --app-border: #2a2e36;
+  --app-border-strong: #3a3f49;
   --app-card-border: #2e3542;
   --el-card-border-color: #2e3542;
 
-  /* 文字：faint 提亮一档（#5f6875 在深底上低于 WCAG AA，占位符同理） */
-  --app-text: #e8eaef;
-  --app-text-muted: #9aa3b2;
-  --app-text-faint: #79828f;
+  /* 文字：faint 提亮一档（深底上低于 WCAG AA 的灰阶不用于正文，占位符同理） */
+  --app-text: #e6e8ec;
+  --app-text-muted: #9aa2ae;
+  --app-text-faint: #6f7784;
   --app-text-inverse: #12151a;
   --el-text-color-placeholder: #6f7885;
 
   /* 主色与点缀 */
   --app-primary: #38c3d6;
   --app-primary-light: #7bdcea;
+  --app-brand-deep: #0b1f26;
   --app-warn-accent: #ff9f0a;
 
   /* 状态色（前景） */
@@ -151,17 +196,18 @@ html.dark {
   /* 浮层 */
   --app-tooltip-bg: rgba(255, 255, 255, 0.92);
 
-  /* 阴影：单层低扩散（与亮色同构） */
+  /* 阴影：单层低扩散（与亮色同构），只给浮层 */
   --app-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --app-shadow-lg: 0 4px 16px rgba(0, 0, 0, 0.45);
+  --app-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --app-shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.55);
 
   /* 发光环（选中态） */
   --app-glow-primary: 0 0 0 2px rgba(56, 195, 214, 0.35);
   --app-glow-success: 0 0 0 3px rgba(48, 209, 88, 0.35);
 
-  /* 蓝图网格 */
-  --app-grid-line: rgba(255, 255, 255, 0.05);
-  --app-grid-line-strong: rgba(255, 255, 255, 0.08);
+  /* 蓝图网格（降到几乎不可见） */
+  --app-grid-line: rgba(255, 255, 255, 0.04);
+  --app-grid-line-strong: rgba(255, 255, 255, 0.07);
 
   /* 环境色点（暗色变体：提亮一档保持可辨） */
   --app-env-test: #5aabff;
@@ -172,14 +218,18 @@ html.dark {
   /* 滚动条 */
   --app-scrollbar-thumb: rgba(200, 200, 200, 0.3);
 
-  /* Element Plus 对齐：暗色变体（亮色主色混黑，保持与亮色主题同源） */
+  /* Element Plus 对齐：暗色变体（暗色主色 #38c3d6 混黑逐级压暗——深色面上 EP 的 light-N
+     用作 disabled / plain / hover 底色，必须比主色更暗才不刺眼；原误从亮色主色混白） */
   --el-color-primary: #38c3d6;
-  --el-color-primary-light-3: color-mix(in srgb, #0f7285 70%, white);
-  --el-color-primary-light-5: color-mix(in srgb, #0f7285 50%, white);
-  --el-color-primary-light-7: color-mix(in srgb, #0f7285 30%, white);
-  --el-color-primary-light-8: color-mix(in srgb, #0f7285 20%, white);
-  --el-color-primary-light-9: color-mix(in srgb, #0f7285 10%, white);
+  --el-color-primary-light-3: color-mix(in srgb, #38c3d6 70%, black);
+  --el-color-primary-light-5: color-mix(in srgb, #38c3d6 50%, black);
+  --el-color-primary-light-7: color-mix(in srgb, #38c3d6 30%, black);
+  --el-color-primary-light-8: color-mix(in srgb, #38c3d6 20%, black);
+  --el-color-primary-light-9: color-mix(in srgb, #38c3d6 10%, black);
   --el-color-primary-dark-2: color-mix(in srgb, #38c3d6 80%, black);
+  /* EP 默认灰阶跟随调色板 */
+  --el-text-color-regular: var(--app-text-muted);
+  --el-text-color-secondary: var(--app-text-faint);
   color-scheme: dark;
 }
 
@@ -197,6 +247,8 @@ body,
 
 body {
   font-family: var(--app-font-sans);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
   background: var(--app-bg);
   color: var(--app-text);
   -webkit-font-smoothing: antialiased;
@@ -240,16 +292,19 @@ kbd {
    抽屉顶部看起来和系统顶部隔了一截。恢复 EP 默认满视口高（top:0/height:100%，
    无需显式声明）：抽屉自窗口顶端滑出，打开时盖住顶栏右侧区域。
    保留 9-06 修复的另一项：EP 默认 header margin-bottom 32px → 标题与内容间大段死区 */
+.el-drawer {
+  box-shadow: var(--app-shadow-lg);
+}
 .el-drawer__header {
   margin-bottom: 0;
-  padding: 13px 20px;
+  padding: 12px 20px;
   border-bottom: 1px solid var(--app-border);
 }
 .el-drawer__body {
-  padding: 16px 20px;
+  padding: 14px 20px;
 }
 
-/* 统一圆角：所有卡片、面板、输入框遵循一致圆角 */
+/* ===== 统一圆角：所有卡片、面板、输入框遵循一致圆角 ===== */
 .el-card,
 .el-dialog,
 .el-drawer,
@@ -257,6 +312,106 @@ kbd {
 .el-select__popper.el-popper,
 .el-table {
   border-radius: var(--app-radius) !important;
+}
+
+/* ===== Element Plus 密度对齐（DESIGN.md §2）：控件高度 / 表格 / 弹窗 / 按钮 / 标签 / 表单 ===== */
+:root {
+  --el-component-size: 32px;
+  --el-component-size-small: 28px;
+  --el-component-size-large: 36px;
+}
+
+/* 表格：表头 xs/500/muted，正文 sm，行高收紧，hover 走 --app-hover */
+.el-table {
+  --el-table-header-text-color: var(--app-text-muted);
+  --el-table-header-font-size: var(--fs-xs);
+  --el-table-font-size: var(--fs-sm);
+  --el-table-row-hover-bg-color: var(--app-hover);
+  --el-table-border-color: var(--app-border);
+  font-size: var(--fs-sm);
+}
+.el-table th.el-table__cell {
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  padding: 7px 0;
+}
+.el-table td.el-table__cell {
+  padding: 6px 0;
+}
+
+/* 弹窗：header / body / footer 紧凑三段，浮层阴影 */
+.el-dialog {
+  --el-dialog-padding-primary: var(--sp-4);
+  box-shadow: var(--app-shadow-lg);
+}
+.el-dialog__title {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--app-text);
+}
+.el-dialog__body {
+  padding: 16px 20px;
+}
+.el-dialog__footer {
+  padding: 10px 20px 14px;
+  border-top: 1px solid var(--app-border);
+}
+
+/* 按钮：字号按尺寸走阶梯 */
+.el-button {
+  font-size: var(--fs-sm);
+}
+.el-button--small {
+  font-size: var(--fs-xs);
+}
+.el-button--large {
+  font-size: var(--fs-base);
+}
+
+/* 标签：保留印章感但不压过正文 */
+.el-tag {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+.el-tag--small {
+  font-size: var(--fs-2xs);
+}
+
+/* 表单与输入 */
+.el-form-item__label {
+  font-size: var(--fs-sm);
+  color: var(--app-text-muted);
+}
+.el-input__inner,
+.el-textarea__inner,
+.el-select__placeholder {
+  font-size: var(--fs-sm);
+}
+
+/* 页签 / 下拉项 / 面包屑 */
+.el-tabs__item {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+.el-dropdown-menu__item,
+.el-select-dropdown__item {
+  font-size: var(--fs-sm);
+}
+.el-breadcrumb__inner,
+.el-breadcrumb__inner a {
+  font-weight: 400;
+}
+
+/* 浮层阴影统一（popper / message-box） */
+.el-message-box {
+  border-radius: var(--app-radius);
+  box-shadow: var(--app-shadow-lg);
+}
+.el-popper.is-light,
+.el-select__popper {
+  box-shadow: var(--app-shadow-lg);
 }
 
 .el-button {
@@ -277,12 +432,6 @@ kbd {
 /* 物理按压反馈：主按钮按下位移 1px（触觉反馈，瞬时无过渡） */
 .el-button--primary:active {
   transform: translateY(1px);
-}
-
-/* 状态标签印章感：加字重（通过/失败等结论值是审计「章」，非装饰文案） */
-.el-tag {
-  font-weight: 600;
-  letter-spacing: 0.02em;
 }
 
 .el-input__wrapper,
@@ -378,13 +527,12 @@ html {
   }
 }
 
-/* ===== 表格表头品牌色淡底（主色派生统一 color-mix，跟随主题主色） ===== */
+/* ===== 表格表头品牌色淡底（主色派生统一 color-mix，跟随主题主色；降到 4%/10% 只做提示） ===== */
 .el-table__header-wrapper th.el-table__cell {
-  background: color-mix(in srgb, var(--app-primary) 6%, transparent) !important;
-  font-weight: 600;
+  background: color-mix(in srgb, var(--app-primary) 4%, transparent) !important;
 }
 html.dark .el-table__header-wrapper th.el-table__cell {
-  background: color-mix(in srgb, var(--app-primary) 13%, transparent) !important;
+  background: color-mix(in srgb, var(--app-primary) 10%, transparent) !important;
   color: var(--app-text-muted);
 }
 
@@ -400,10 +548,10 @@ html.dark .el-table__header-wrapper th.el-table__cell {
   align-items: center;
   gap: 8px;
   padding: 14px;
-  border-radius: var(--app-radius-sm);
+  border-radius: var(--app-radius);
   background: var(--app-danger-bg);
   color: var(--app-danger-text);
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 .app-load-error .el-button {
   margin-left: auto;
@@ -418,7 +566,7 @@ html.dark .el-table__header-wrapper th.el-table__cell {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
-  padding: 12px 20px;
+  padding: 10px 20px;
   background: var(--app-card);
   border-bottom: 1px solid var(--app-border);
 }
@@ -429,11 +577,47 @@ html.dark .el-table__header-wrapper th.el-table__cell {
   align-items: center;
 }
 .page-title {
-  font-size: 15px;
+  font-size: var(--fs-md);
   font-weight: 600;
+  letter-spacing: -0.005em;
   color: var(--app-text);
   margin-right: 4px;
   white-space: nowrap;
+}
+
+/* ===== 页面容器基准（统一各页 scoped 副本）：页面 = 纵向 flex 列满高，body 区滚动 ===== */
+.page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--app-card);
+}
+.page-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-4) var(--sp-5);
+  overflow: auto;
+}
+/* 面板：实底 + 发丝线，无阴影（DESIGN.md §5） */
+.panel {
+  background: var(--app-card);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+}
+
+/* ===== 文字工具类 ===== */
+.text-muted {
+  color: var(--app-text-muted);
+}
+.text-faint {
+  color: var(--app-text-faint);
+}
+.text-mono {
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ===== 分组侧栏 master-detail 布局（ApiManage/CaseList/DatasetManage 三份 scoped
@@ -445,10 +629,10 @@ html.dark .el-table__header-wrapper th.el-table__cell {
   display: flex;
 }
 .group-side {
-  width: 220px;
+  width: 224px;
   flex-shrink: 0;
   overflow: auto;
-  padding: 12px 8px;
+  padding: 10px 8px;
   background: var(--app-card);
   border-right: 1px solid var(--app-border);
   display: flex;
@@ -459,11 +643,11 @@ html.dark .el-table__header-wrapper th.el-table__cell {
   align-items: center;
   gap: 6px;
   padding: 0 10px;
-  height: 32px;
+  height: 30px;
   border-radius: var(--app-radius-sm);
   cursor: pointer;
   user-select: none;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
   white-space: nowrap;
 }
@@ -482,7 +666,7 @@ html.dark .el-table__header-wrapper th.el-table__cell {
   text-overflow: ellipsis;
 }
 .side-cnt {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   color: var(--app-text-faint);
 }
@@ -498,12 +682,12 @@ html.dark .el-table__header-wrapper th.el-table__cell {
   flex: 1;
   min-width: 0;
   overflow: auto;
-  padding: 16px 20px;
+  padding: 14px 20px;
   display: flex;
   flex-direction: column;
 }
 @media (max-width: 960px) {
-  .group-side { width: 160px; }
+  .group-side { width: 176px; }
   .side-cnt { display: none; }
 }
 
@@ -513,12 +697,12 @@ html.dark .el-table__header-wrapper th.el-table__cell {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 20px;
+  padding: 7px 20px;
   background: color-mix(in srgb, var(--app-primary) 7%, var(--app-card));
   border-bottom: 1px solid color-mix(in srgb, var(--app-primary) 22%, var(--app-border));
 }
 .bulk-count {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-primary);
 }
@@ -609,44 +793,16 @@ html.dark .el-table__header-wrapper th.el-table__cell {
   font-variant-numeric: tabular-nums;
 }
 
-/* ===== 弹窗品牌色调 ===== */
-/* 标题栏：底部品牌色渐变线 + 字重加强 */
+/* ===== 弹窗品牌色调（扁平化：去标题栏渐变线与品牌淡底，只留发丝线分隔） ===== */
 .el-dialog__header {
   position: relative;
+  padding: 14px 20px;
   margin-right: 0;
-  padding-bottom: 16px;
   border-bottom: 1px solid var(--app-border);
-}
-.el-dialog__header::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--app-primary-light) 40%, transparent) 30%, color-mix(in srgb, var(--app-primary) 40%, transparent) 70%, transparent);
-  pointer-events: none;
-}
-.el-dialog__title {
-  font-weight: 600;
-  letter-spacing: 0.3px;
 }
 /* 关闭按钮 hover 品牌色 */
 .el-dialog__headerbtn:hover .el-dialog__close {
   color: var(--app-primary);
-}
-/* body 内边距统一 */
-.el-dialog__body {
-  padding: 20px 24px;
-}
-/* 底部按钮区：上分隔线 + 品牌色淡底 */
-.el-dialog__footer {
-  padding-top: 16px;
-  border-top: 1px solid var(--app-border);
-}
-/* 暗色模式适配 */
-html.dark .el-dialog__header::after {
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--app-primary-light) 50%, transparent) 30%, color-mix(in srgb, var(--app-primary) 50%, transparent) 70%, transparent);
 }
 
 /* ===== 微交互动效层（12 条提示词落地的全局部分）

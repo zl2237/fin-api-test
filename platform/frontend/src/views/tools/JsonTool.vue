@@ -64,15 +64,16 @@ function onClear() {
 .json-toolbar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--sp-3);
   flex-wrap: wrap;
-  margin-bottom: 12px;
+  font-size: var(--fs-sm);
+  margin-bottom: var(--sp-3);
 }
 .grow { flex: 1; }
 .io-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 14px;
+  gap: var(--sp-4);
 }
 @media (max-width: 860px) {
   .io-grid { grid-template-columns: 1fr; }
@@ -84,7 +85,7 @@ function onClear() {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-text);
   margin-bottom: 6px;
@@ -94,19 +95,20 @@ function onClear() {
 }
 .mono-input :deep(.el-textarea__inner) {
   font-family: var(--app-font-mono, Consolas, monospace);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
 }
 .mono-pre {
   height: 322px;
   margin: 0;
-  padding: 10px 12px;
+  padding: 10px var(--sp-3);
   border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-sm);
-  background: var(--app-bg);
-  font-size: 12px;
+  border-radius: var(--app-radius);
+  background: var(--app-canvas-bg);
+  font-size: var(--fs-sm);
   font-family: var(--app-font-mono, Consolas, monospace);
-  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-sm);
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;

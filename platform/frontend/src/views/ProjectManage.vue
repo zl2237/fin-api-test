@@ -354,8 +354,8 @@ onMounted(() => {
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  color: #fff;
-  font-size: 12px;
+  color: var(--app-text-inverse);
+  font-size: var(--fs-sm);
   font-weight: 600;
 }
 .proj-name {
@@ -364,12 +364,7 @@ onMounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.page {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  background: var(--app-bg);
-}
+/* 页面容器走全局 .page（实底面板 + 纵向 flex 满高），此处不再覆盖背景 */
 .table-wrap {
   flex: 1;
   overflow: auto;
@@ -380,9 +375,11 @@ onMounted(() => {
   justify-content: flex-end;
   margin-top: 12px;
 }
+/* 分组管理弹窗里的卡片：实底 + 边框，无阴影 */
 .card {
   background: var(--app-card);
-  border-radius: var(--app-radius-lg);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
 }
 .drag-handle {
   cursor: grab;

@@ -980,6 +980,7 @@ function onKeydown(e: KeyboardEvent) {
 </script>
 
 <style scoped>
+/* 两段式编辑器：外层 chrome 用 --app-bg，编辑区是带发丝线边框的实底面板 */
 .api-edit {
   display: flex;
   flex-direction: column;
@@ -989,14 +990,15 @@ function onKeydown(e: KeyboardEvent) {
 .edit-header {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 20px;
+  gap: var(--sp-3);
+  padding: 10px 20px;
   background: var(--app-card);
   border-bottom: 1px solid var(--app-border);
 }
 .edit-title {
-  font-size: 16px;
+  font-size: var(--fs-lg);
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--app-text);
   flex: 1;
 }
@@ -1007,40 +1009,74 @@ function onKeydown(e: KeyboardEvent) {
 }
 .dirty-tip {
   color: var(--app-warn-accent);
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 .edit-body {
   display: flex;
-  gap: 16px;
+  gap: var(--sp-4);
   flex: 1;
-  padding: 16px;
+  padding: var(--sp-4);
   overflow: auto;
 }
 .basic-panel {
   width: 360px;
-  background: var(--app-card-solid);
-  border-radius: var(--app-radius-lg);
-  padding: 20px;
-  box-shadow: var(--app-shadow-sm);
+  background: var(--app-card);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  padding: var(--sp-5);
+  box-shadow: none;
   height: fit-content;
 }
 .fields-panel {
   flex: 1;
-  background: var(--app-card-solid);
-  border-radius: var(--app-radius-lg);
-  padding: 20px;
-  box-shadow: var(--app-shadow-sm);
+  background: var(--app-card);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  padding: var(--sp-5);
+  box-shadow: none;
   min-width: 0;
   /* 滚动 flex 容器里子项默认只拉伸到容器【可视】高度：矮视口（浏览器缩放
      >100%、低分屏）下加密配置区会穿出卡片底边（实测 125% 穿出 196px）。
      fit-content 让卡片随内容长高；窗口更高时仍按拉伸填满，100% 视觉不变 */
   min-height: fit-content;
 }
+/* 分节标题条：--fs-sm/600 + 主色 4%（深色 10%）底 + 底部发丝线；
+   el-divider 的 content-position=left 结构保留，只改视觉 */
+.fields-panel :deep(.el-divider--horizontal) {
+  margin: var(--sp-5) 0 var(--sp-3);
+}
+.fields-panel :deep(.el-divider--horizontal:first-of-type) {
+  margin-top: var(--sp-2);
+}
+.fields-panel :deep(.el-divider__text) {
+  position: relative;
+  left: 0 !important;
+  transform: none !important;
+  display: block;
+  width: 100%;
+  padding: 10px 16px;
+  background: color-mix(in srgb, var(--app-primary) 4%, var(--app-card));
+  border-radius: var(--app-radius-sm);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--app-text);
+}
+:global(html.dark) .fields-panel :deep(.el-divider__text) {
+  background: color-mix(in srgb, var(--app-primary) 10%, var(--app-card));
+}
+.fields-panel :deep(.el-divider__text::after) {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+  border-bottom: 1px solid var(--app-border);
+}
 .tpl-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: var(--sp-3);
   margin-bottom: 10px;
 }
 .tpl-key-tag {
@@ -1067,9 +1103,11 @@ function onKeydown(e: KeyboardEvent) {
 .crypto-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-  font-size: 13px;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--app-border);
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-text);
 }
@@ -1088,7 +1126,7 @@ function onKeydown(e: KeyboardEvent) {
 .crypto-adv :deep(.el-collapse-item__header) {
   height: 30px;
   line-height: 30px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
   border-bottom: none;
   background: transparent;
@@ -1124,48 +1162,54 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 .panel-title {
-  font-size: 14px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-text);
-  margin-bottom: 16px;
+  margin-bottom: var(--sp-4);
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--app-border);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .help-link {
   margin-left: auto;
   padding: 2px 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .debug-bar {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
 }
 .debug-meta {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  font-variant-numeric: tabular-nums;
 }
 .debug-tabs {
-  margin-top: 8px;
+  margin-top: var(--sp-2);
 }
 .debug-section {
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-3);
 }
 .debug-section-title {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-text);
   margin-bottom: 6px;
 }
 .debug-json {
-  background: var(--app-bg);
+  background: var(--app-canvas-bg);
+  border: 1px solid var(--app-border);
   border-radius: var(--app-radius-sm);
-  padding: 12px;
-  font-size: 12px;
+  padding: var(--sp-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
   font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--app-text);
   max-height: 260px;
   overflow: auto;
@@ -1179,29 +1223,31 @@ function onKeydown(e: KeyboardEvent) {
 }
 .locate-info {
   font-family: var(--app-font-mono);
-  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-sm);
   color: var(--app-primary);
   font-weight: 600;
 }
 .fields-compare {
-  margin-top: 12px;
+  margin-top: var(--sp-3);
 }
 .compare-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
 }
 .compare-title {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-text);
 }
 .compare-stat {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
+  font-variant-numeric: tabular-nums;
 }
 .field-added {
   color: var(--app-success);

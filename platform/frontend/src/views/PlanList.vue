@@ -280,43 +280,45 @@ watch(currentProjectId, (newId) => {
 </script>
 
 <style scoped>
+/* 页面容器走全局 .page（实底面板 + 纵向 flex 满高），此处只补全局没给的间距 */
 .page {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
   gap: 12px;
 }
+/* 表格滚动容器：占满剩余高度（面板底色由全局 .page 提供） */
 .card {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  background: var(--app-card);
 }
 .page-head {
   flex-shrink: 0;
 }
 .filter-count {
   margin-left: 4px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--app-text-muted);
 }
 .plan-desc {
   margin-left: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 .next-run {
   margin-left: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--app-text-muted);
 }
 .no-schedule {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-faint);
 }
 .concurrency-tip {
   margin-left: 8px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 </style>

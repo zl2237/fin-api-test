@@ -317,7 +317,7 @@
               :closable="false"
               title="部分命令解析失败"
             >
-              <div v-for="(e, i) in curlErrors" :key="i" style="font-size: 12px;">- {{ e }}</div>
+              <div v-for="(e, i) in curlErrors" :key="i" style="font-size: var(--fs-sm)">- {{ e }}</div>
             </el-alert>
 
             <!-- cURL 解析预览：接口列表 + 勾选（复用 HAR 预览表格） -->
@@ -968,7 +968,7 @@ watch(currentProjectId, () => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--app-bg);
+  min-height: 0;
 }
 .main-head {
   display: flex;
@@ -977,15 +977,16 @@ watch(currentProjectId, () => {
   margin-bottom: 12px;
 }
 .main-title {
-  font-size: 15px;
+  font-size: var(--fs-md);
   font-weight: 600;
+  letter-spacing: -0.005em;
   color: var(--app-text);
 }
 .expand-icon {
-  font-size: 14px;
+  font-size: var(--fs-md);
   color: var(--app-text-muted);
   cursor: pointer; /* caret 单击展开/折叠（与整行选中分离） */
-  transition: transform 0.18s ease;
+  transition: transform 0.18s var(--app-ease);
 }
 .expand-icon.expanded {
   transform: rotate(90deg);
@@ -995,15 +996,18 @@ watch(currentProjectId, () => {
   width: 14px;
 }
 .group-icon {
-  font-size: 16px;
+  font-size: var(--fs-lg);
   color: var(--app-primary);
 }
+/* 主列表区计数徽标（侧栏计数走全局 .side-cnt） */
 .group-count {
   background: var(--app-primary);
-  color: #fff;
+  color: var(--app-text-inverse);
   border-radius: var(--app-radius-sm);
   padding: 1px 10px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
   font-weight: 500;
   min-width: 24px;
   text-align: center;
@@ -1035,7 +1039,7 @@ watch(currentProjectId, () => {
   padding: 8px 0;
 }
 .har-preview-count {
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--app-text-muted);
 }
 .import-result {
@@ -1047,7 +1051,7 @@ watch(currentProjectId, () => {
   background: var(--app-warn-bg);
   color: var(--app-warn-text);
   border-radius: var(--app-radius-sm);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   max-height: 160px;
   overflow: auto;
 }
@@ -1056,7 +1060,7 @@ watch(currentProjectId, () => {
   margin-bottom: 4px;
 }
 .skipped-item {
-  line-height: 1.6;
+  line-height: var(--lh-sm);
 }
 .empty-actions {
   display: flex;
@@ -1067,7 +1071,7 @@ watch(currentProjectId, () => {
 .drag-handle {
   cursor: grab;
   color: var(--app-text-muted);
-  font-size: 16px;
+  font-size: var(--fs-lg);
 }
 .drag-handle:active {
   cursor: grabbing;
@@ -1075,6 +1079,11 @@ watch(currentProjectId, () => {
 .sortable-ghost {
   opacity: 0.4;
   background: var(--app-active) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .expand-icon {
+    transition: none;
+  }
 }
 </style>
 <!-- group-manage-dialog 全局样式已收敛至 style.css（原与 CaseList 逐字符重复，两处漂移风险） -->

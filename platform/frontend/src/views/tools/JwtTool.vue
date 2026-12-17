@@ -88,15 +88,15 @@ const timeClaims = computed(() => {
 <style scoped>
 .mono-input :deep(.el-textarea__inner) {
   font-family: var(--app-font-mono, Consolas, monospace);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
 }
 .jwt-error { margin-top: 10px; }
 .jwt-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 14px;
-  margin-top: 12px;
+  gap: var(--sp-4);
+  margin-top: var(--sp-3);
 }
 @media (max-width: 860px) {
   .jwt-grid { grid-template-columns: 1fr; }
@@ -106,27 +106,28 @@ const timeClaims = computed(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-text);
   margin-bottom: 6px;
 }
 .mono-pre {
   margin: 0;
-  padding: 10px 12px;
+  padding: 10px var(--sp-3);
   border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-sm);
-  background: var(--app-bg);
-  font-size: 12px;
+  border-radius: var(--app-radius);
+  background: var(--app-canvas-bg);
+  font-size: var(--fs-sm);
   font-family: var(--app-font-mono, Consolas, monospace);
-  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-sm);
   max-height: 260px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;
 }
 .claims-card {
-  margin-top: 14px;
+  margin-top: var(--sp-4);
 }
-.mono { font-family: var(--app-font-mono, Consolas, monospace); }
+.mono { font-family: var(--app-font-mono, Consolas, monospace); font-variant-numeric: tabular-nums; }
 </style>

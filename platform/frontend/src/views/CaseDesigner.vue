@@ -785,7 +785,7 @@ watch(() => store.currentProjectId, async (pid) => {
 <style scoped>
 .designer {
   display: flex;
-  gap: 12px;
+  gap: var(--sp-3);
   height: calc(100vh - 100px);
 }
 /* 加载失败块：根容器是横向 flex，独占一行撑满宽（否则被压成窄条） */
@@ -803,13 +803,14 @@ watch(() => store.currentProjectId, async (pid) => {
   flex-direction: column;
   overflow: hidden;
 }
+/* 面板头：--fs-sm/600 条，底部发丝线 */
 .panel-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
+  gap: var(--sp-2);
+  padding: 10px 14px;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   border-bottom: 1px solid var(--app-border);
 }
 .title-text {
@@ -817,16 +818,16 @@ watch(() => store.currentProjectId, async (pid) => {
 }
 /* 项目切换器与搜索框同宽成对出现 */
 .panel-project {
-  margin: 8px 10px 0;
+  margin: var(--sp-2) 10px 0;
   width: calc(100% - 20px);
 }
 .panel-search {
-  margin: 8px 10px 0;
+  margin: var(--sp-2) 10px 0;
 }
 .api-list {
   flex: 1;
   overflow: auto;
-  padding: 8px;
+  padding: var(--sp-2);
 }
 .group-block {
   margin-bottom: 4px;
@@ -841,7 +842,7 @@ watch(() => store.currentProjectId, async (pid) => {
   cursor: pointer;
   user-select: none;
   border-radius: var(--app-radius-sm);
-  transition: background 0.15s;
+  transition: background 0.15s var(--app-ease);
   /* 语义化 button：清除浏览器默认外观 */
   appearance: none;
   font: inherit;
@@ -867,10 +868,10 @@ watch(() => store.currentProjectId, async (pid) => {
   border-bottom: 1px solid var(--app-border);
 }
 .expand-icon {
-  font-size: 14px;
+  font-size: var(--fs-md);
   color: var(--app-text-muted);
   flex-shrink: 0;
-  transition: transform 0.18s ease;
+  transition: transform 0.18s var(--app-ease);
 }
 .expand-icon.expanded {
   transform: rotate(90deg);
@@ -880,7 +881,7 @@ watch(() => store.currentProjectId, async (pid) => {
   flex-shrink: 0;
 }
 .group-name {
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--app-text);
   flex: 1;
   overflow: hidden;
@@ -888,7 +889,7 @@ watch(() => store.currentProjectId, async (pid) => {
   white-space: nowrap;
 }
 .group-count {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   color: var(--app-text-faint);
   flex-shrink: 0;
@@ -896,9 +897,9 @@ watch(() => store.currentProjectId, async (pid) => {
 .api-item {
   display: block;
   width: 100%;
-  padding: 8px 14px;
+  padding: var(--sp-2) 14px;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.15s var(--app-ease), border-color 0.15s var(--app-ease);
   border-left: 2px solid transparent;
   /* 语义化 button：清除浏览器默认外观 */
   appearance: none;
@@ -919,16 +920,19 @@ watch(() => store.currentProjectId, async (pid) => {
   outline-offset: -2px;
 }
 .api-item-name {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 500;
 }
+/* 接口路径：等宽 + 制表数字，对齐读数 */
 .api-item-path {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--app-text-muted);
   margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-family: var(--app-font-mono, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
 }
 /* 非本项目接口的项目徽标（api-item-name 内） */
 .cross-badge {
@@ -939,7 +943,7 @@ watch(() => store.currentProjectId, async (pid) => {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-2);
   min-width: 0;
 }
 /* 画布本体层：顶栏之外的部分（画布 + 浮动工具条 + 快捷键提示）。
@@ -950,19 +954,20 @@ watch(() => store.currentProjectId, async (pid) => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-2);
   position: relative; /* 浮动工具条定位基准 */
 }
-/* 画布浮动工具条：贴画布右上角（自动布局/连线/拆分），顶栏因此只留主流程四件 */
+/* 画布浮动工具条：贴画布右上角（自动布局/连线/拆分），顶栏因此只留主流程四件。
+   浮在画布之上，是唯一保留轻投影的面板 */
 .canvas-float-bar {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  top: var(--sp-3);
+  right: var(--sp-3);
   z-index: 6; /* 画布内容之上；低于节点配置抽屉/弹窗 */
   display: flex;
   gap: 2px;
   padding: 3px;
-  background: var(--app-card-solid);
+  background: var(--app-card);
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-md);
   box-shadow: var(--app-shadow-sm);
@@ -978,7 +983,7 @@ watch(() => store.currentProjectId, async (pid) => {
   color: var(--app-text-muted);
   border-radius: var(--app-radius-sm);
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--fs-md);
 }
 .float-btn:hover {
   background: color-mix(in srgb, var(--app-primary) 12%, transparent);
@@ -1006,22 +1011,26 @@ watch(() => store.currentProjectId, async (pid) => {
 @media (prefers-reduced-motion: reduce) {
   .float-btn .spin { animation: none; }
 }
+/* 画布工具栏：40px 条带，实底 + 底部发丝线，标签 --fs-sm */
 .canvas-toolbar {
   display: flex;
   flex-wrap: wrap; /* 平板窄视口：左右两组换行而非溢出裁剪 */
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
+  min-height: 40px;
   background: var(--app-card);
   border: 1px solid var(--app-border);
+  border-bottom-color: var(--app-border);
   border-radius: var(--app-radius);
-  padding: 10px 14px;
+  padding: 6px 14px;
+  font-size: var(--fs-sm);
 }
 .toolbar-left {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: var(--sp-3);
 }
 /* 允许收缩（覆盖模板内联 260px 的刚性），窄屏降至 min-width */
 .toolbar-left :deep(.el-input) {
@@ -1048,7 +1057,7 @@ watch(() => store.currentProjectId, async (pid) => {
   color: inherit;
 }
 .dirty-tip {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 /* 保存按钮未保存标记：呼吸圆点 + 轻微描边强调，保存完成即消失 */
@@ -1057,7 +1066,7 @@ watch(() => store.currentProjectId, async (pid) => {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--app-card);
   margin-left: 6px;
   animation: dirty-pulse 1.2s ease-in-out infinite;
 }
@@ -1070,6 +1079,11 @@ watch(() => store.currentProjectId, async (pid) => {
 }
 @media (prefers-reduced-motion: reduce) {
   .dirty-dot { animation: none; opacity: 1; }
+  .group-header,
+  .api-item,
+  .expand-icon {
+    transition: none;
+  }
 }
 :deep(.canvas-wrap .dag-canvas) {
   flex: 1;
@@ -1077,31 +1091,31 @@ watch(() => store.currentProjectId, async (pid) => {
 }
 /* ===== 拆分确认弹窗 ===== */
 .split-tip {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
-  line-height: 1.6;
+  line-height: var(--lh-sm);
   margin-bottom: 10px;
 }
 .split-nodes {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-3);
 }
 .split-vars {
   margin-top: 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-2);
   max-height: 200px;
   overflow-y: auto;
 }
 .split-var-row {
   display: flex;
   align-items: baseline;
-  gap: 8px;
-  font-size: 12px;
-  line-height: 1.5;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
 }
 .split-var-row .el-tag {
   flex-shrink: 0;

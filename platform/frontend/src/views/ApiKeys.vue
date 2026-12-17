@@ -213,15 +213,17 @@ onMounted(async () => {
   margin-bottom: 12px;
 }
 .usage-tip code {
-  background: var(--el-fill-color-light);
+  background: var(--app-hover);
   padding: 1px 6px;
-  border-radius: 3px;
+  border-radius: var(--app-radius-xs, 4px);
+  font-family: var(--app-font-mono);
 }
 .dim {
-  color: var(--el-text-color-placeholder);
+  color: var(--app-text-faint);
 }
 .mono {
-  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .once-tip {
   margin-bottom: 12px;
@@ -231,32 +233,33 @@ onMounted(async () => {
   align-items: center;
   gap: 10px;
   padding: 12px;
-  background: var(--el-fill-color-light);
-  border-radius: 6px;
+  background: var(--app-hover);
+  border-radius: var(--app-radius);
   word-break: break-all;
 }
 .key-box code {
   flex: 1;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .curl-example {
   margin-top: 12px;
 }
 .curl-title {
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--fs-base);
+  color: var(--app-text-muted);
   margin-bottom: 6px;
 }
 .curl-example pre {
   margin: 0;
   padding: 10px;
-  background: var(--el-fill-color-darker);
-  color: var(--el-color-success);
-  border-radius: 6px;
-  font-size: 12px;
-  line-height: 1.6;
+  background: var(--app-hover);
+  color: var(--app-success);
+  border-radius: var(--app-radius);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-md);
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-all;
+  font-family: var(--app-font-mono);
 }
 </style>

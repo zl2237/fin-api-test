@@ -337,42 +337,44 @@ function openGuide() {
 .home-page {
   max-width: 1080px;
   margin: 0 auto;
-  padding: 20px 24px 40px;
+  padding: var(--sp-4) var(--sp-5);
+  background: var(--app-bg);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--sp-4);
 }
-.empty-project { border-radius: var(--app-radius-lg); }
+.empty-project { border-radius: var(--app-radius); }
 
-/* ===== 欢迎条：实底面板 + 左侧主色状态轨（工程面板语言，去渐变） ===== */
+/* ===== 欢迎条：实底面板 + 左侧主色状态轨（页面唯一焦点，无阴影靠左轨给分量） ===== */
 .welcome {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
-  padding: 22px 28px;
-  border-radius: var(--app-radius-lg);
-  background: var(--app-card-solid);
+  gap: var(--sp-6);
+  padding: var(--sp-5) var(--sp-6);
+  border-radius: var(--app-radius);
+  background: var(--app-card);
   border: 1px solid var(--app-border);
   border-left: 3px solid var(--app-primary);
-  box-shadow: var(--app-shadow-sm);
-  min-height: 96px;
   overflow: hidden;
 }
 .welcome-text { min-width: 0; }
 .welcome-title {
-  font-size: 22px;
-  font-weight: 700;
+  font-size: var(--fs-2xl);
+  line-height: var(--lh-2xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--app-text);
-  margin: 0 0 8px;
+  margin: 0 0 var(--sp-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.welcome-project { font-size: 15px; font-weight: 500; color: var(--app-text-muted); }
+.welcome-project { font-size: var(--fs-md); font-weight: 500; color: var(--app-text-muted); }
 .welcome-sub {
-  font-size: 13px;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
   color: var(--app-text-muted);
   margin: 0;
   display: flex;
@@ -381,12 +383,27 @@ function openGuide() {
   flex-wrap: wrap;
 }
 .welcome-art { flex-shrink: 0; width: 150px; height: 100px; }
+/* 上次执行状态徽标（Welcome 副标题内；is-* 状态类由模板绑定） */
+.last-status {
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 500;
+  padding: 0 6px;
+  border-radius: var(--app-radius-sm);
+  color: var(--app-text-muted);
+  background: var(--app-chip-bg);
+}
+.last-status.is-success { color: var(--app-success-text); background: var(--app-success-bg); }
+.last-status.is-failed,
+.last-status.is-interrupted { color: var(--app-danger-text); background: var(--app-danger-bg); }
+.last-status.is-queued,
+.last-status.is-running { color: var(--app-warn-text); background: var(--app-warn-bg); }
 .dag-node {
-  fill: color-mix(in srgb, var(--app-primary) 8%, var(--app-card-solid));
+  fill: color-mix(in srgb, var(--app-primary) 8%, var(--app-card));
   stroke: var(--app-primary);
   stroke-width: 1.4;
 }
-.dag-node-main { fill: color-mix(in srgb, var(--app-primary) 16%, var(--app-card-solid)); }
+.dag-node-main { fill: color-mix(in srgb, var(--app-primary) 16%, var(--app-card)); }
 .dag-edge {
   stroke: var(--app-primary);
   stroke-width: 1.4;
@@ -397,47 +414,46 @@ function openGuide() {
 .dag-badge { fill: var(--app-success); opacity: 0.18; }
 .dag-check { stroke: var(--app-success); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; fill: none; }
 
-/* ===== 统计行：台账条（单一面板 + 列间发丝线，替代 4 张等分卡片的仪表盘套路） ===== */
+/* ===== 统计行：台账条（单一面板 + 列间发丝线，无卡片盒子，Linear 式密度） ===== */
 .stats {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  background: var(--app-card-solid);
-  border: 1px solid var(--app-border);
-  border-radius: var(--app-radius);
 }
 .stat {
-  padding: 16px 20px;
-  min-height: 72px;
+  padding: var(--sp-3) var(--sp-5);
+  min-height: 60px;
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 2px;
   cursor: pointer;
-  /* 按压回弹（微交互提示词 1）：按下轻缩放、松手弹性回位（reduce motion 由系统过渡关闭兜底） */
-  transition: background 0.15s, transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-.stat:active {
-  transform: scale(0.97);
-}
-/* 台账列分隔：发丝线，首列无 */
-.stat + .stat {
-  border-left: 1px solid var(--app-border);
+  border-radius: var(--app-radius-sm);
+  transition: background-color 0.15s var(--app-ease);
 }
 .stat:hover {
   background: var(--app-hover);
 }
+.stat + .stat {
+  border-left: 1px solid var(--app-border);
+}
 .stat b {
-  font-size: 22px;
-  font-weight: 700;
+  font-size: var(--fs-2xl);
+  line-height: var(--lh-2xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--app-text);
   /* 机器数据 mono 身份：计数/百分比用等宽表格数字 */
   font-family: var(--app-font-mono);
   font-variant-numeric: tabular-nums;
-  line-height: 1.2;
 }
 .stat b.is-pass { color: var(--app-success-text); }
-.stat span { font-size: 12px; color: var(--app-text-muted); }
-/* .stat / .deck-card / .exec-row 为语义化 <button>：清除浏览器默认按钮外观，保持台账条视觉 */
+.stat span {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  letter-spacing: 0.02em;
+  color: var(--app-text-muted);
+}
+/* .stat / .deck-card / .exec-row 为语义化 <button>：清除浏览器默认按钮外观 */
 .stat,
 .deck-card,
 .exec-row {
@@ -449,10 +465,6 @@ function openGuide() {
   border: none;
   width: 100%;
 }
-/* .stat + .stat 列分隔线（button 无 border 时重绘） */
-.stat + .stat {
-  border-left: 1px solid var(--app-border);
-}
 /* 键盘焦点可见（规范：focus-visible 焦点环） */
 .stat:focus-visible,
 .deck-card:focus-visible,
@@ -462,20 +474,16 @@ function openGuide() {
 }
 
 /* ===== 主区两栏 =====
-   两栏等高（grid 默认 stretch，不再 align-items:start）：
-   左栏「最近执行」用堆叠卡+更早列表吃满高度，右栏指南面板吸掉余量，
-   避免 deck 改紧凑后左下角留白 */
+   两栏等高（grid 默认 stretch） */
 .workbench {
   display: grid;
   grid-template-columns: 1.65fr 1fr;
-  gap: 12px;
+  gap: var(--sp-3);
   align-items: stretch;
 }
+/* 面板走全局 .panel 基准（实底 + 发丝线 + 无阴影），此处只补布局 */
 .panel {
-  background: var(--app-card-solid);
-  border: 1px solid var(--app-border);
-  border-radius: var(--app-radius);
-  padding: 14px 16px;
+  padding: var(--sp-3) var(--sp-4);
   min-width: 0; /* grid item：防行内长内容（环境名等）把列宽撑破 */
   display: flex;
   flex-direction: column;
@@ -484,16 +492,21 @@ function openGuide() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
   min-height: 28px;
 }
-.panel-head h3 { font-size: 14px; font-weight: 600; color: var(--app-text); margin: 0; }
+.panel-head h3 {
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+  color: var(--app-text);
+  margin: 0;
+}
 .panel-tools { display: flex; align-items: center; gap: 2px; }
 .go-icon { margin-left: 2px; }
 
-/* ===== 最近执行：卡片堆叠（微交互提示词 11）=====
-   顶层完整卡片，第 2/3 层缩放下移露边（透明度递减）；
-   容器固定高度 = 42px 卡片 + 两层各 10px 露边 */
+/* ===== 最近执行：卡片堆叠 =====
+   顶层完整卡片，第 2/3 层缩放下移露边（透明度递减） */
 .exec-deck {
   position: relative;
   height: 62px;
@@ -511,16 +524,12 @@ function openGuide() {
   padding: 0 10px;
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-sm);
-  background: var(--app-card-solid);
-  box-shadow: var(--app-shadow-sm);
+  background: var(--app-card);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
 }
-/* 卡面状态识别：左侧 4px 色条 + 状态色底（通过绿 / 失败红 / 进行中琥珀（排队中·执行中）/
-   已中断灰底红条 / 终止灰）。
-   同名用例批量执行时（名字状态全同）翻牌也能一眼分辨；
-   底色浓度须 ≥10%（5% 掺白后 rgb≈249,252,250 肉眼即纯白，不可辨）；
-   色条用 ::before 而非 border/box-shadow，避免与 hover/arrived 的边框、阴影声明互相覆盖 */
+/* 卡面状态识别：左侧 4px 色条 + 状态色底。色条用 ::before 而非 border/box-shadow */
 .deck-card::before {
   content: '';
   position: absolute;
@@ -533,76 +542,78 @@ function openGuide() {
 }
 .deck-card.is-success {
   border-color: color-mix(in srgb, var(--app-success) 45%, var(--app-border));
-  background: color-mix(in srgb, var(--app-success) 12%, var(--app-card-solid));
+  background: color-mix(in srgb, var(--app-success) 12%, var(--app-card));
 }
 .deck-card.is-success::before { background: var(--app-success); }
 .deck-card.is-failed {
   border-color: color-mix(in srgb, var(--app-danger) 45%, var(--app-border));
-  background: color-mix(in srgb, var(--app-danger) 12%, var(--app-card-solid));
+  background: color-mix(in srgb, var(--app-danger) 12%, var(--app-card));
 }
 .deck-card.is-failed::before { background: var(--app-danger); }
-/* 进行中：排队中与执行中同一副琥珀面孔（都还活着、会自己往下走） */
 .deck-card.is-queued,
 .deck-card.is-running {
   border-color: color-mix(in srgb, var(--app-warn-accent) 60%, var(--app-border));
-  background: color-mix(in srgb, var(--app-warn-accent) 16%, var(--app-card-solid));
+  background: color-mix(in srgb, var(--app-warn-accent) 16%, var(--app-card));
 }
 .deck-card.is-queued::before,
 .deck-card.is-running::before { background: var(--app-warn-accent); }
-/* 已中断（进程重启/停机打断）：同属未通过，但须与失败卡区分——卡面没有状态文字，
-   颜色是唯一的状态信号。灰底取「被外力停下」之意（同已终止），红条红字保留「未通过」 */
+/* 已中断：灰底取「被外力停下」之意，红条红字保留「未通过」 */
 .deck-card.is-interrupted {
   border-color: color-mix(in srgb, var(--app-danger) 45%, var(--app-border));
-  background: color-mix(in srgb, var(--app-text-faint) 10%, var(--app-card-solid));
+  background: color-mix(in srgb, var(--app-text-faint) 10%, var(--app-card));
 }
 .deck-card.is-interrupted::before { background: var(--app-danger); }
 .deck-card.is-terminated {
   border-color: color-mix(in srgb, var(--app-text-faint) 45%, var(--app-border));
-  background: color-mix(in srgb, var(--app-text-faint) 8%, var(--app-card-solid));
+  background: color-mix(in srgb, var(--app-text-faint) 8%, var(--app-card));
 }
 .deck-card.is-terminated::before { background: var(--app-text-faint); }
 .deck-card:hover { border-color: color-mix(in srgb, var(--app-primary) 40%, var(--app-border)); }
 .deck-depth-1 { transform: translateY(10px) scale(0.97); opacity: 0.8; }
 .deck-depth-2 { transform: translateY(20px) scale(0.94); opacity: 0.6; }
-/* TransitionGroup FLIP：点下层卡片换位时平滑滑到新层位（弹性收尾） */
+/* TransitionGroup FLIP：点下层卡片换位时平滑滑到新层位（≤200ms，统一缓动） */
 .deck-move {
-  transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.3s ease;
+  transition: transform 0.18s var(--app-ease), opacity 0.15s var(--app-ease);
 }
-/* 翻到顶层的到达高亮：主色描边先亮后淡（900ms），内容雷同也能看出置顶成功 */
+/* 翻到顶层的到达高亮：主色描边（900ms 内由 JS 摘除 deck-arrived） */
 .deck-card.deck-arrived {
   border-color: var(--app-primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-primary) 22%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .deck-move { transition: none; }
-  .deck-card.deck-arrived { border-color: var(--app-primary); box-shadow: none; }
+  .stat { transition: none; }
+  .exec-row { transition: none; }
+  .quick-row { transition: none; }
 }
 
-/* ===== 更早的执行：堆叠第 4 层起的紧凑行 ===== */
+/* ===== 更早的执行：堆叠第 4 层起的紧凑行（发丝线分隔） ===== */
 .earlier-head {
-  margin-top: 12px;
+  margin-top: var(--sp-3);
   padding-top: 10px;
-  border-top: 1px dashed var(--app-border);
-  font-size: 12px;
+  border-top: 1px solid var(--app-border);
+  font-size: var(--fs-xs);
   color: var(--app-text-faint);
   flex-shrink: 0;
 }
 .earlier-list {
-  flex: 1; /* 吃满面板剩余高度；行少时余白留在面板内（有边框不显空） */
+  flex: 1;
   min-height: 0;
   overflow: auto;
-  margin-top: 4px;
+  margin-top: var(--sp-1);
 }
 .exec-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 36px;
-  padding: 0 8px;
-  border-radius: var(--app-radius-sm);
+  min-height: 36px;
+  padding: 0 var(--sp-2);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  border-bottom: 1px solid var(--app-border);
+  transition: background-color 0.15s var(--app-ease);
 }
+.exec-row:last-child { border-bottom: none; }
 .exec-row:hover { background: var(--app-hover); }
 .exec-dot {
   width: 8px;
@@ -620,7 +631,7 @@ function openGuide() {
 .exec-dot.is-queued,
 .exec-dot.is-running { background: transparent; }
 .exec-dot.is-queued .el-icon,
-.exec-dot.is-running .el-icon { font-size: 13px; color: var(--app-warn-text); }
+.exec-dot.is-running .el-icon { font-size: var(--fs-base); color: var(--app-warn-text); }
 .exec-name {
   flex: 1;
   min-width: 0;
@@ -631,28 +642,50 @@ function openGuide() {
 }
 .exec-env {
   flex-shrink: 0;
-  max-width: 150px; /* 环境名过长截断，防把行/卡片撑宽 */
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
   border: 1px solid var(--app-border);
-  border-radius: 5px;
+  border-radius: var(--app-radius-sm);
   padding: 1px 6px;
 }
-.exec-summary { flex-shrink: 0; font-size: 12px; color: var(--app-text-muted); font-variant-numeric: tabular-nums; }
+.exec-summary {
+  flex-shrink: 0;
+  font-size: var(--fs-sm);
+  color: var(--app-text-muted);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
+}
 .exec-summary.is-failed,
 .exec-summary.is-interrupted { color: var(--app-danger-text); }
 .exec-summary.is-success { color: var(--app-success-text); }
-.exec-time { flex-shrink: 0; min-width: 64px; text-align: right; font-size: 12px; color: var(--app-text-faint); }
-/* 执行编号：每条记录唯一，是同名用例数据里唯一必变的辨识位（行尾右对齐，等宽数字对齐） */
-.exec-id { flex-shrink: 0; min-width: 34px; text-align: right; font-size: 11.5px; color: var(--app-text-muted); font-variant-numeric: tabular-nums; }
+.exec-time {
+  flex-shrink: 0;
+  min-width: 64px;
+  text-align: right;
+  font-size: var(--fs-sm);
+  color: var(--app-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+/* 执行编号：等宽数字右对齐 */
+.exec-id {
+  flex-shrink: 0;
+  min-width: 34px;
+  text-align: right;
+  font-size: var(--fs-sm);
+  color: var(--app-text-muted);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
+}
 
-/* 右栏：min-width:0 斩断 grid min-content 传播（快速执行里的超长用例名 nowrap 不再撑爆列宽）；
-   指南面板吸掉与左栏的等高差量（快捷键区锚到底部，链接区在顶部） */
-.side-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+/* 右栏：min-width:0 斩断 grid min-content 传播；指南面板吸掉等高差量 */
+.side-col { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .side-col .panel { width: 100%; }
+/* 快速执行：页面唯一主操作面板，左侧主色轨给分量（不靠阴影） */
+.side-col .panel:not(.guide-panel) { border-left: 3px solid var(--app-primary); }
 .side-col .guide-panel { flex: 1; }
 .guide-panel .guide-kbd { margin-top: auto; padding-top: 10px; }
 .quick-list { list-style: none; margin: 0; padding: 0; min-width: 0; }
@@ -660,46 +693,45 @@ function openGuide() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  height: 38px;
+  gap: var(--sp-2);
+  min-height: 36px;
   padding: 0 10px;
-  border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-sm);
-  margin-bottom: 6px;
+  border-bottom: 1px solid var(--app-border);
   min-width: 0;
-  transition: border-color 0.15s;
+  transition: background-color 0.15s var(--app-ease);
 }
-.quick-row:hover { border-color: color-mix(in srgb, var(--app-primary) 40%, var(--app-border)); }
+.quick-row:last-child { border-bottom: none; }
+.quick-row:hover { background: var(--app-hover); }
 .quick-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--app-text);
 }
-.quick-empty { font-size: 13px; color: var(--app-text-muted); padding: 8px 0; }
+.quick-empty { font-size: var(--fs-base); color: var(--app-text-muted); padding: var(--sp-2) 0; }
 
 /* 指南面板 */
 .guide-links { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .guide-kbd {
-  margin-top: 10px;
+  margin-top: var(--sp-3);
   padding-top: 10px;
-  border-top: 1px dashed var(--app-border);
+  border-top: 1px solid var(--app-border);
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 kbd {
   font-family: var(--app-font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   background: var(--app-bg);
   border: 1px solid var(--app-border);
   border-bottom-width: 2px;
-  border-radius: 5px;
+  border-radius: var(--app-radius-sm);
   padding: 0 5px;
   color: var(--app-text);
 }
@@ -710,6 +742,7 @@ kbd {
 @media (max-width: 960px) {
   .workbench { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, 1fr); }
+  .stat:nth-child(odd) { border-left: none; }
   .welcome-art { display: none; }
 }
 </style>

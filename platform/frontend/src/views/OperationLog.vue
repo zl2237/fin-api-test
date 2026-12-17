@@ -127,7 +127,7 @@
       <el-form label-width="100px">
         <el-form-item label="保留天数">
           <el-input-number v-model="cleanupDays" :min="1" :max="365" />
-          <span style="margin-left: 8px; color: var(--app-text-muted); font-size: 12px">天前的日志将被删除</span>
+          <span style="margin-left: 8px; color: var(--app-text-muted); font-size: var(--fs-sm)">天前的日志将被删除</span>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -302,12 +302,14 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   margin-bottom: 12px;
 }
 .detail-time {
   color: var(--app-text-muted);
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 /* 详情文本区：复制 icon 悬停右上角，点击即复制所见内容 */
 .detail-pre-wrap {
@@ -318,7 +320,7 @@ onMounted(() => {
   top: 18px;
   right: 14px;
   z-index: 1;
-  background: var(--el-fill-color-light);
+  background: var(--app-hover);
   border-radius: var(--app-radius-xs, 4px);
 }
 .detail-text {
@@ -326,21 +328,25 @@ onMounted(() => {
   padding: 12px;
   max-height: 320px;
   overflow: auto;
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: var(--fs-base);
+  line-height: var(--lh-lg);
   white-space: pre-wrap;
   word-break: break-all;
-  background: var(--el-fill-color-light);
-  border-radius: 8px;
+  background: var(--app-hover);
+  border-radius: var(--app-radius);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .table-tip {
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
+/* 表格容器：实底 + 边框，无阴影 */
 .table-card {
   background: var(--app-card);
-  border-radius: var(--app-radius-lg);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
 }
 .pagination-wrap {
   display: flex;

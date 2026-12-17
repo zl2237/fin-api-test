@@ -93,49 +93,56 @@ const dateRows = computed(() => {
 </script>
 
 <style scoped>
+/* 当前时间条：唯一的强调面板，浅色 4% / 深色 10% 主色底 */
 .now-row {
   display: flex;
   align-items: flex-end;
-  gap: 28px;
+  gap: var(--sp-5);
   flex-wrap: wrap;
-  padding: 12px 16px;
-  margin-bottom: 14px;
+  padding: var(--sp-3) 16px;
+  margin-bottom: var(--sp-4);
   border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-sm);
+  border-radius: var(--app-radius);
   background: color-mix(in srgb, var(--app-primary) 4%, var(--app-card));
+}
+:global(html.dark) .now-row {
+  background: color-mix(in srgb, var(--app-primary) 10%, var(--app-card));
 }
 .now-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .now-label {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 .now-value {
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--app-text);
   font-weight: 600;
 }
 .mono {
   font-family: var(--app-font-mono, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
 }
 .two-col {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-  gap: 14px;
+  gap: var(--sp-4);
 }
 .col-card {
   padding: 14px 16px;
   border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-sm);
+  border-radius: var(--app-radius);
 }
 .col-title {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-text);
   margin-bottom: 10px;
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--app-border);
 }
 .unit-tip {
   margin-top: 10px;
@@ -143,23 +150,24 @@ const dateRows = computed(() => {
 .out-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   margin-top: 10px;
 }
 .out-label {
   flex-shrink: 0;
   width: 76px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 .out-value {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--app-text);
   word-break: break-all;
 }
 .mono-input :deep(.el-input__inner) {
   font-family: var(--app-font-mono, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
 }
 </style>

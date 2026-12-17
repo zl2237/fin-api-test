@@ -40,7 +40,7 @@ const router = useRouter()
 
 <style scoped>
 .toolbox {
-  padding: 16px;
+  padding: var(--sp-4);
   height: 100%;
   overflow: auto;
   background: var(--app-bg);
@@ -48,6 +48,17 @@ const router = useRouter()
 .main-card {
   max-width: 1100px;
   margin: 0 auto;
+  background: var(--app-card);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  box-shadow: none;
+}
+.main-card :deep(.el-card__header) {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--app-border);
+}
+.main-card :deep(.el-card__body) {
+  padding: var(--sp-4);
 }
 .card-head {
   display: flex;
@@ -56,32 +67,35 @@ const router = useRouter()
   flex-wrap: wrap;
 }
 .card-head .title {
-  font-size: 15px;
+  font-size: var(--fs-md);
   font-weight: 600;
+  letter-spacing: -0.005em;
   color: var(--app-text);
 }
 .tool-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--sp-3);
 }
 .tool-card {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--sp-3);
   padding: 14px 16px;
+  background: var(--app-card);
   border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-sm);
+  border-radius: var(--app-radius);
   cursor: pointer;
-  transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+  transition: border-color 0.18s var(--app-ease), background 0.18s var(--app-ease);
 }
 .tool-card:hover,
 .tool-card:focus-visible {
-  border-color: var(--app-primary);
-  background: color-mix(in srgb, var(--app-primary) 4%, transparent);
+  border-color: var(--app-border-strong);
+  background: var(--app-hover);
   outline: none;
 }
 .tool-card:focus-visible {
+  border-color: var(--app-primary);
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--app-primary) 45%, transparent);
 }
 .tool-icon {
@@ -89,26 +103,29 @@ const router = useRouter()
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
+  width: 36px;
+  height: 36px;
   border-radius: var(--app-radius-sm);
   color: var(--app-primary);
   background: color-mix(in srgb, var(--app-primary) 10%, transparent);
+}
+.tool-icon :deep(.el-icon) {
+  font-size: 20px;
 }
 .tool-main {
   flex: 1;
   min-width: 0;
 }
 .tool-name {
-  font-size: 14px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-text);
 }
 .tool-desc {
-  margin-top: 3px;
-  font-size: 12px;
+  margin-top: 2px;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
   color: var(--app-text-muted);
-  line-height: 1.5;
   /* 两行截断：长描述不撑爆卡片 */
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -118,7 +135,7 @@ const router = useRouter()
 .tool-arrow {
   flex-shrink: 0;
   color: var(--app-text-faint);
-  transition: transform 0.18s ease, color 0.18s ease;
+  transition: transform 0.18s var(--app-ease), color 0.18s var(--app-ease);
 }
 .tool-card:hover .tool-arrow {
   transform: translateX(3px);

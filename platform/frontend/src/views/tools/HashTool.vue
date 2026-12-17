@@ -66,25 +66,26 @@ watch(text, (v) => {
 <style scoped>
 .mono-input :deep(.el-textarea__inner) {
   font-family: var(--app-font-mono, Consolas, monospace);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
 }
 .hash-toolbar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--sp-4);
+  font-size: var(--fs-sm);
   margin: 10px 0 4px;
 }
 .sha-warn {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--app-warn-text);
 }
 .out-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 0;
-  border-bottom: 1px dashed var(--app-border);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--app-border);
 }
 .out-row:last-child { border-bottom: none; }
 .algo-tag {
@@ -96,10 +97,13 @@ watch(text, (v) => {
 .out-value {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text);
   word-break: break-all;
 }
 .out-value.is-empty { color: var(--app-text-faint); }
-.mono { font-family: var(--app-font-mono, Consolas, monospace); }
+.mono {
+  font-family: var(--app-font-mono, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
+}
 </style>

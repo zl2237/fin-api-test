@@ -784,10 +784,12 @@ onMounted(() => {
   display: flex;
   gap: 16px;
 }
+/* 侧栏：与全局 .group-side 同宽（224px）、同口径（实底 + 边框，无阴影） */
 .file-sidebar {
-  width: 220px;
+  width: 224px;
   flex-shrink: 0;
   background: var(--app-card);
+  border: 1px solid var(--app-border);
   border-radius: var(--app-radius);
   padding: 12px;
   overflow-y: auto;
@@ -806,7 +808,7 @@ onMounted(() => {
   align-items: center;
 }
 .sidebar-title {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--app-text-muted);
 }
@@ -824,7 +826,9 @@ onMounted(() => {
   white-space: nowrap;
 }
 .tree-node-count {
-  font-size: 11px;
+  font-size: var(--fs-xs);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--app-text-muted);
   background: var(--app-chip-bg);
   border-radius: var(--app-radius-sm);
@@ -841,22 +845,24 @@ onMounted(() => {
   display: inline-flex;
 }
 .tree-node-actions .el-icon {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   cursor: pointer;
   color: var(--app-text-muted);
 }
 .tree-node-actions .el-icon:hover {
   color: var(--app-primary);
 }
+/* 快捷筛选行：与全局 .side-node 同口径（圆角、hover、active 加粗） */
 .quick-filter {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
-  border-radius: 4px;
+  border-radius: var(--app-radius-sm);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--app-text);
+  transition: background-color 0.15s var(--app-ease);
 }
 .quick-filter:hover {
   background: var(--app-hover);
@@ -864,18 +870,23 @@ onMounted(() => {
 .quick-filter.active {
   background: var(--app-active);
   color: var(--app-primary);
+  font-weight: 600;
 }
 .quick-filter .count {
   margin-left: auto;
-  font-size: 11px;
-  color: var(--app-text-muted);
+  font-size: var(--fs-xs);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--app-text-faint);
 }
 
+/* 主列表：实底 + 边框，无阴影 */
 .file-main {
   position: relative;
   flex: 1;
   min-width: 0;
   background: var(--app-card);
+  border: 1px solid var(--app-border);
   border-radius: var(--app-radius);
   padding: 16px;
   display: flex;
@@ -898,13 +909,13 @@ onMounted(() => {
   align-items: center;
   gap: 10px;
   border-radius: var(--app-radius);
-  background: var(--app-active, rgba(64, 158, 255, 0.08));
+  background: var(--app-active);
   color: var(--app-primary);
-  font-size: 14px;
+  font-size: var(--fs-md);
   pointer-events: none;
 }
 .empty-hint {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 .pagination-wrap {
@@ -913,7 +924,7 @@ onMounted(() => {
 }
 .muted {
   color: var(--app-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .file-icon {
   margin-right: 6px;
@@ -938,13 +949,13 @@ onMounted(() => {
 }
 /* 批量删除弹窗：条件提示 + 预览结果 */
 .batch-del-tip {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
   background: var(--app-chip-bg);
   border-radius: var(--app-radius-sm);
   padding: 8px 10px;
   margin-bottom: 12px;
-  line-height: 1.6;
+  line-height: var(--lh-md);
 }
 .batch-del-preview {
   margin-top: 12px;
@@ -952,21 +963,27 @@ onMounted(() => {
   padding-top: 10px;
 }
 .batch-del-count {
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--app-text);
 }
 .batch-del-count b {
   color: var(--app-danger);
+  font-variant-numeric: tabular-nums;
 }
 .batch-del-sample {
   margin: 8px 0 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
-  line-height: 1.9;
+  line-height: var(--lh-lg);
 }
 .batch-del-sample code {
   color: var(--app-primary);
   margin-right: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .quick-filter {
+    transition: none;
+  }
 }
 </style>

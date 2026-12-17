@@ -320,20 +320,17 @@ onMounted(() => {
 :deep(.el-table tr.env-prod-row) > td:first-child {
   box-shadow: inset 3px 0 0 var(--app-env-prod);
 }
-.page {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  background: var(--app-bg);
-}
+/* 页面容器走全局 .page（实底面板 + 纵向 flex 满高），此处不再覆盖背景 */
 .table-wrap {
   flex: 1;
   overflow: auto;
   padding: 16px 20px;
 }
+/* 卡片：实底 + 边框，无阴影 */
 .card {
   background: var(--app-card);
-  border-radius: var(--app-radius-lg);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
 }
 .pagination-wrap {
   display: flex;

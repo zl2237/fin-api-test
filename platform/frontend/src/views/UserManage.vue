@@ -431,15 +431,18 @@ onMounted(load)
 </script>
 
 <style scoped>
+/* 页面容器（与全局 .page 同口径：纵向 flex 满高） */
 .user-manage {
   display: flex;
   flex-direction: column;
   gap: 12px;
   height: 100%;
 }
+/* 表格容器：实底 + 边框，无阴影（与全局 .panel 同口径） */
 .table-card {
   background: var(--app-card);
-  border-radius: var(--app-radius-lg);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
 }
 .pagination-wrap {
   display: flex;
@@ -450,7 +453,7 @@ onMounted(load)
 .edit-tip {
   margin-top: 4px;
   padding: 8px 12px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
   background: var(--app-hover);
   border-radius: var(--app-radius-sm);

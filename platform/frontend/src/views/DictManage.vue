@@ -121,7 +121,7 @@
         :rows="10"
         placeholder="order_id=订单ID&#10;bl_no=提单号&#10;container_no=集装箱号"
       />
-      <div v-if="batchPreview.count > 0" style="margin-top: 8px; font-size: 12px; color: var(--app-text-muted)">
+      <div v-if="batchPreview.count > 0" style="margin-top: 8px; font-size: var(--fs-sm); color: var(--app-text-muted)">
         已解析 {{ batchPreview.count }} 条，新增 {{ batchPreview.newCount }} 条，更新 {{ batchPreview.updateCount }} 条
       </div>
       <template #footer>
@@ -348,15 +348,12 @@ watch(() => store.currentProjectId, (n, old) => {
 </script>
 
 <style scoped>
-.page {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
+/* 页面容器走全局 .page（实底面板 + 纵向 flex 满高），此处不再覆盖 */
 .table-wrap {
   flex: 1;
   min-height: 0;
 }
+/* 表格滚动容器（底色由全局 .page 提供） */
 .card {
   height: 100%;
   overflow: auto;

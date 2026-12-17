@@ -115,24 +115,24 @@ function goBack() {
   align-items: center;
   justify-content: center;
   background: var(--app-bg);
-  padding: 24px;
+  padding: var(--sp-5);
 }
 .nf-card {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 48px 56px;
-  background: var(--app-card-solid);
+  padding: var(--sp-6) 56px;
+  background: var(--app-card);
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-lg);
-  box-shadow: var(--app-shadow-sm);
-  animation: nf-enter 0.45s cubic-bezier(0.25, 0.8, 0.25, 1) both;
+  box-shadow: none;
+  animation: nf-enter 0.18s var(--app-ease) both;
 }
 @keyframes nf-enter {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -140,23 +140,26 @@ function goBack() {
   }
 }
 .nf-illust {
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
 }
 .nf-code {
   margin: 0;
-  font-size: 34px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-size: var(--fs-3xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-family: var(--app-font-mono, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
   color: var(--app-text);
 }
 .nf-desc {
   margin: 0 0 16px;
-  font-size: 13px;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
   color: var(--app-text-muted);
 }
 .nf-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 /* SVG 取色经 CSS 类注入，深浅主题自适应（同 EmptyState 方案） */
 .nf-fill-solid {

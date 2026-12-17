@@ -877,23 +877,18 @@ watch(() => store.currentProjectId, () => {
 </script>
 
 <style scoped>
-.page {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  background: var(--app-bg);
-}
+/* 页面容器走全局 .page（实底面板 + 纵向 flex 满高），此处不再覆盖背景 */
 /* 左用例列表 + 右该用例数据集（用例维度 master-detail） */
 .case-icon {
-  font-size: 14px;
+  font-size: var(--fs-md);
   color: var(--app-text-faint);
 }
 .side-node.on .case-icon {
   color: var(--app-primary);
 }
 .expand-icon {
-  font-size: 14px;
-  transition: transform 0.18s ease;
+  font-size: var(--fs-md);
+  transition: transform 0.18s var(--app-ease);
   color: var(--app-text-muted);
   cursor: pointer;
 }
@@ -916,7 +911,7 @@ watch(() => store.currentProjectId, () => {
   overflow-x: auto;
   margin: 0 -20px;
   padding: 8px 20px;
-  background: var(--app-bg);
+  background: var(--app-card);
 }
 .ds-bar .ds-chip,
 .ds-bar .ds-add {
@@ -928,15 +923,16 @@ watch(() => store.currentProjectId, () => {
   gap: 6px;
   padding: 5px 12px;
   border: 1px solid var(--app-border);
-  border-radius: 14px;
+  border-radius: var(--app-radius);
   background: var(--app-card);
   cursor: pointer;
   max-width: 280px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--app-text-muted);
 }
 .ds-chip:hover {
   border-color: var(--app-primary);
+  background: var(--app-hover);
 }
 /* 拖拽排序反馈：被拖项半透明，插入位置以 2px 竖线指示 */
 .ds-chip.dragging {
@@ -954,7 +950,7 @@ watch(() => store.currentProjectId, () => {
   background: var(--app-active);
 }
 .ds-icon {
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .ds-name {
   max-width: 180px;
@@ -963,18 +959,20 @@ watch(() => store.currentProjectId, () => {
   white-space: nowrap;
 }
 .ds-bound {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 0 6px;
-  border-radius: 8px;
+  border-radius: var(--app-radius-sm);
   background: var(--app-active);
   color: var(--app-primary);
 }
 .ds-chip.on .ds-bound {
   background: var(--app-primary);
-  color: #fff;
+  color: var(--app-text-inverse);
 }
 .ds-cnt {
-  font-size: 11px;
+  font-size: var(--fs-xs);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--app-text-faint);
 }
 .ds-chip.on .ds-cnt {
@@ -991,11 +989,14 @@ watch(() => store.currentProjectId, () => {
   margin-bottom: 10px;
 }
 .main-title {
-  font-size: 15px;
+  font-size: var(--fs-md);
   font-weight: 600;
+  letter-spacing: -0.005em;
 }
 .group-count {
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--app-text-faint);
 }
 .main-actions {
@@ -1024,7 +1025,7 @@ watch(() => store.currentProjectId, () => {
   z-index: 5;
   margin: 0 -20px;
   padding: 0 20px;
-  background: var(--app-bg);
+  background: var(--app-card);
 }
 .tab-label {
   display: inline-flex;
@@ -1035,7 +1036,7 @@ watch(() => store.currentProjectId, () => {
   color: var(--el-color-warning);
 }
 .tab-dot {
-  font-size: 10px;
+  font-size: var(--fs-2xs);
 }
 .node-panel {
   display: flex;
@@ -1049,16 +1050,17 @@ watch(() => store.currentProjectId, () => {
   gap: 10px;
 }
 .meta-api {
-  font-size: 12px;
-  font-family: var(--app-font-mono, monospace);
+  font-size: var(--fs-sm);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--app-text-muted);
   background: var(--app-hover);
   padding: 2px 8px;
-  border-radius: 4px;
+  border-radius: var(--app-radius-sm);
 }
 .meta-api.none {
   color: var(--el-color-warning);
-  background: var(--el-color-warning-light-9, #fdf6ec);
+  background: var(--el-color-warning-light-9);
 }
 .meta-tpl {
   display: inline-flex;
@@ -1066,7 +1068,7 @@ watch(() => store.currentProjectId, () => {
   gap: 6px;
 }
 .meta-tpl-label {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 .meta-tpl-select {
@@ -1080,15 +1082,20 @@ watch(() => store.currentProjectId, () => {
   border-bottom: 1px dashed var(--app-border);
 }
 .node-tip {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-faint);
 }
 .pool-tip {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
-  line-height: 1.8;
+  line-height: var(--lh-lg);
 }
 .help-link {
   padding: 0 4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .expand-icon {
+    transition: none;
+  }
 }
 </style>

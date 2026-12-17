@@ -54,12 +54,12 @@ function generate() {
 .uuid-toolbar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--sp-4);
   flex-wrap: wrap;
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-3);
 }
 .uuid-toolbar .lbl {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 .grow { flex: 1; }
@@ -70,18 +70,19 @@ function generate() {
   margin-bottom: 6px;
 }
 .muted {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--app-text-muted);
 }
 .mono-pre {
   margin: 0;
-  padding: 10px 12px;
+  padding: 10px var(--sp-3);
   border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-sm);
-  background: var(--app-bg);
-  font-size: 12px;
+  border-radius: var(--app-radius);
+  background: var(--app-canvas-bg);
+  font-size: var(--fs-sm);
   font-family: var(--app-font-mono, Consolas, monospace);
-  line-height: 1.8;
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-md);
   max-height: 420px;
   overflow: auto;
 }

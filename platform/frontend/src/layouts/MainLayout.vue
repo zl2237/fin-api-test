@@ -1101,11 +1101,11 @@ onMounted(async () => {
 }
 .sidebar {
   position: relative;
-  /* 实底深墨青（与登录页品牌区同色，审计青同族）：工程面板，不做渐变 */
-  background: #0e2a33;
+  /* 实底品牌深墨青（与登录页品牌区同色，审计青同族）：工程面板，不做渐变 */
+  background: var(--app-brand-deep);
   border-right: none;
-  padding: 16px 12px;
-  transition: width 0.25s ease;
+  padding: 14px 10px;
+  transition: width 0.25s var(--app-ease);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -1140,15 +1140,15 @@ onMounted(async () => {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 12px 16px 4px;
+  padding: 10px 12px 2px;
   margin-top: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 /* 头像定位容器（原持续涟漪装饰已删：动效只留功能反馈） */
 .avatar-ripple {
   position: relative;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
 }
 /* 头像上传中角标（原 avatarUploading 状态从未在模板使用） */
@@ -1178,17 +1178,17 @@ onMounted(async () => {
   }
 }
 .dev-avatar {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   object-fit: cover;
   flex-shrink: 0;
   border: 2px solid rgba(255, 255, 255, 0.3);
   cursor: pointer;
-  transition: transform 3s cubic-bezier(0.25, 0.8, 0.25, 1), box-shadow 0.3s ease, border-color 0.3s ease;
+  transition: transform 0.3s var(--app-ease), box-shadow 0.3s ease, border-color 0.3s ease;
 }
 .dev-avatar:hover {
-  transform: scale(1.15) rotate(360deg);
+  transform: scale(1.12) rotate(360deg);
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
   border-color: #fff;
 }
@@ -1199,7 +1199,7 @@ onMounted(async () => {
   background: rgba(255, 255, 255, 0.2);
   color: #fff;
   font-weight: 600;
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 /* 顶部用户菜单头像 */
 .user-avatar {
@@ -1213,9 +1213,10 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px 18px;
+  padding: 6px 12px 14px;
   font-weight: 600;
-  font-size: 16px;
+  font-size: var(--fs-lg);
+  letter-spacing: -0.01em;
   white-space: nowrap;
   color: #fff;
 }
@@ -1250,10 +1251,13 @@ onMounted(async () => {
 }
 :deep(.nav-menu .el-menu-item),
 :deep(.nav-menu .el-sub-menu__title) {
+  height: 34px;
+  line-height: 34px;
   border-radius: var(--app-radius-sm);
-  margin-bottom: 4px;
+  margin-bottom: 2px;
+  font-size: var(--fs-sm);
   color: rgba(255, 255, 255, 0.75);
-  transition: background 0.18s ease, color 0.18s ease;
+  transition: background 0.18s var(--app-ease), color 0.18s var(--app-ease);
 }
 :deep(.nav-menu .el-menu-item:hover),
 :deep(.nav-menu .el-sub-menu__title:hover) {
@@ -1291,7 +1295,7 @@ onMounted(async () => {
 }
 :deep(.nav-menu .el-menu--inline .el-menu-item) {
   color: rgba(255, 255, 255, 0.75);
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 :deep(.nav-menu .el-menu--inline .el-menu-item:hover) {
   background: rgba(255, 255, 255, 0.1);
@@ -1310,17 +1314,6 @@ onMounted(async () => {
   height: var(--app-topbar-h); /* 工具密度：顶栏收紧（EP 默认 60px） */
   background: var(--app-card);
   border-bottom: 1px solid var(--app-border);
-}
-/* topbar 底部品牌色渐变线 */
-.topbar::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--app-primary) 40%, transparent) 30%, color-mix(in srgb, var(--app-primary) 40%, transparent) 70%, transparent);
-  pointer-events: none;
 }
 .topbar-left {
   display: flex;
@@ -1365,7 +1358,7 @@ onMounted(async () => {
   }
 }
 .topbar-breadcrumb {
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   line-height: 1;
 }
@@ -1381,31 +1374,31 @@ onMounted(async () => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px !important;
+  padding: 3px 8px !important;
   background: var(--app-chip-bg);
-  border-radius: var(--app-radius-lg);
+  border-radius: var(--app-radius-sm);
 }
 .cmd-trigger-text {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 .cmd-trigger-kbd {
-  font-size: 11px;
+  font-size: var(--fs-2xs);
 }
 .topbar-selectors {
   display: flex;
-  gap: 12px;
+  gap: 8px;
   align-items: center;
 }
 .user-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--app-radius-lg);
+  gap: 8px;
+  padding: 3px 8px;
+  border-radius: var(--app-radius-sm);
   background: var(--app-chip-bg);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   outline: none;
 }
 /* 键盘焦点可见：outline:none 的替换焦点环 */
@@ -1420,20 +1413,20 @@ onMounted(async () => {
   white-space: nowrap;
 }
 .main {
-  padding: 20px;
+  padding: 16px 20px;
   overflow: auto;
-  /* 极淡品牌色渐变：从顶部微蓝过渡到背景色，营造层次感 */
-  background: linear-gradient(180deg, color-mix(in srgb, var(--app-primary) 4%, transparent) 0%, var(--app-bg) 180px);
+  /* 纯页面底色：去顶部品牌色渐变（DESIGN.md §5，Linear 式更干净） */
+  background: var(--app-bg);
 }
 
 /* ===== 标签页栏 ===== */
 .tab-bar {
   display: flex;
   align-items: center;
-  height: 38px;
+  height: 36px;
   background: var(--app-sidebar);
   border-bottom: 1px solid var(--app-border);
-  padding: 0 8px;
+  padding: 0 6px;
   flex-shrink: 0;
 }
 .tab-scroll {
@@ -1458,16 +1451,16 @@ onMounted(async () => {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
-  height: 28px;
+  gap: 6px;
+  height: 26px;
   padding: 0 10px;
   border-radius: var(--app-radius-sm);
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background 0.15s, color 0.15s;
+  transition: background 0.15s var(--app-ease), color 0.15s var(--app-ease);
 }
 /* ===== 标签页开关动画（TransitionGroup name="tab"；仅过渡 opacity/transform 合成器属性） ===== */
 .tab-enter-active,
@@ -1505,10 +1498,10 @@ onMounted(async () => {
   box-shadow: var(--app-shadow-lg);
 }
 .tab-ctxmenu .ctx-item {
-  padding: 6px 12px;
-  font-size: 13px;
+  padding: 5px 10px;
+  font-size: var(--fs-sm);
   color: var(--app-text);
-  border-radius: 5px;
+  border-radius: var(--app-radius-sm);
   cursor: pointer;
 }
 .tab-ctxmenu .ctx-item:hover {
@@ -1524,13 +1517,13 @@ onMounted(async () => {
   color: var(--app-primary);
   font-weight: 500;
 }
-/* active 态底部品牌色下划线 */
+/* active 态底部品牌色下划线：贴到标签栏底边线上（tab-item 26px 居中于 36px 栏，底边距 5px + 1px 压线） */
 .tab-item.active::after {
   content: '';
   position: absolute;
   left: 8px;
   right: 8px;
-  bottom: -1px;
+  bottom: -6px;
   height: 2px;
   background: var(--app-primary);
   border-radius: 1px;
@@ -1544,7 +1537,7 @@ onMounted(async () => {
   text-overflow: ellipsis;
 }
 .tab-close {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   border-radius: 50%;
   padding: 2px;
   transition: background 0.15s;
@@ -1563,7 +1556,7 @@ onMounted(async () => {
 
 /* ===== 核心能力详情弹窗（Element Plus 内部类样式见全局 style 块）===== */
 .corecap-intro {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
   line-height: 1.6;
   padding: 10px 14px;
@@ -1574,7 +1567,7 @@ onMounted(async () => {
 }
 .corecap-intro code {
   font-family: var(--app-font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--app-primary);
   background: var(--app-chip-bg);
   padding: 1px 4px;
@@ -1584,7 +1577,7 @@ onMounted(async () => {
   margin-bottom: 18px;
 }
 .corecap-group-title {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--app-text);
   margin-bottom: 8px;
@@ -1614,7 +1607,7 @@ onMounted(async () => {
 }
 .corecap-syntax {
   font-family: var(--app-font-mono);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-primary);
   background: color-mix(in srgb, var(--app-primary) 10%, transparent);
@@ -1623,12 +1616,12 @@ onMounted(async () => {
   white-space: nowrap;
 }
 .corecap-desc {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 .corecap-example {
   margin-top: 6px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--app-text-muted);
   font-family: var(--app-font-mono);
   line-height: 1.6;
@@ -1646,7 +1639,7 @@ onMounted(async () => {
 }
 .theme-check {
   margin-left: auto;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-primary);
 }
 </style>
@@ -1761,11 +1754,11 @@ html.theme-switching *::after {
 }
 .page-fade-enter-from {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(4px);
 }
 .page-fade-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
+  transform: translateY(-2px);
 }
 @media (prefers-reduced-motion: reduce) {
   .page-fade-enter-active,

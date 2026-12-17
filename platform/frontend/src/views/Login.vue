@@ -7,22 +7,22 @@
           <svg viewBox="0 0 32 32" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg">
             <defs>
               <marker id="loginBrandArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto">
-                <polygon points="0 0, 10 5, 0 10" fill="#fff"/>
+                <polygon points="0 0, 10 5, 0 10" fill="currentColor"/>
               </marker>
             </defs>
-            <!-- 产品图标：DAG 节点汇聚 → 断言对勾（与 favicon 同构的白色版） -->
+            <!-- 产品图标：DAG 节点汇聚 → 断言对勾（与 favicon 同构的白色版；颜色继承品牌面文字色） -->
             <rect width="32" height="32" rx="2" fill="rgba(255,255,255,0.16)" />
-            <g stroke="#fff" stroke-width="1" fill="none" stroke-linecap="round">
+            <g stroke="currentColor" stroke-width="1" fill="none" stroke-linecap="round">
               <path d="M7.4 9 L11 12" marker-end="url(#loginBrandArrow)" />
               <path d="M16 7.6 L16 11.5" marker-end="url(#loginBrandArrow)" />
               <path d="M24.6 9 L21 12" marker-end="url(#loginBrandArrow)" />
             </g>
-            <g fill="rgba(255,255,255,0.18)" stroke="#fff" stroke-width="1.1">
+            <g fill="rgba(255,255,255,0.18)" stroke="currentColor" stroke-width="1.1">
               <circle cx="6.8" cy="8.2" r="1.9" />
               <circle cx="16" cy="6.5" r="1.9" />
               <circle cx="25.2" cy="8.2" r="1.9" />
             </g>
-            <path d="M11 19.6 L14.6 23.4 L21.4 15.6" fill="none" stroke="#fff" stroke-width="2"
+            <path d="M11 19.6 L14.6 23.4 L21.4 15.6" fill="none" stroke="currentColor" stroke-width="2"
                   stroke-linecap="round" stroke-linejoin="round" />
           </svg>
           <span class="brand-name">Fin API Test</span>
@@ -63,8 +63,8 @@
           </g>
           <!-- 汇聚断言节点（产品核心：18 种校验） -->
           <g>
-            <rect x="250" y="118" width="80" height="60" rx="2" fill="rgba(255,255,255,0.16)" stroke="#fff" stroke-width="1.3" />
-            <path d="M272 148 l7 8 l14 -16" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="250" y="118" width="80" height="60" rx="2" fill="rgba(255,255,255,0.16)" stroke="currentColor" stroke-width="1.3" />
+            <path d="M272 148 l7 8 l14 -16" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
             <text x="290" y="171" text-anchor="middle" fill="rgba(255,255,255,0.6)" font-size="9">17 断言</text>
           </g>
           <!-- 下游结果节点 -->
@@ -244,19 +244,19 @@ async function onSubmit() {
   overflow: hidden;
 }
 
-/* ===== 左侧品牌展示区：实底深墨青 + 蓝图网格（工程制图纸，替代渐变光晕） ===== */
+/* ===== 左侧品牌展示区：实底深墨青 + 蓝图网格（品牌面，两种主题下刻意保持深色） ===== */
 .brand-panel {
   position: relative;
   flex: 1;
   min-width: 0;
-  background: #0e2a33;
+  background: var(--app-brand-deep);
   display: flex;
   flex-direction: column;
   justify-content: center;
   padding: 60px 56px;
   overflow: hidden;
 }
-/* 蓝图网格：主网格 24px + 细分格 4px（品牌母题：测试画布的工程底纹） */
+/* 蓝图网格：降到几乎不可见（主网格 24px + 细分格 4px） */
 .brand-panel::before {
   content: '';
   position: absolute;
@@ -279,32 +279,33 @@ async function onSubmit() {
 .brand-content {
   position: relative;
   z-index: 2;
-  color: #fff;
+  color: var(--app-text-inverse);
   max-width: 460px;
 }
 .brand-logo-row {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 32px;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-8);
 }
 .brand-name {
-  font-size: 24px;
+  font-size: var(--fs-2xl);
+  line-height: var(--lh-2xl);
   font-weight: 600;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.01em;
 }
 .brand-title {
-  font-size: 36px;
+  font-size: var(--fs-3xl);
+  line-height: var(--lh-3xl);
   font-weight: 700;
-  line-height: 1.3;
-  margin: 0 0 12px;
-  letter-spacing: -0.5px;
+  letter-spacing: -0.02em;
+  margin: 0 0 var(--sp-3);
 }
 .brand-slogan {
-  font-size: 15px;
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
   opacity: 0.85;
-  margin: 0 0 40px;
-  line-height: 1.6;
+  margin: 0 0 var(--sp-8);
 }
 
 /* 静态 DAG 品牌大图：产品视觉识别符，纯静态（无动画无交互） */
@@ -313,7 +314,7 @@ async function onSubmit() {
   width: 100%;
   max-width: 440px;
   height: auto;
-  margin-bottom: 36px;
+  margin-bottom: var(--sp-8);
 }
 
 /* 三行直陈能力：无卡片无图标框，工具感文案 */
@@ -323,21 +324,21 @@ async function onSubmit() {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--sp-3);
 }
 .brand-points li {
   position: relative;
   padding-left: 18px;
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
   opacity: 0.85;
 }
-/* 能力列表标记：DAG 节点方框（与画布节点同构，替代实心圆点） */
+/* 能力列表标记：DAG 节点方框（与画布节点同构） */
 .brand-points li::before {
   content: '';
   position: absolute;
   left: 0;
-  top: 8px;
+  top: 6px;
   width: 7px;
   height: 7px;
   border: 1.2px solid rgba(255, 255, 255, 0.55);
@@ -350,83 +351,92 @@ async function onSubmit() {
   bottom: 28px;
   left: 56px;
   z-index: 2;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: rgba(255, 255, 255, 0.6);
-  letter-spacing: 0.5px;
+  letter-spacing: 0.02em;
 }
 
-/* ===== 右侧表单区 ===== */
+/* ===== 右侧表单区：无卡片，表单直接落在页面底上居中 ===== */
 .form-panel {
   width: 480px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 40px;
-  /* 卡片翻面的 3D 透视（微交互提示词 9）：父级提供 perspective，子卡 rotateY 才有纵深 */
+  padding: var(--sp-8) var(--sp-6);
+  /* 卡片翻面的 3D 透视：父级提供 perspective，子卡 rotateY 才有纵深 */
   perspective: 1200px;
 }
 .form-card {
   width: 100%;
   max-width: 360px;
-  /* 实底面板 + 发丝线 + 单层低阴影（工程面板语言；页面加载无自动入场动画——登录是工具页，
-     旋转仅发生在登录/注册 tab 主动切换时） */
-  padding: 32px 28px;
-  background: var(--app-card-solid);
-  border: 1px solid var(--app-border);
-  border-radius: var(--app-radius);
-  box-shadow: var(--app-shadow-lg);
+  transform-style: preserve-3d;
 }
 .card-header {
-  margin-bottom: 28px;
+  margin-bottom: var(--sp-6);
 }
 .card-title {
-  font-size: 26px;
-  font-weight: 700;
+  font-size: var(--fs-xl);
+  line-height: var(--lh-xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--app-text);
-  margin: 0 0 8px;
+  margin: 0 0 var(--sp-2);
 }
 .card-sub {
-  font-size: 14px;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
   color: var(--app-text-muted);
   margin: 0;
 }
 .login-tabs {
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
+}
+/* 输入框：全宽、统一 36px 高（size="large" 的 40px 收一档到工具密度） */
+.form-card :deep(.el-input__wrapper) {
+  min-height: 36px;
+}
+.form-card :deep(.el-input__inner) {
+  font-size: var(--fs-base);
+}
+.form-card :deep(.el-form-item__label) {
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  color: var(--app-text-muted);
 }
 .submit-btn {
   width: 100%;
-  margin-top: 4px;
+  height: 38px;
+  margin-top: var(--sp-1);
   border-radius: var(--app-radius-sm);
   font-weight: 600;
   letter-spacing: 1px;
 }
 /* 账号开通指引（注册关闭时显示） */
 .account-hint {
-  margin: 14px 0 0;
-  font-size: 12px;
-  color: var(--app-text-muted);
+  margin: var(--sp-3) 0 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--app-text-faint);
   text-align: center;
-  line-height: 1.6;
 }
 /* 注册密码实时合规提示（前置到输入框旁） */
 .pwd-rule-hint {
-  margin-top: 4px;
-  font-size: 12px;
+  margin-top: var(--sp-1);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
   color: var(--app-text-muted);
-  line-height: 1.5;
 }
-.pwd-ok { color: var(--app-success); margin-left: 6px; }
+.pwd-ok { color: var(--app-success-text); margin-left: 6px; }
 .pwd-bad { color: var(--app-text-muted); margin-left: 6px; }
 
 /* ===== 登录/注册切换过渡 ===== */
-/* 整卡翻面（微交互提示词 9，out-in）：旧面加速转到侧棱（-90°），
-   新面从另一侧（+90°）减速翻入——如同翻过一张卡片 */
+/* 整卡翻面（out-in）：旧面转到侧棱（-90°），新面从另一侧（+90°）翻入 */
 .card-flip-enter-active {
-  transition: transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+  transition: transform 0.18s var(--app-ease);
 }
 .card-flip-leave-active {
-  transition: transform 0.2s ease-in;
+  transition: transform 0.15s ease-in;
 }
 .card-flip-enter-from {
   transform: rotateY(90deg);
@@ -437,14 +447,14 @@ async function onSubmit() {
 /* 条件字段高度展开/收起（max-height 近似，避免布局跳变） */
 .field-collapse-enter-active,
 .field-collapse-leave-active {
-  transition: opacity 0.25s ease, transform 0.25s ease, max-height 0.25s ease, margin 0.25s ease;
+  transition: opacity 0.18s var(--app-ease), transform 0.18s var(--app-ease), max-height 0.18s var(--app-ease), margin 0.18s var(--app-ease);
   overflow: hidden;
-  max-height: 110px; /* 覆盖 显示名输入框(~80px) 与 密码提示(~60px) 的实际高度 */
+  max-height: 110px;
 }
 .field-collapse-enter-from,
 .field-collapse-leave-to {
   opacity: 0;
-  transform: translateY(-8px);
+  transform: translateY(-6px);
   max-height: 0;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -465,5 +475,4 @@ async function onSubmit() {
     width: 100%;
   }
 }
-
 </style>

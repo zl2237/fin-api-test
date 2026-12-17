@@ -497,10 +497,8 @@ onUnmounted(destroySortable)
 </script>
 
 <style scoped>
+/* 两段式：外层 chrome 用 --app-bg（覆盖全局 .page 的实底），卡片是带边框的面板 */
 .page {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
   background: var(--app-bg);
 }
 /* 保存按钮成功对勾：墨绿主按钮底上成功绿无对比度，随按钮文字色（白）走；
@@ -513,14 +511,22 @@ onUnmounted(destroySortable)
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 12px 20px 20px;
+  padding: var(--sp-3) 20px 20px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--sp-3);
 }
 .member-card,
 .schedule-card {
   background: var(--app-card);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  box-shadow: none;
+}
+.member-card :deep(.el-card__header),
+.schedule-card :deep(.el-card__header) {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--app-border);
 }
 .card-head {
   display: flex;
@@ -528,14 +534,20 @@ onUnmounted(destroySortable)
   justify-content: space-between;
   gap: 10px;
 }
+/* 卡头标题：--fs-sm/600（全局卡头已是该口径，这里只兜底字号） */
 .head-title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--app-text);
 }
 .member-count {
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  font-weight: 400;
   color: var(--app-text-muted);
+  font-variant-numeric: tabular-nums;
 }
 /* 模式/批量策略 + 描述：轻量条承载，说明收进 ? 提示 */
 .meta-strip {
@@ -543,19 +555,20 @@ onUnmounted(destroySortable)
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 8px 12px;
-  margin-bottom: 12px;
-  background: var(--el-fill-color-light);
+  padding: var(--sp-2) var(--sp-3);
+  margin-bottom: var(--sp-3);
+  background: var(--app-canvas-bg);
+  border: 1px solid var(--app-border);
   border-radius: var(--app-radius-sm);
 }
 .strip-label {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
   white-space: nowrap;
 }
 .strip-help {
   color: var(--app-text-faint);
-  font-size: 14px;
+  font-size: var(--fs-lg);
   cursor: help;
   flex-shrink: 0;
 }
@@ -570,13 +583,16 @@ onUnmounted(destroySortable)
   max-height: 420px;
   overflow-y: auto;
 }
+/* 成员行：34px 定高 + 发丝线 */
 .member-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 12px;
+  min-height: 34px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--app-border);
-  background: var(--el-bg-color);
+  background: var(--app-card);
+  transition: background 0.15s var(--app-ease);
 }
 .member-row:hover {
   background: var(--app-hover);
@@ -587,7 +603,7 @@ onUnmounted(destroySortable)
 .drag-handle {
   cursor: grab;
   color: var(--app-text-muted);
-  font-size: 16px;
+  font-size: var(--fs-lg);
   flex-shrink: 0;
 }
 .drag-handle:active {
@@ -602,9 +618,9 @@ onUnmounted(destroySortable)
   height: 20px;
   line-height: 20px;
   border-radius: 50%;
-  background: var(--el-fill-color);
+  background: var(--app-hover);
   text-align: center;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   color: var(--app-text-muted);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
@@ -615,12 +631,12 @@ onUnmounted(destroySortable)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .member-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   flex-shrink: 0;
 }
 .run-count-box {
@@ -629,7 +645,7 @@ onUnmounted(destroySortable)
   gap: 4px;
 }
 .run-count-label {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
 }
 /* 定时卡：未配置一行入口；已配置摘要行 + 按需展开的编辑行 */
@@ -640,8 +656,9 @@ onUnmounted(destroySortable)
   flex-wrap: wrap;
 }
 .schedule-summary {
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--app-text);
+  font-variant-numeric: tabular-nums;
 }
 .schedule-form {
   display: flex;
@@ -650,7 +667,12 @@ onUnmounted(destroySortable)
   flex-wrap: wrap;
 }
 .schedule-empty {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-faint);
+}
+@media (prefers-reduced-motion: reduce) {
+  .member-row {
+    transition: none;
+  }
 }
 </style>

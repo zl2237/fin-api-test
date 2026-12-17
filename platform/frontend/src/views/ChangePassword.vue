@@ -117,7 +117,7 @@ async function onSubmit() {
 </script>
 
 <style scoped>
-/* 工具页：整页居中单卡，无品牌区无装饰 */
+/* 工具页：整页居中单卡，无品牌区无装饰；面板实底 + 发丝线，不留投影 */
 .cp-page {
   min-height: 100vh;
   display: flex;
@@ -130,28 +130,30 @@ async function onSubmit() {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 40px;
+  padding: var(--sp-6);
 }
 .form-card {
   width: 100%;
-  max-width: 360px;
-  padding: 32px 28px;
+  max-width: 400px;
+  padding: var(--sp-6) 28px;
   background: var(--app-card);
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius);
-  box-shadow: var(--app-shadow-lg);
+  box-shadow: none;
 }
 .card-header {
-  margin-bottom: 24px;
+  margin-bottom: var(--sp-5);
 }
 .card-title {
-  font-size: 26px;
-  font-weight: 700;
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--app-text);
-  margin: 0 0 8px;
+  margin: 0 0 6px;
 }
 .card-sub {
-  font-size: 14px;
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
   color: var(--app-text-muted);
   margin: 0;
 }
@@ -159,29 +161,35 @@ async function onSubmit() {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 20px;
+  margin-bottom: var(--sp-5);
   padding: 10px 14px;
   background: var(--app-warn-bg);
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-sm);
-  font-size: 13px;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
   color: var(--app-warn-text);
+}
+/* 输入框 36px、按钮 38px：工具页只此一处，不依赖 size="large" 的 40px */
+.form-card :deep(.el-input__wrapper) {
+  min-height: 36px;
 }
 .submit-btn {
   width: 100%;
-  margin-top: 4px;
+  height: 38px;
+  margin-top: var(--sp-1);
   border-radius: var(--app-radius-sm);
   font-weight: 600;
   letter-spacing: 1px;
 }
 .back-hint {
   text-align: center;
-  margin-top: 8px;
+  margin-top: var(--sp-2);
 }
 
 @media (max-width: 600px) {
   .form-panel {
-    padding: 20px;
+    padding: var(--sp-5);
   }
 }
 </style>

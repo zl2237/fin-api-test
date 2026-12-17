@@ -165,7 +165,7 @@ async function onVerify() {
 
 <style scoped>
 .callback-verify {
-  padding: 16px;
+  padding: var(--sp-4);
   height: 100%;
   overflow: auto;
   background: var(--app-bg);
@@ -173,6 +173,17 @@ async function onVerify() {
 .main-card {
   max-width: 1100px;
   margin: 0 auto;
+  background: var(--app-card);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  box-shadow: none;
+}
+.main-card :deep(.el-card__header) {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--app-border);
+}
+.main-card :deep(.el-card__body) {
+  padding: var(--sp-4);
 }
 .card-head {
   display: flex;
@@ -181,25 +192,26 @@ async function onVerify() {
   flex-wrap: wrap;
 }
 .card-head .title {
-  font-size: 15px;
+  font-size: var(--fs-md);
   font-weight: 600;
+  letter-spacing: -0.005em;
   color: var(--app-text);
 }
 .card-head .sub {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--app-text-muted);
 }
 .ctrl-row {
   display: flex;
   align-items: flex-end;
-  gap: 16px;
+  gap: var(--sp-4);
   flex-wrap: wrap;
 }
 .ctrl-row .grow {
   flex: 1;
 }
 .lbl-help {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-faint);
   cursor: help;
   margin-left: 2px;
@@ -207,31 +219,35 @@ async function onVerify() {
 }
 .mono-input :deep(.el-textarea__inner) {
   font-family: var(--app-font-mono, Consolas, monospace);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
 }
 .result-alert {
   margin-top: 6px;
 }
 .result-section {
-  margin-top: 14px;
+  margin-top: var(--sp-4);
 }
 .section-title {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--app-text);
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--app-border);
 }
 .mono-pre {
-  background: var(--app-bg);
+  background: var(--app-canvas-bg);
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius, 6px);
-  padding: 10px 12px;
-  font-size: 12px;
+  padding: 10px var(--sp-3);
+  font-size: var(--fs-sm);
   font-family: var(--app-font-mono, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-sm);
   max-height: 200px;
   overflow: auto;
   white-space: pre-wrap;
@@ -240,8 +256,8 @@ async function onVerify() {
 }
 .hint {
   margin: 6px 0 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--app-text-muted);
-  line-height: 1.6;
+  line-height: var(--lh-sm);
 }
 </style>
