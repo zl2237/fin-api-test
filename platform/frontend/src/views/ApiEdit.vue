@@ -1025,7 +1025,11 @@ function onKeydown(e: KeyboardEvent) {
   border-radius: var(--app-radius);
   padding: var(--sp-5);
   box-shadow: none;
-  height: fit-content;
+  /* 右侧字段配置很长、整页往下滚时，基础信息面板吸顶跟随——不然左栏一滚就空 */
+  align-self: flex-start;
+  position: sticky;
+  /* sticky 吸顶基准是滚动容器的 padding 边，补回 .edit-body 的 16px 内边距 */
+  top: var(--sp-4);
 }
 .fields-panel {
   flex: 1;
