@@ -9,20 +9,10 @@
           <el-option v-for="u in users" :key="u.id" :label="u.name" :value="u.id" />
         </el-select>
         <el-select v-model="filterAction" placeholder="操作类型" clearable style="width: 140px" @change="load">
-          <el-option label="新增" value="create" />
-          <el-option label="修改" value="update" />
-          <el-option label="删除" value="delete" />
-          <el-option label="复制" value="copy" />
+          <el-option v-for="a in ACTION_OPTIONS" :key="a.value" :label="a.label" :value="a.value" />
         </el-select>
         <el-select v-model="filterTarget" placeholder="目标类型" clearable style="width: 140px" @change="load">
-          <el-option label="项目" value="project" />
-          <el-option label="环境" value="environment" />
-          <el-option label="接口" value="api" />
-          <el-option label="用例" value="testcase" />
-          <el-option label="用户" value="user" />
-          <el-option label="接口分组" value="api_group" />
-          <el-option label="用例分组" value="case_group" />
-          <el-option label="数据集" value="dataset" />
+          <el-option v-for="t in TARGET_FILTER_OPTIONS" :key="t.value" :label="t.label" :value="t.value" />
         </el-select>
         <el-date-picker
           v-model="filterRange"
@@ -57,7 +47,7 @@
           <template #default="{ row }"><span class="app-data">{{ row.id }}</span></template>
         </el-table-column>
         <el-table-column label="操作人" width="120">
-          <template #default="{ row }">{{ row.username || '未知' }}</template>
+          <template #default="{ row }">{{ operatorName(row) }}</template>
         </el-table-column>
         <el-table-column label="操作" width="90" align="center">
           <template #default="{ row }">
@@ -105,7 +95,7 @@
     <el-dialog v-model="detailVisible" title="操作详情" width="min(560px, 92vw)" align-center>
       <div v-if="detailRow" class="detail-meta">
         <el-tag :type="actionTagType(detailRow.action)" effect="light" size="small">{{ actionText(detailRow.action) }}</el-tag>
-        <span>{{ detailRow.username || '未知' }}</span>
+        <span>{{ detailRow ? operatorName(detailRow) : '' }}</span>
         <span class="detail-time">{{ formatTime(detailRow.created_at) }}</span>
       </div>
       <!-- 复制 icon 悬停右上角：原 footer 按钮直用 navigator.clipboard，
@@ -214,8 +204,47 @@ function resetFilter() {
   load()
 }
 
+// 操作 / 目标类型枚举：与后端 crud.log_operation 的实际取值一一对应（筛选下拉和列表文案共用一份，
+// 否则下拉里筛不到、列表里露英文——execute / rollback / import 等之前就是这样漏出去的）
+const ACTION_OPTIONS = [
+  { value: 'create', label: '新增' },
+  { value: 'update', label: '修改' },
+  { value: 'delete', label: '删除' },
+  { value: 'copy', label: '复制' },
+  { value: 'execute', label: '执行' },
+  { value: 'export', label: '导出' },
+  { value: 'import', label: '导入' },
+  { value: 'batch_import', label: '批量导入' },
+  { value: 'upload', label: '上传' },
+  { value: 'rollback', label: '回滚' },
+  { value: 'combine', label: '合并' },
+  { value: 'split', label: '拆分' },
+]
+const ACTION_TEXT: Record<string, string> = Object.fromEntries(ACTION_OPTIONS.map((a) => [a.value, a.label]))
+const TARGET_OPTIONS = [
+  { value: 'project', label: '项目' },
+  { value: 'project_version', label: '项目版本' },
+  { value: 'environment', label: '环境' },
+  { value: 'api', label: '接口' },
+  { value: 'api_group', label: '接口分组' },
+  { value: 'testcase', label: '用例' },
+  { value: 'case', label: '用例' },
+  { value: 'case_group', label: '用例分组' },
+  { value: 'plan', label: '测试计划' },
+  { value: 'schedule', label: '定时任务' },
+  { value: 'dataset', label: '数据集' },
+  { value: 'field_dictionary', label: '字段字典' },
+  { value: 'file', label: '文件' },
+  { value: 'file_category', label: '文件分类' },
+  { value: 'user', label: '用户' },
+  { value: 'api_key', label: 'API Key' },
+]
+const TARGET_TEXT: Record<string, string> = Object.fromEntries(TARGET_OPTIONS.map((t) => [t.value, t.label]))
+// 筛选下拉按文案去重：case / testcase 都是「用例」，筛 testcase 就够了
+const TARGET_FILTER_OPTIONS = TARGET_OPTIONS.filter((t, i, all) => all.findIndex((x) => x.label === t.label) === i)
+
 function actionText(a: string) {
-  return a === 'create' ? '新增' : a === 'update' ? '修改' : a === 'delete' ? '删除' : a === 'copy' ? '复制' : a
+  return ACTION_TEXT[a] || a
 }
 
 /** 操作 tag 色收敛：审计页色彩噪音要低——中性 info 为主，
@@ -228,17 +257,14 @@ function actionTagType(a: string): 'primary' | 'info' | 'danger' {
 }
 
 function targetTypeText(t: string) {
-  const map: Record<string, string> = {
-    project: '项目',
-    environment: '环境',
-    api: '接口',
-    testcase: '用例',
-    user: '用户',
-    api_group: '接口分组',
-    case_group: '用例分组',
-    dataset: '数据集',
-  }
-  return map[t] || t
+  return TARGET_TEXT[t] || t
+}
+
+/** 操作人显示名：日志表存的是登录名 username，筛选下拉给的是显示名 name——
+ *  同一个人两边长得不一样。按 user_id 对回下拉的显示名，对不上（用户已删）才退回 username */
+function operatorName(row: { user_id?: number | null; username?: string | null }) {
+  const u = users.value.find((x) => x.id === row.user_id)
+  return u?.name || row.username || '未知'
 }
 
 // 清理旧日志
