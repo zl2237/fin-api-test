@@ -166,15 +166,33 @@ def _split_array_key(key: str) -> tuple[str, str] | None:
     return (m.group("root"), m.group("field")) if m else None
 
 
-def _spec_desc(key: str, spec: dict, labels: dict[str, str], dict_map: dict[str, str]) -> str:
-    """说明列：字段字典 / 接口中文名；translate 字段附映射候选（照着填不会错）。"""
+def _lookup_value_map(vmaps: dict[str, dict[str, str]], key: str) -> dict[str, str] | None:
+    """值映射查找（字段字典的 key 是裸字段名）：完整路径 → 通配（数字段→*）→ 末段。"""
+    if key in vmaps:
+        return vmaps[key]
+    wild = vmaps.get(re.sub(r"\.\d+(?=\.|$)", ".*", key))
+    if wild:
+        return wild
+    return vmaps.get(key.rsplit(".", 1)[-1])
+
+
+def _spec_desc(key: str, spec: dict, labels: dict[str, str], dict_map: dict[str, str],
+               vmaps: dict[str, dict[str, str]]) -> str:
+    """说明列：字段字典 / 接口中文名；translate 或配了值映射的字段附候选（照着填不会错）。"""
     desc = dict_map.get(key) or labels.get(key) or ""
+    mapping: dict | None = None
     if spec.get("source") == "translate":
-        mapping = spec.get("map")
-        if isinstance(mapping, dict) and mapping:
-            desc += ("；" if desc else "") + "可选：" + "、".join(str(k) for k in mapping)
+        m = spec.get("map")
+        if isinstance(m, dict) and m:
+            mapping = m
         elif isinstance(spec.get("ref"), dict):
             desc += ("；" if desc else "") + "填中文名，执行时查表翻译"
+    if mapping is None:
+        vm = _lookup_value_map(vmaps, key)
+        if isinstance(vm, dict) and vm:
+            mapping = vm  # 常量字段配了值映射：说明列同样给候选（导入时中文可识别）
+    if mapping:
+        desc += ("；" if desc else "") + "可选：" + "、".join(str(k) for k in mapping)
     return desc
 
 
@@ -191,6 +209,7 @@ def export_dataset_excel(db: Session, ds: models.DataSet,
     sheet_names = _sheet_names(nodes)
     node_labels = _field_labels(db, case)
     dict_map = crud.get_field_dict_map(db, case.project_id) if case.project_id else {}
+    vmaps = crud.get_field_dict_value_maps(db, case.project_id) if case.project_id else {}
     nodes_cfg = svc.node_configs(svc.row_data(ds))
 
     # 每节点先算可填键（wanted 过滤后）：没有可导出参数的节点不生成 sheet
@@ -213,14 +232,15 @@ def export_dataset_excel(db: Session, ds: models.DataSet,
     wb.remove(wb.active)  # 默认空 sheet 全删，节点 sheet 逐个建
     for nid, sname, cfg, wanted in sheets_spec:
         ws = wb.create_sheet(sname)
-        _fill_node_sheet(ws, nid, cfg, node_labels.get(nid) or {}, dict_map, wanted)
+        _fill_node_sheet(ws, nid, cfg, node_labels.get(nid) or {}, dict_map, wanted, vmaps)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 
 def _fill_node_sheet(ws, nid: str, node_cfg: dict, labels: dict[str, str],
-                     dict_map: dict[str, str], wanted: set[str] | None) -> None:
+                     dict_map: dict[str, str], wanted: set[str] | None,
+                     vmaps: dict[str, dict[str, str]]) -> None:
     """单节点 sheet：键值区（标量可填字段）+ 明细区（数组参数一组一张表）。"""
     body = (node_cfg.get("params") or {}).get("body") or {}
     fillable = [(k, s) for k, s in body.items()
@@ -250,9 +270,9 @@ def _fill_node_sheet(ws, nid: str, node_cfg: dict, labels: dict[str, str],
         v = spec.get("value")
         if isinstance(v, (dict, list)):
             v = json.dumps(v, ensure_ascii=False)
-        ws.append([key, v, _spec_desc(key, spec, labels, dict_map)])
+        ws.append([key, v, _spec_desc(key, spec, labels, dict_map, vmaps)])
     for root, fields in arrays.items():
-        _append_detail_block(ws, root, fields, body, labels, dict_map)
+        _append_detail_block(ws, root, fields, body, labels, dict_map, vmaps)
 
 
 def _merge_detail_set_header(ws, set_row: int, n_fields: int) -> None:
@@ -262,7 +282,8 @@ def _merge_detail_set_header(ws, set_row: int, n_fields: int) -> None:
 
 
 def _append_detail_block(ws, root: str, fields: dict[str, Any], body: dict,
-                         labels: dict[str, str], dict_map: dict[str, str]) -> None:
+                         labels: dict[str, str], dict_map: dict[str, str],
+                         vmaps: dict[str, dict[str, str]]) -> None:
     """数组参数 → 明细区：标记行 + #套/#字段/#说明行 + 数据行（每行一条明细）。
 
     字段顺序按路径下标里的首次出现排（0 号条目的字段序），保证与接口文档一致；
@@ -297,7 +318,7 @@ def _append_detail_block(ws, root: str, fields: dict[str, Any], body: dict,
         # 用该字段任一下标的实际 spec（translate 的候选写在说明列里）
         spec = next((body[k] for k in sorted(body) if _split_array_key(k) == (root, f)
                      and isinstance(body[k], dict)), {"source": "constant"})
-        descs.append(_spec_desc(f"{root}.0.{f}", spec, labels, dict_map))
+        descs.append(_spec_desc(f"{root}.0.{f}", spec, labels, dict_map, vmaps))
     ws.append(["#说明"] + descs)
     # #套 行每套合并成一块（值 跨全部字段列）——单子与列组的对齐一眼可读；
     # 解析按「左上角值 + 向左继承」读取，合并不影响导入
@@ -530,14 +551,18 @@ def _lookup_base_spec(base: dict | None, nid: str, key: str) -> dict | None:
 
 
 def _merge_set(base: dict | None, st: dict[str, dict[str, Any]], ftmap: dict[str, dict[str, str]],
-               where_prefix: str) -> dict:
+               where_prefix: str, vmaps: dict[str, dict[str, str]] | None = None) -> dict:
     """一套 Excel 数据并入底版行数据（Excel 原始值在此做类型转换）。
 
-    - 底版该字段是 translate → 继承其映射通道（map/ref）只换中文值（Excel 全程只填中文）
+    - 底版该字段是 translate → 继承其映射通道（map/ref）只换中文值（Excel 全程只填中文）；
+      底版 translate 没带通道时用项目值映射兜底
+    - 常量字段配了值映射（字段字典 value_map）→ 中文值升级为 translate（执行期查表换
+      编码）；填的已是编码则原样常量；两边都不匹配直接报错并列出可选项
     - 其余字段按接口字段类型转换后写成常量；底版其他键（ref/func/sql…）原样保留
     """
     data = deepcopy(base) if base else {"nodes": {}}
     nodes = dict(data.get("nodes") or {})
+    vmaps = vmaps or {}
     for nid, fields in st.items():
         types = ftmap.get(nid, {})
         cfg = dict(nodes.get(nid) or {})
@@ -559,10 +584,30 @@ def _merge_set(base: dict | None, st: dict[str, dict[str, Any]], ftmap: dict[str
                     spec["map"] = base_spec["map"]
                 if isinstance(base_spec.get("ref"), dict) and base_spec["ref"].get("node_id"):
                     spec["ref"] = base_spec["ref"]
+                if "map" not in spec and "ref" not in spec:
+                    vm = _lookup_value_map(vmaps, key)
+                    if isinstance(vm, dict) and vm:  # 底版 translate 没带通道：项目值映射兜底
+                        spec["map"] = vm
             else:
-                v = _convert_value(raw, _lookup_field_type(types, key),
-                                   f"{where_prefix} 字段 {key}")
-                spec = {"source": "constant", "value": v}
+                vm = _lookup_value_map(vmaps, key)
+                if isinstance(vm, dict) and vm and isinstance(raw, str) and raw.strip():
+                    val = raw.strip()
+                    if val in vm:
+                        # 中文值 + 值映射 → 升级为 translate，执行期查表换编码
+                        spec = {"source": "translate", "value": val, "map": vm}
+                    elif val in set(vm.values()):
+                        v = _convert_value(val, _lookup_field_type(types, key),
+                                           f"{where_prefix} 字段 {key}")
+                        spec = {"source": "constant", "value": v}  # 已是编码，原样常量
+                    else:
+                        raise ValueError(
+                            f"{where_prefix} 字段 {key} 的值「{raw}」不在值映射里"
+                            f"（可选：{'、'.join(str(k) for k in vm)}）；"
+                            "请改填可选值，或先在字段字典补上该值的映射")
+                else:
+                    v = _convert_value(raw, _lookup_field_type(types, key),
+                                       f"{where_prefix} 字段 {key}")
+                    spec = {"source": "constant", "value": v}
             body[key] = spec
         # 重建裸数组常量键（容器主值）：接口字段表没有数组字段时骨架不建占位，
         # 请求体容器靠它提供——按转换后的点路径条目组装，base 裸键同下标元素兜底
@@ -625,10 +670,11 @@ def import_datasets_excel(db: Session, case, filename: str | None,
 
     # 先全量校验再创建：任何一套不通过都不产生数据集
     ftmap = _field_types(db, case)
+    vmaps = crud.get_field_dict_value_maps(db, case.project_id) if case.project_id else {}
     stem = _import_stem(filename, len(sets))
     merged: list[dict] = []
     for k, st in enumerate(sets, 1):
-        data = _merge_set(base, st, ftmap, f"第 {k} 套")
+        data = _merge_set(base, st, ftmap, f"第 {k} 套", vmaps)
         errs = validate_case_rows(db, case, data)
         if errs:
             raise ValueError(f"第 {k} 套数据未通过静态校验：{'；'.join(errs[:10])}")
@@ -686,9 +732,10 @@ def plan_excel_expansions(db: Session, plan, filename: str | None,
         bounds = crud.list_bound_datasets(db, case.id)
         base = dict(bounds[0].rows[0].data or {}) if bounds and bounds[0].rows else None
         ftmap = _field_types(db, case)
+        vmaps = crud.get_field_dict_value_maps(db, case.project_id) if case.project_id else {}
         expansions[case.id] = [
             {"dataset_id": None,
-             "row": {"row_index": 1, "data": _merge_set(base, st, ftmap, f"第 {k} 套"),
+             "row": {"row_index": 1, "data": _merge_set(base, st, ftmap, f"第 {k} 套", vmaps),
                      "label": f"{stem}-第{k}套"}}
             for k, st in enumerate(sets, 1)
         ]

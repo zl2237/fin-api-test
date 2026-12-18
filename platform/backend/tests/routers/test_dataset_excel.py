@@ -537,3 +537,78 @@ class TestPlanExecuteExcel:
         assert response.status_code == 400, response.text
         assert "执行环境" in response.json()["detail"]
         assert _records(app_client) == []
+
+
+# ============ 值映射导入（字段字典 value_map：中文值升级 translate） ============
+
+class TestValueMapImport:
+    """常量字段配了值映射：导入中文值自动升级为 translate（执行期查表换编码），
+    填的已是编码原样保留，两边都不匹配报错并列出可选项。"""
+
+    UNIT_MAP = {"票": "vote", "箱型": "box", "计费吨": "ton"}
+
+    def _add_unit_map(self, app_client, world):
+        with app_client.factory() as db:
+            db.add(models.FieldDictionary(project_id=world.project_id, key="unit", label="单位",
+                                          value_map=dict(self.UNIT_MAP)))
+            db.commit()
+
+    def _last_dataset(self, app_client, world):
+        with app_client.factory() as db:
+            ds = db.query(models.DataSet).filter_by(case_id=world.case_id) \
+                .order_by(models.DataSet.id.desc()).first()
+            return dict(ds.rows[0].data or {})
+
+    def test_chinese_value_upgrades_to_translate(self, app_client, world, tester):
+        self._add_unit_map(app_client, world)
+        excel = _build_excel({"创建订单": [("order_no", "ON-9", "客户订单号"),
+                                          ("unit", "票", None)]})
+        r = _import(app_client.client, world.case_id, excel, "值映射.xlsx")
+        assert r.status_code == 200, r.text
+        body = self._last_dataset(app_client, world)["nodes"]["n1"]["params"]["body"]
+        assert body["unit"] == {"source": "translate", "value": "票", "map": dict(self.UNIT_MAP)}
+        assert body["order_no"] == {"source": "constant", "value": "ON-9"}
+
+    def test_array_path_falls_back_to_bare_key_map(self, app_client, world, tester):
+        """明细区键（含数组下标的完整路径）也能按末段回退找到裸键的值映射"""
+        self._add_unit_map(app_client, world)
+        excel = _build_excel({"创建订单": [
+            ("明细:put_amount.standard_list",),
+            ("#套", "值"),
+            ("#字段", "num", "unit"),
+            ("#说明", None, None),
+            ("", 2, "箱型"),
+        ]})
+        r = _import(app_client.client, world.case_id, excel, "明细值映射.xlsx")
+        assert r.status_code == 200, r.text
+        body = self._last_dataset(app_client, world)["nodes"]["n1"]["params"]["body"]
+        assert body["put_amount.standard_list.0.unit"] == {
+            "source": "translate", "value": "箱型", "map": dict(self.UNIT_MAP)}
+
+    def test_already_coded_value_stays_constant(self, app_client, world, tester):
+        self._add_unit_map(app_client, world)
+        excel = _build_excel({"创建订单": [("unit", "box", None)]})
+        r = _import(app_client.client, world.case_id, excel, "已编码.xlsx")
+        assert r.status_code == 200, r.text
+        body = self._last_dataset(app_client, world)["nodes"]["n1"]["params"]["body"]
+        assert body["unit"] == {"source": "constant", "value": "box"}
+
+    def test_unknown_value_reports_options(self, app_client, world, tester):
+        self._add_unit_map(app_client, world)
+        excel = _build_excel({"创建订单": [("unit", "托盘", None)]})
+        r = _import(app_client.client, world.case_id, excel, "未知值.xlsx")
+        assert r.status_code == 400, r.text
+        assert "托盘" in r.json()["detail"] and "可选" in r.json()["detail"]
+
+    def test_export_lists_value_map_candidates_in_description(self, app_client, world, tester):
+        self._add_unit_map(app_client, world)
+        with app_client.factory() as db:
+            ds = db.get(models.DataSet, world.dataset_id)
+            ds.rows[0].data = deepcopy(ROW)
+            ds.rows[0].data["nodes"]["n1"]["params"]["body"]["unit"] = \
+                {"source": "constant", "value": "vote"}
+            from sqlalchemy.orm.attributes import flag_modified
+            flag_modified(ds.rows[0], "data")
+            db.commit()
+        rows = _read_workbook(_export(app_client.client, world.dataset_id).content)["创建订单"]
+        assert ("unit", "vote", "单位；可选：票、箱型、计费吨") in rows
