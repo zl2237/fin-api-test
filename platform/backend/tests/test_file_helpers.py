@@ -80,6 +80,7 @@ class TestContentTypeFor:
         ("说明.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
         ("pack.tar.gz", "application/gzip"), ("a.zip", "application/zip"),
         ("readme.txt", "text/plain"), ("run.log", "text/plain"),
+        ("调用说明.md", "text/markdown"),
     ])
     def test_known_extensions_get_their_standard_type(self, name, expected):
         assert content_type_for(name) == expected

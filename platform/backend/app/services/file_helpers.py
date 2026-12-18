@@ -30,6 +30,7 @@ CONTENT_TYPES: dict[str, str] = {
     ".webp": "image/webp", ".bmp": "image/bmp",
     ".pdf": "application/pdf",
     ".txt": "text/plain", ".log": "text/plain", ".csv": "text/csv",
+    ".md": "text/markdown",
     ".json": "application/json", ".har": "application/json", ".xml": "application/xml",
     ".yaml": "application/yaml", ".yml": "application/yaml",
     ".doc": "application/msword",
