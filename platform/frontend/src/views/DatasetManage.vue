@@ -75,6 +75,13 @@
               <span class="ds-cnt">{{ nodeCount(d) }} 节点</span>
             </div>
             <el-button size="small" class="ds-add" :icon="Plus" @click="openCreate">新建数据集</el-button>
+            <el-tooltip
+              content="按导出格式填写：每个节点一个 sheet，往右加「数据2、数据3…」列即多套数据；导入后每列生成一个数据集并自动绑定"
+              placement="top" popper-class="app-tip"
+            >
+              <el-button size="small" class="ds-add" :loading="importingExcel" @click="pickExcel">导入 Excel</el-button>
+            </el-tooltip>
+            <input ref="excelInputRef" type="file" accept=".xlsx" class="excel-input" @change="onExcelPicked" />
           </div>
 
           <EmptyState
@@ -87,6 +94,7 @@
               <span class="main-title">{{ current.name }}</span>
               <span class="group-count">{{ view?.nodes.length || 0 }} 节点 · {{ configuredCount }} 已配置</span>
               <div class="main-actions">
+                <el-button size="small" @click="excelExportVisible = true">导出 Excel</el-button>
                 <el-button size="small" @click="copyDataset">复制</el-button>
                 <el-button size="small" @click="openEdit(current)">编辑信息</el-button>
                 <el-button size="small" type="danger" link @click="remove(current)">删除</el-button>
@@ -208,6 +216,14 @@
     <!-- 导出当前节点的入参 JSON：到另一个用例的同名节点「导入」还原 -->
     <NodeExportDialog v-model:visible="exportVisible" :exported="exported" :dirty="exportDirty" />
 
+    <!-- 导出数据集 Excel：自选要导出的常量参数（按数据集记住上次勾选） -->
+    <DatasetExcelExportDialog
+      v-model:visible="excelExportVisible"
+      :dataset-id="current?.id ?? 0"
+      :dataset-name="current?.name ?? ''"
+      :nodes="view?.nodes || []"
+    />
+
     <!-- 契约同步（节点保存后）：本节点绑定接口的字段契约 ↔ 各数据集参数出入预览，许可后全量同步 -->
     <ContractSyncDialog
       v-model:visible="syncDlgVisible"
@@ -231,6 +247,7 @@ import EmptyState from '@/components/EmptyState.vue'
 import ContractSyncDialog from '@/components/ContractSyncDialog.vue'
 import ImportJsonDialog from '@/components/ImportJsonDialog.vue'
 import NodeExportDialog from '@/components/NodeExportDialog.vue'
+import DatasetExcelExportDialog from '@/components/DatasetExcelExportDialog.vue'
 import NodeParamsTable from '@/components/NodeParamsTable.vue'
 import { buildNodeExport, type NodeExport, type NodeImportCounts } from '@/utils/nodeTransfer'
 import type { RefVarGroup } from '@/components/VarRefSelect.vue'
@@ -867,6 +884,43 @@ async function copyDataset() {
   }
 }
 
+// ===== Excel 导出 / 导入（常量参数多套录入）：导出走自选弹窗（记住上次勾选），导入每列一个数据集 =====
+const excelExportVisible = ref(false)
+const importingExcel = ref(false)
+const excelInputRef = ref<HTMLInputElement | null>(null)
+
+function pickExcel() {
+  excelInputRef.value?.click()
+}
+
+async function onExcelPicked(e: Event) {
+  const file = (e.target as HTMLInputElement).files?.[0]
+  ;(e.target as HTMLInputElement).value = '' // 允许重复选同一个文件
+  if (!file || !currentCase.value) return
+  try {
+    await ElMessageBox.confirm(
+      `将按 Excel 里的每个数据列（值 / 数据2…）各生成一个数据集（命名「${file.name.replace(/\.xlsx$/i, '')}-1/2/…」），并自动绑定为该用例的执行集（替换现有绑定），继续？`,
+      '导入 Excel 数据集',
+      { type: 'info', confirmButtonText: '导入' },
+    )
+  } catch {
+    return
+  }
+  importingExcel.value = true
+  try {
+    const created = await datasetApi.importExcel(currentCase.value.id, file)
+    ElMessage.success(`已导入 ${created.length} 个数据集并绑定（原绑定已替换）`)
+    await load()
+    // 切到导入的第一套（数据集条按 id 倒序，新数据集在最前）
+    current.value = created[0] ? caseDatasets.value.find((d) => d.id === created[0].id) || current.value : current.value
+    await loadView()
+  } catch (e: any) {
+    ElMessage.error({ message: e.message || '导入失败', duration: 8000 })
+  } finally {
+    importingExcel.value = false
+  }
+}
+
 onMounted(load)
 watch(() => store.currentProjectId, () => {
   currentCase.value = null
@@ -980,6 +1034,10 @@ watch(() => store.currentProjectId, () => {
 }
 .ds-add {
   border-style: dashed;
+}
+/* 隐藏的原生文件选择（点「导入 Excel」触发） */
+.excel-input {
+  display: none;
 }
 .main-head {
   display: flex;

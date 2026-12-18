@@ -39,11 +39,23 @@ class LaunchPlan:
 
 
 class LaunchMember(NamedTuple):
-    """要发射的一个成员：用例、选中的数据集（None = 用例自身绑定的全部数据集）、跑几轮"""
+    """要发射的一个成员：用例、选中的数据集（None = 用例自身绑定的全部数据集）、跑几轮
+
+    explicit_items：自带展开条目（形状与 plan_case_expansion 一致）。非空时跳过数据集
+    展开（环境校验保留）——执行方案现场 Excel 等按自备数据行发射的入口用。"""
 
     case: models.TestCase
     dataset_ids: list[int] | None = None
     run_count: int = 1
+    explicit_items: list[dict] | None = None
+
+
+def _ensure_case_env(db: Session, case) -> None:
+    """发射前环境校验（严格绑定口径，数据集展开与否都要过）。"""
+    if not getattr(case, "env_id", None):
+        raise ValueError(f"用例「{case.name}」未绑定执行环境，请先在用例列表的「执行环境」列选择")
+    if not crud.get_environment(db, case.env_id):
+        raise ValueError(f"用例「{case.name}」绑定的环境已不存在（id={case.env_id}），请重新绑定")
 
 
 def resolve_launch_items(db: Session, case, dataset_ids: list[int] | None = None) -> list[dict]:
@@ -54,10 +66,7 @@ def resolve_launch_items(db: Session, case, dataset_ids: list[int] | None = None
 
     单独成函数是为了「先校验、后建记录」：调用方先对全部成员校验，报错能点名是哪个用例，
     也不必为注定失败的批次白建记录。方案执行与批量执行都先对全部成员调本函数，再统一建记录。"""
-    if not getattr(case, "env_id", None):
-        raise ValueError(f"用例「{case.name}」未绑定执行环境，请先在用例列表的「执行环境」列选择")
-    if not crud.get_environment(db, case.env_id):
-        raise ValueError(f"用例「{case.name}」绑定的环境已不存在（id={case.env_id}），请重新绑定")
+    _ensure_case_env(db, case)
     return dataset_service.plan_case_expansion(db, case, dataset_ids=dataset_ids)
 
 
@@ -83,6 +92,7 @@ def build_launch_plans(db: Session, user_id: int, members: Sequence[LaunchMember
         for member in members:
             plans.append(_build_plan(db, member.case, user_id, trigger_type=trigger_type,
                                      dataset_ids=member.dataset_ids, run_count=member.run_count,
+                                     explicit_items=member.explicit_items,
                                      plan_id=plan_id, plan_run_id=plan_run_id))
         ensure_capacity(sum(len(plan.records) for plan in plans), concurrency)
         db.commit()
@@ -94,12 +104,18 @@ def build_launch_plans(db: Session, user_id: int, members: Sequence[LaunchMember
 
 def _build_plan(db: Session, case, user_id: int, *, trigger_type: str = "manual",
                 dataset_ids: list[int] | None = None, run_count: int = 1,
+                explicit_items: list[dict] | None = None,
                 plan_id: int | None = None, plan_run_id: str | None = None) -> LaunchPlan:
     """一个成员的发射计划：校验并展开 → 建记录（在调用方的事务里，不提交）→ 组装 specs。
 
     校验规则见 resolve_launch_items（同样抛 ValueError）。
-    run_count>1 时整组重复（记录数 = 数据集数 × run_count，批量造数口径）。"""
-    plan_items: list[dict] = resolve_launch_items(db, case, dataset_ids=dataset_ids)
+    run_count>1 时整组重复（记录数 = 数据集数 × run_count，批量造数口径）。
+    explicit_items 非空时跳过数据集展开（环境校验保留），条目由调用方自备。"""
+    if explicit_items is not None:
+        _ensure_case_env(db, case)
+        plan_items = explicit_items
+    else:
+        plan_items = resolve_launch_items(db, case, dataset_ids=dataset_ids)
 
     # 执行记录与 spec 的环境：用例绑定环境（严格绑定）
     launch_env_id = case.env_id

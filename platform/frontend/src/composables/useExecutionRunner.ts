@@ -125,13 +125,16 @@ export function useExecutionRunner() {
    * 本次运行按「基线 id」圈定：id ≥ execute 返回的最小 id——旧轮次 id 更小被排除，
    * 执行中陆续创建的成员行（id 恒大于基线）自动纳入。
    * 返回本次全部记录终态（超时含 running）；execute 失败（预检 400）原样抛出。
+   * opts.file 非空 = 现场 Excel 执行（sheet 按节点名匹配成员，每套数据一条记录）。
    */
   async function runPlanWithFeedback(
     planId: number,
     name: string,
-    opts: PollOptions = {},
+    opts: PollOptions & { file?: File } = {},
   ): Promise<ExecRecordLike[]> {
-    const started: ExecutionRecord[] = await planApi.execute(planId)
+    const started: ExecutionRecord[] = opts.file
+      ? await planApi.executeExcel(planId, opts.file)
+      : await planApi.execute(planId)
     favicon.running()
     const msg = ElMessage({ message: `方案「${name}」执行中...`, type: 'info', duration: 0 })
     const baseline = Math.min(...started.map((r) => r.id))

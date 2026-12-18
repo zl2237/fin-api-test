@@ -717,6 +717,14 @@ export const planApi = {
   remove: (id: number) => http.delete(`/plans/${id}`),
   // 一键执行：预检失败 400 零记录；返回本次全部记录（记录数 = Σ(成员数据集数 × run_count)）
   execute: (id: number) => http.post<ExecutionRecord[]>(`/plans/${id}/execute`).then((r) => r.data),
+  // 现场 Excel 执行：sheet 按节点显示名匹配成员用例，匹配的成员每套数据一条记录
+  executeExcel: (id: number, file: File) => {
+    const formData = new FormData()
+    formData.append('file', file)
+    return http.post<ExecutionRecord[]>(`/plans/${id}/execute-excel`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }).then((r) => r.data)
+  },
 }
 
 // ============ DataSet 数据集（入参配置中心：每个数据集 = 各节点入参的一套完整取值） ============
@@ -771,6 +779,20 @@ export const datasetApi = {
   // 清理悬空节点配置（画布节点已删）
   removeNodeConfig: (id: number, nodeId: string) =>
     http.delete(`/datasets/${id}/node-config/${encodeURIComponent(nodeId)}`).then((r) => r.data),
+  // 导出常量参数 Excel（每节点一个 sheet：键 | 值 | 说明）；selected = {"节点ID": [字段路径]} 自选清单，
+  // 缺省（null）导出全部常量字段。前端记住上次勾选，按数据集恢复
+  exportExcel: (id: number, selected?: Record<string, string[]>) =>
+    http.post<Blob>(`/datasets/${id}/export-excel`, { selected: selected ?? null },
+                    { responseType: 'blob' }).then((r) => r.data),
+  // Excel 多套数据导入：每个数据列（值 / 数据2…）生成一个数据集并自动绑定为执行集
+  importExcel: (caseId: number, file: File) => {
+    const formData = new FormData()
+    formData.append('file', file)
+    return http.post<DataSet[]>(`/datasets/import-excel`, formData, {
+      params: { case_id: caseId },
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }).then((r) => r.data)
+  },
 }
 
 // ============ ProjectVersion 项目版本 ============

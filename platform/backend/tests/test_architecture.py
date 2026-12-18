@@ -50,7 +50,7 @@ DELAYED_IMPORT_BASELINE = {
     "app/runtime/launch.py": 1,
     "app/main.py": 1,
     "app/routers/apis.py": 4,
-    "app/routers/datasets.py": 2,
+    "app/routers/datasets.py": 1,
     "app/routers/environments.py": 6,
     "app/routers/projects.py": 1,
     "app/routers/schedules.py": 1,

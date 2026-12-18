@@ -4,7 +4,7 @@ import { createApp, ref } from 'vue'
 vi.mock('@/api', () => ({
   caseApi: { execute: vi.fn() },
   execApi: { get: vi.fn(), list: vi.fn() },
-  planApi: { execute: vi.fn() },
+  planApi: { execute: vi.fn(), executeExcel: vi.fn() },
 }))
 vi.mock('element-plus', () => {
   const ElMessage: any = vi.fn(() => ({ close: vi.fn() }))
@@ -289,6 +289,18 @@ describe('useExecutionRunner', () => {
       const p = result.runPlanWithFeedback(3, '冒烟方案', { interval: 10 })
       await expect(p).rejects.toThrow('未绑定执行环境')
       expect(mockedList).not.toHaveBeenCalled()
+    })
+
+    it('带 file：走 executeExcel 通道，不走普通 execute', async () => {
+      const mockedPlanExecuteExcel = vi.mocked(planApi.executeExcel)
+      mockedPlanExecuteExcel.mockResolvedValue([prec(21, 'running')])
+      mockedList.mockResolvedValue(page([prec(21, 'success')]))
+      const { result } = withSetup(() => useExecutionRunner())
+      const p = result.runPlanWithFeedback(3, '录入费用方案', { interval: 10, file: new File([], '费用.xlsx') })
+      await vi.advanceTimersByTimeAsync(20)
+      await expect(p).resolves.toHaveLength(1)
+      expect(mockedPlanExecuteExcel).toHaveBeenCalledWith(3, expect.any(File))
+      expect(mockedPlanExecute).not.toHaveBeenCalled()
     })
   })
 

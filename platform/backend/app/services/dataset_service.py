@@ -22,6 +22,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from .. import crud, models
+from ..engine.topo import topo_order
 
 
 # ============ 行数据访问（单套语义：恒一行） ============
@@ -193,6 +194,41 @@ def plan_case_expansion(db: Session, case, dataset_ids=None) -> list:
                 "data": dict(r.data or {}),
                 "label": ds.name,
             },
+        })
+    return out
+
+
+# ============ 用例节点组织（数据集页页签 / Excel 导出 sheet / 方案 Excel 解析共用） ============
+
+def execution_order_nodes(dag: dict | None) -> list[dict]:
+    """画布节点，按用例实际执行的顺序排（由连线决定，拓扑序只有一份实现）。
+
+    没有连线的并行节点按引擎启动它们的顺序（节点 id 字典序）；排不进拓扑序的节点
+    （成环、入边指向已删除的节点）引擎不执行，排在最后——它们仍可能配过入参，得看得见。
+    """
+    nodes = [n for n in (dag or {}).get("nodes", []) if isinstance(n, dict) and n.get("id")]
+    # 坏数据（不是字典的连线）在这里直接忽略：数据集页不能因为编排里有脏数据就打不开
+    edges = [e for e in (dag or {}).get("edges", []) if isinstance(e, dict)]
+    ordered, unordered = topo_order({"nodes": nodes, "edges": edges})
+    by_id = {n["id"]: n for n in nodes}
+    return [by_id[node_id] for node_id in ordered + unordered if node_id in by_id]
+
+
+def validation_payload(db: Session, case, nodes_cfg: dict[str, dict]) -> list[dict]:
+    """组装静态校验载荷：行内 per-node params × 节点结构配置的 post_extract/assertions
+    （产出集与断言校验需要）。nodes_cfg = {"节点ID": {"params": ...}}。"""
+    struct = {c.node_id: c for c in db.query(models.CaseNodeConfig)
+              .filter(models.CaseNodeConfig.case_id == case.id).all()}
+    out = []
+    for n in execution_order_nodes(case.dag_config):
+        nid = n["id"]
+        rc = nodes_cfg.get(nid) or {}
+        c = struct.get(nid)
+        out.append({
+            "node_id": nid,
+            "params": rc.get("params") or {},
+            "post_extract": (c.post_extract if c else None) or [],
+            "assertions": (c.assertions if c else None) or [],
         })
     return out
 

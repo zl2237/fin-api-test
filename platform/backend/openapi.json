@@ -6568,6 +6568,84 @@
         }
       }
     },
+    "/api/plans/{plan_id}/execute-excel": {
+      "post": {
+        "tags": [
+          "执行方案"
+        ],
+        "summary": "Execute Excel",
+        "description": "现场 Excel 执行：上传数据集导出格式的 Excel（多套数据往右加列），sheet 按节点\n显示名匹配成员用例——匹配到的成员每套数据展开一条记录，未匹配的成员按原配置照常执行。",
+        "operationId": "execute_excel_api_plans__plan_id__execute_excel_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Plan Id"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_execute_excel_api_plans__plan_id__execute_excel_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExecutionRecordOut"
+                  },
+                  "title": "Response Execute Excel Api Plans  Plan Id  Execute Excel Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/datasets": {
       "get": {
         "tags": [
@@ -7184,6 +7262,163 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DataSetOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/datasets/{dataset_id}/export-excel": {
+      "post": {
+        "tags": [
+          "数据集"
+        ],
+        "summary": "Export Excel",
+        "description": "导出数据集常量参数 Excel：每个节点一个 sheet（键 | 值 | 说明），说明列来自字段字典。\nbody 传 selected = {\"节点ID\": [字段路径]} 时只导出勾选的键（前端记住上次勾选）；\n缺省导出全部常量字段。往右加「数据N」列即可多套录入。",
+        "operationId": "export_excel_api_datasets__dataset_id__export_excel_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Dataset Id"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DataSetExcelExportIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Data"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/datasets/import-excel": {
+      "post": {
+        "tags": [
+          "数据集"
+        ],
+        "summary": "Import Excel",
+        "description": "Excel 多套数据导入：每个数据列（值 / 数据2…）生成一个数据集（文件名-1/2/…），\n以第一个绑定数据集为底版（Excel 覆盖常量、动态来源保留），全量静态校验后自动绑定。",
+        "operationId": "import_excel_api_datasets_import_excel_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_excel_api_datasets_import_excel_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DataSetOut"
+                  },
+                  "title": "Response Import Excel Api Datasets Import Excel Post"
                 }
               }
             }
@@ -11418,6 +11653,36 @@
         "title": "BatchImportResultOut",
         "description": "批量导入类端点：消息 + 导入条数"
       },
+      "Body_execute_excel_api_plans__plan_id__execute_excel_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_execute_excel_api_plans__plan_id__execute_excel_post"
+      },
+      "Body_import_excel_api_datasets_import_excel_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_import_excel_api_datasets_import_excel_post"
+      },
       "Body_preview_har_api_apis_import_har_preview_post": {
         "properties": {
           "file": {
@@ -12110,6 +12375,30 @@
           "name"
         ],
         "title": "DataSetCreate"
+      },
+      "DataSetExcelExportIn": {
+        "properties": {
+          "selected": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected"
+          }
+        },
+        "type": "object",
+        "title": "DataSetExcelExportIn",
+        "description": "Excel 导出自选清单：selected = {\"节点ID\": [字段路径, ...]}；缺省 = 全部常量字段"
       },
       "DataSetNodeConfigSave": {
         "properties": {

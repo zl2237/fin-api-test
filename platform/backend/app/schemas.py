@@ -1318,6 +1318,11 @@ class DataSetNodeConfigSave(BaseModel):
     params: dict[str, Any] = {}       # {"body": {路径: spec}, "headers": {头名: spec}}
 
 
+class DataSetExcelExportIn(BaseModel):
+    """Excel 导出自选清单：selected = {"节点ID": [字段路径, ...]}；缺省 = 全部常量字段"""
+    selected: dict[str, list[str]] | None = None
+
+
 class DataSetRowOut(ORMBase):
     id: int
     dataset_id: int

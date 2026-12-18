@@ -4,20 +4,25 @@
 - GET /{id}/params-view：按用例 DAG 节点组织（节点 tab 数据源）
 - PUT /{id}/node-config：保存单节点 params（整体替换，含静态校验）
 - DELETE /{id}/node-config/{node_id}：清理悬空节点配置（画布节点已删）
+- POST /{id}/export-excel：节点常量参数导出 Excel（每节点一个 sheet，键/值/说明，可自选导出键）
+- POST /import-excel：Excel 多套数据导入（每个数据列一个数据集，自动绑定）
 
-服务层校验（dataset_service）抛 ValueError → 400 直给前端；
+服务层校验（dataset_service / dataset_excel）抛 ValueError → 400 直给前端；
 权限与项目内资源一致：登录即可管理，project_id 隔离由查询参数保证。
 """
-from fastapi import APIRouter, Depends, HTTPException
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi.responses import Response
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import crud, models, schemas
 from ..auth import get_current_user
+from ..crud.executions import ensure_case_not_running
 from ..database import get_db
-from ..engine.topo import topo_order
 from ..engine.validation import validate_case_configs
-from ..services import dataset_service as svc
+from ..services import dataset_excel, dataset_service as svc
 
 router = APIRouter(prefix="/api/datasets", tags=["数据集"])
 
@@ -53,7 +58,6 @@ def _owner_case(db: Session, obj: models.DataSet) -> models.TestCase:
 def _ensure_owner_not_running(db: Session, obj: models.DataSet, what: str) -> None:
     """归属用例执行中 → 禁止改数据集（执行读的是开跑时的配置，此时保存会让报告和当前配置对不上）。"""
     if obj.case_id:
-        from ..crud.executions import ensure_case_not_running
         _svc_call(ensure_case_not_running, db, obj.case_id, what)
 
 
@@ -63,25 +67,11 @@ def _dag_nodes(dag: dict | None) -> list[dict]:
 
 def _build_validation_payload(db: Session, case, ds: models.DataSet,
                               override: dict | None = None) -> list[dict]:
-    """组装静态校验载荷：行内 per-node params（可含本次保存覆盖）
-    × 节点配置的 post_extract/assertions（产出集与断言校验需要）。"""
+    """组装静态校验载荷：行内 per-node params（可含本次保存覆盖）× 节点结构配置。"""
     nodes_cfg = svc.node_configs(svc.row_data(ds))
     if override:
         nodes_cfg = {**nodes_cfg, **override}
-    struct = {c.node_id: c for c in db.query(models.CaseNodeConfig)
-              .filter(models.CaseNodeConfig.case_id == case.id).all()}
-    out = []
-    for n in _dag_nodes(case.dag_config):
-        nid = n["id"]
-        rc = nodes_cfg.get(nid) or {}
-        c = struct.get(nid)
-        out.append({
-            "node_id": nid,
-            "params": rc.get("params") or {},
-            "post_extract": (c.post_extract if c else None) or [],
-            "assertions": (c.assertions if c else None) or [],
-        })
-    return out
+    return svc.validation_payload(db, case, nodes_cfg)
 
 
 @router.get("", response_model=list[schemas.DataSetOut])
@@ -153,18 +143,8 @@ def delete(dataset_id: int, db: Session = Depends(get_db), user: models.User = D
 
 def _nodes_in_execution_order(dag: dict | None) -> list[dict]:
     """画布节点，按用例实际执行的顺序排（数据集页的节点页签）。
-
-    执行顺序由连线决定，拓扑序只有一份实现（engine/topo.py）——页签顺序和执行、报告里的
-    步骤顺序是同一个，不会因为画布上节点摆得零散而对不上。此前按画布位置排（从上到下、
-    从左到右）：节点摆得零散时页签顺序和实际执行顺序不一致，编辑数据集时有歧义。
-    没有连线的并行节点按引擎启动它们的顺序（节点 id 字典序）；排不进拓扑序的节点
-    （成环、入边指向已删除的节点）引擎不执行，排在最后——它们仍可能配过入参，得看得见。"""
-    nodes = _dag_nodes(dag)
-    # 坏数据（不是字典的连线）在这里直接忽略：数据集页不能因为编排里有脏数据就打不开
-    edges = [e for e in (dag or {}).get("edges", []) if isinstance(e, dict)]
-    ordered, unordered = topo_order({"nodes": nodes, "edges": edges})
-    by_id = {n["id"]: n for n in nodes}
-    return [by_id[node_id] for node_id in ordered + unordered if node_id in by_id]
+    实现在 dataset_service（与 Excel 导出 sheet、方案 Excel 解析共用同一份顺序）。"""
+    return svc.execution_order_nodes(dag)
 
 
 @router.get("/{dataset_id}/params-view", response_model=schemas.DatasetParamsViewOut)
@@ -261,3 +241,51 @@ def remove_node_config(dataset_id: int, node_id: str,
     obj = _svc_call(svc.remove_node_config, db, dataset_id, node_id, user_id=user.id)
     crud.log_operation(db, user, "update", "dataset", dataset_id, f"remove node-config {node_id}")
     return _fill_extra(db, obj)
+
+
+# ============ Excel 导出 / 导入（常量参数多套录入） ============
+
+_XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@router.post("/{dataset_id}/export-excel")
+def export_excel(dataset_id: int, data: schemas.DataSetExcelExportIn | None = None,
+                 db: Session = Depends(get_db),
+                 user: models.User = Depends(get_current_user)):
+    """导出数据集常量参数 Excel：每个节点一个 sheet（键 | 值 | 说明），说明列来自字段字典。
+    body 传 selected = {"节点ID": [字段路径]} 时只导出勾选的键（前端记住上次勾选）；
+    缺省导出全部常量字段。往右加「数据N」列即可多套录入。"""
+    ds = _get_or_404(db, dataset_id)
+    try:
+        content = dataset_excel.export_dataset_excel(db, ds, selected=data.selected if data else None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    crud.log_operation(db, user, "export", "dataset", ds.id, f"{ds.name} Excel")
+    # Content-Disposition 头只能 latin-1：中文名走 RFC 5987 的 filename*，回退名用固定 ASCII
+    return Response(
+        content=content,
+        media_type=_XLSX_MEDIA,
+        headers={"Content-Disposition":
+                 f'attachment; filename="dataset.xlsx"; '
+                 f"filename*=UTF-8''{quote(ds.name)}.xlsx"},
+    )
+
+
+@router.post("/import-excel", response_model=list[schemas.DataSetOut])
+async def import_excel(case_id: int, file: UploadFile,
+                       db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """Excel 多套数据导入：每个数据列（值 / 数据2…）生成一个数据集（文件名-1/2/…），
+    以第一个绑定数据集为底版（Excel 覆盖常量、动态来源保留），全量静态校验后自动绑定。"""
+    case = crud.get_testcase(db, case_id)
+    if not case:
+        raise HTTPException(404, f"用例不存在: {case_id}")
+    _svc_call(ensure_case_not_running, db, case_id, "导入数据集")
+    content = await file.read()
+    try:
+        dataset_excel.check_import_size(content)
+        objs = dataset_excel.import_datasets_excel(db, case, file.filename, content, user.id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    crud.log_operation(db, user, "import", "dataset", None,
+                       f"{file.filename} → {len(objs)} 个数据集（用例 {case.name}）")
+    return [_fill_extra(db, o) for o in objs]

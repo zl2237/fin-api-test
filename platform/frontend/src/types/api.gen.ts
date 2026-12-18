@@ -1381,6 +1381,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plans/{plan_id}/execute-excel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Execute Excel
+         * @description 现场 Excel 执行：上传数据集导出格式的 Excel（多套数据往右加列），sheet 按节点
+         *     显示名匹配成员用例——匹配到的成员每套数据展开一条记录，未匹配的成员按原配置照常执行。
+         */
+        post: operations["execute_excel_api_plans__plan_id__execute_excel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/datasets": {
         parameters: {
             query?: never;
@@ -1502,6 +1523,49 @@ export interface paths {
          * @description 清理悬空节点配置（画布节点已删，行内配置不再被执行）。
          */
         delete: operations["remove_node_config_api_datasets__dataset_id__node_config__node_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/datasets/{dataset_id}/export-excel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Excel
+         * @description 导出数据集常量参数 Excel：每个节点一个 sheet（键 | 值 | 说明），说明列来自字段字典。
+         *     body 传 selected = {"节点ID": [字段路径]} 时只导出勾选的键（前端记住上次勾选）；
+         *     缺省导出全部常量字段。往右加「数据N」列即可多套录入。
+         */
+        post: operations["export_excel_api_datasets__dataset_id__export_excel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/datasets/import-excel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Excel
+         * @description Excel 多套数据导入：每个数据列（值 / 数据2…）生成一个数据集（文件名-1/2/…），
+         *     以第一个绑定数据集为底版（Excel 覆盖常量、动态来源保留），全量静态校验后自动绑定。
+         */
+        post: operations["import_excel_api_datasets_import_excel_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2773,6 +2837,22 @@ export interface components {
              */
             count: number;
         };
+        /** Body_execute_excel_api_plans__plan_id__execute_excel_post */
+        Body_execute_excel_api_plans__plan_id__execute_excel_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+        };
+        /** Body_import_excel_api_datasets_import_excel_post */
+        Body_import_excel_api_datasets_import_excel_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+        };
         /** Body_preview_har_api_apis_import_har_preview_post */
         Body_preview_har_api_apis_import_har_preview_post: {
             /**
@@ -3093,6 +3173,16 @@ export interface components {
             name: string;
             /** Description */
             description?: string | null;
+        };
+        /**
+         * DataSetExcelExportIn
+         * @description Excel 导出自选清单：selected = {"节点ID": [字段路径, ...]}；缺省 = 全部常量字段
+         */
+        DataSetExcelExportIn: {
+            /** Selected */
+            selected?: {
+                [key: string]: string[];
+            } | null;
         };
         /** DataSetNodeConfigSave */
         DataSetNodeConfigSave: {
@@ -8184,6 +8274,43 @@ export interface operations {
             };
         };
     };
+    execute_excel_api_plans__plan_id__execute_excel_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path: {
+                plan_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_execute_excel_api_plans__plan_id__execute_excel_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutionRecordOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_datasets_api_datasets_get: {
         parameters: {
             query?: {
@@ -8481,6 +8608,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DataSetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_excel_api_datasets__dataset_id__export_excel_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path: {
+                dataset_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DataSetExcelExportIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_excel_api_datasets_import_excel_post: {
+        parameters: {
+            query: {
+                case_id: number;
+            };
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_import_excel_api_datasets_import_excel_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataSetOut"][];
                 };
             };
             /** @description Validation Error */

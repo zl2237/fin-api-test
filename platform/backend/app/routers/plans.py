@@ -4,7 +4,7 @@
 成员用例删除由 DB 级联清行（case_id ondelete=CASCADE），换绑数据集悬空不炸——
 详情接口标 dataset_missing，执行预检会给出精确指引。
 """
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from .. import crud, models, schemas
@@ -198,6 +198,23 @@ def execute(plan_id: int, db: Session = Depends(get_db),
     except ValueError as e:
         raise HTTPException(400, str(e))
     crud.log_operation(db, user, "execute", "plan", obj.id, obj.name)
+    return records
+
+
+@router.post("/{plan_id}/execute-excel", response_model=list[schemas.ExecutionRecordOut])
+async def execute_excel(plan_id: int, file: UploadFile, db: Session = Depends(get_db),
+                        user: models.User = Depends(get_current_user)):
+    """现场 Excel 执行：上传数据集导出格式的 Excel（多套数据往右加列），sheet 按节点
+    显示名匹配成员用例——匹配到的成员每套数据展开一条记录，未匹配的成员按原配置照常执行。"""
+    obj = _get_or_404(db, plan_id)
+    content = await file.read()
+    try:
+        records = plan_executor.run_plan(db, obj, user.id, trigger_type="plan",
+                                         excel_filename=file.filename, excel_content=content)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    crud.log_operation(db, user, "execute", "plan", obj.id,
+                       f"{obj.name} Excel执行（{file.filename}，{len(records)} 条记录）")
     return records
 
 
