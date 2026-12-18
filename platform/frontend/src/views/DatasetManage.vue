@@ -50,38 +50,42 @@
         <EmptyState v-else-if="!loading && !currentCase" description="选择左侧用例查看其数据集" />
 
         <template v-else-if="currentCase">
-          <!-- 该用例的数据集切换条（chip 可拖拽排序，顺序按用户记忆） -->
+          <!-- 该用例的数据集切换条（chip 可拖拽排序，顺序按用户记忆；chip 区横向滚动，按钮恒在右侧） -->
           <div class="ds-bar">
-            <div
-              v-for="d in orderedCaseDatasets"
-              :key="d.id"
-              class="ds-chip"
-              :class="{
-                on: current?.id === d.id,
-                dragging: dragId === d.id,
-                'drop-before': overId === d.id && overPos === 'before',
-                'drop-after': overId === d.id && overPos === 'after',
-              }"
-              draggable="true"
-              @click="select(d)"
-              @dragstart="onDragStart(d, $event)"
-              @dragover.prevent="onDragOver(d, $event)"
-              @drop.prevent="onDrop(d)"
-              @dragend="resetDrag"
-            >
-              <el-icon class="ds-icon"><Grid /></el-icon>
-              <span class="ds-name">{{ d.name }}</span>
-              <span v-if="d.bound" class="ds-bound">使用中</span>
-              <span class="ds-cnt">{{ nodeCount(d) }} 节点</span>
+            <div class="ds-scroll">
+              <div
+                v-for="d in orderedCaseDatasets"
+                :key="d.id"
+                class="ds-chip"
+                :class="{
+                  on: current?.id === d.id,
+                  dragging: dragId === d.id,
+                  'drop-before': overId === d.id && overPos === 'before',
+                  'drop-after': overId === d.id && overPos === 'after',
+                }"
+                draggable="true"
+                @click="select(d)"
+                @dragstart="onDragStart(d, $event)"
+                @dragover.prevent="onDragOver(d, $event)"
+                @drop.prevent="onDrop(d)"
+                @dragend="resetDrag"
+              >
+                <el-icon class="ds-icon"><Grid /></el-icon>
+                <span class="ds-name">{{ d.name }}</span>
+                <span v-if="d.bound" class="ds-bound">使用中</span>
+                <span class="ds-cnt">{{ nodeCount(d) }} 节点</span>
+              </div>
             </div>
-            <el-button size="small" class="ds-add" :icon="Plus" @click="openCreate">新建数据集</el-button>
-            <el-tooltip
-              content="按导出格式填写：每个节点一个 sheet，往右加「数据2、数据3…」列即多套数据；导入后每列生成一个数据集并自动绑定"
-              placement="top" popper-class="app-tip"
-            >
-              <el-button size="small" class="ds-add" :loading="importingExcel" @click="pickExcel">导入 Excel</el-button>
-            </el-tooltip>
-            <input ref="excelInputRef" type="file" accept=".xlsx" class="excel-input" @change="onExcelPicked" />
+            <div class="ds-actions">
+              <el-button size="small" class="ds-add" :icon="Plus" @click="openCreate">新建数据集</el-button>
+              <el-tooltip
+                content="按导出格式填写：每个节点一个 sheet，往右加「数据2、数据3…」列即多套数据；导入后每列生成一个数据集并自动绑定"
+                placement="top" popper-class="app-tip"
+              >
+                <el-button size="small" class="ds-add" :loading="importingExcel" @click="pickExcel">导入 Excel</el-button>
+              </el-tooltip>
+              <input ref="excelInputRef" type="file" accept=".xlsx" class="excel-input" @change="onExcelPicked" />
+            </div>
           </div>
 
           <EmptyState
@@ -957,7 +961,8 @@ watch(() => store.currentProjectId, () => {
   width: 14px;
   flex-shrink: 0;
 }
-/* 数据集切换条：吸顶（单行横向滚动，高度稳定供节点 tab sticky 对位） */
+/* 数据集切换条：吸顶（单行高度稳定供节点 tab sticky 对位）；
+   chip 区横向滚动，按钮区固定右侧——数据集再多「新建/导入」也不被挤出视口 */
 .ds-bar {
   position: sticky;
   top: 0;
@@ -966,12 +971,30 @@ watch(() => store.currentProjectId, () => {
   align-items: center;
   gap: 8px;
   flex-wrap: nowrap;
-  overflow-x: auto;
   margin: 0 -20px;
   padding: 8px 20px;
   background: var(--app-card);
 }
-.ds-bar .ds-chip,
+.ds-scroll {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0; /* 允许收缩，溢出才发生在自己身上而不是把按钮顶出去 */
+  overflow-x: auto;
+  padding: 1px; /* 聚焦描边/拖拽阴影不被 overflow 裁掉 */
+}
+.ds-scroll .ds-chip {
+  flex-shrink: 0;
+}
+.ds-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding-left: 8px;
+  border-left: 1px solid var(--app-border);
+}
 .ds-bar .ds-add {
   flex-shrink: 0;
 }
