@@ -26,7 +26,7 @@ export const PARAM_GROUPS = ['body', 'headers'] as const
 export type ParamGroup = (typeof PARAM_GROUPS)[number]
 export const PARAM_GROUP_LABEL: Record<ParamGroup, string> = { body: '请求体', headers: '请求头' }
 
-const SOURCE_LABEL: Record<ParamSource, string> = { constant: '常量', func: '函数', ref: '引用', sql: 'SQL' }
+const SOURCE_LABEL: Record<ParamSource, string> = { constant: '常量', func: '函数', ref: '引用', sql: 'SQL', translate: '翻译' }
 
 export interface NodeExportMeta {
   caseName: string
@@ -96,7 +96,7 @@ export function serializeNodeExport(exp: NodeExport): string {
 
 /** 导出里各有多少参数（按顶层来源计；嵌在常量里的来源不单列） */
 export function countParams(params: NodeParams): { total: number; bySource: Record<ParamSource, number> } {
-  const bySource: Record<ParamSource, number> = { constant: 0, func: 0, ref: 0, sql: 0 }
+  const bySource: Record<ParamSource, number> = { constant: 0, func: 0, ref: 0, sql: 0, translate: 0 }
   let total = 0
   for (const group of PARAM_GROUPS) {
     for (const spec of Object.values(params[group] || {})) {

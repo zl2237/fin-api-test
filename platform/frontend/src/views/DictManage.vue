@@ -95,13 +95,32 @@
     </div>
 
     <!-- 新增/编辑弹窗 -->
-    <el-dialog v-model="dialogVisible" :title="editing ? '编辑字典' : '新增字典'" width="420px" align-center :close-on-click-modal="false">
+    <el-dialog v-model="dialogVisible" :title="editing ? '编辑字典' : '新增字典'" width="520px" align-center :close-on-click-modal="false">
       <el-form ref="formRef" :model="form" :rules="formRules" label-width="80px">
         <el-form-item label="字段名" prop="key">
           <el-input v-model="form.key" placeholder="如 order_id / bl_no" />
         </el-form-item>
         <el-form-item label="中文名" prop="label">
           <el-input v-model="form.label" placeholder="如 订单ID / 提单号" />
+        </el-form-item>
+        <el-form-item label="值映射">
+          <template #label>
+            <span>值映射</span>
+            <HintTip content="中文→编码对照（如 报关=customs_clearance），可选。配置后节点参数可用「翻译」来源：用户填中文，执行时查表换成编码" />
+          </template>
+          <div class="vmap-block">
+            <div v-for="(row, i) in form.valueMapRows" :key="i" class="vmap-row">
+              <el-input v-model="row.cn" size="small" placeholder="中文（如 报关）" class="vmap-cn" />
+              <span class="vmap-eq">=</span>
+              <el-input v-model="row.code" size="small" placeholder="编码（如 customs_clearance）" class="vmap-code" />
+              <el-button size="small" text type="danger" @click="form.valueMapRows.splice(i, 1)">
+                <el-icon><Delete /></el-icon>
+              </el-button>
+            </div>
+            <el-button size="small" text type="primary" @click="form.valueMapRows.push({ cn: '', code: '' })">
+              + 添加映射
+            </el-button>
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -210,7 +229,7 @@ async function loadUsers() {
 // ===== 新增/编辑 =====
 const dialogVisible = ref(false)
 const editing = ref<FieldDictionary | null>(null)
-const form = ref({ key: '', label: '' })
+const form = ref({ key: '', label: '', valueMapRows: [] as { cn: string; code: string }[] })
 const saving = ref(false)
 // 字段级校验（el-form rules）：错误定位到输入框，替代提交时 if 判空 + toast
 const formRef = ref<FormInstance>()
@@ -219,16 +238,29 @@ const formRules: FormRules = {
   label: [{ required: true, whitespace: true, message: '请输入中文名', trigger: 'blur' }],
 }
 
+/** 值映射行 → value_map 对象（两边都填的行才收；全空 → undefined 清空映射） */
+function valueMapFromRows(rows: { cn: string; code: string }[]) {
+  const out: Record<string, string> = {}
+  for (const r of rows) {
+    if (r.cn.trim() && r.code.trim()) out[r.cn.trim()] = r.code.trim()
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
 function openCreate() {
   editing.value = null
-  form.value = { key: '', label: '' }
+  form.value = { key: '', label: '', valueMapRows: [] }
   dialogVisible.value = true
   nextTick(() => formRef.value?.clearValidate())
 }
 
 function onEdit(row: FieldDictionary) {
   editing.value = row
-  form.value = { key: row.key, label: row.label }
+  form.value = {
+    key: row.key,
+    label: row.label,
+    valueMapRows: Object.entries(row.value_map || {}).map(([cn, code]) => ({ cn, code })),
+  }
   dialogVisible.value = true
   nextTick(() => formRef.value?.clearValidate())
 }
@@ -240,11 +272,13 @@ async function onSave() {
     if (!store.currentProjectId) return
     saving.value = true
     try {
+      // 编辑时行全空 = 显式清空映射（null）；新增无映射则不带该字段
+      const value_map = valueMapFromRows(form.value.valueMapRows) ?? (editing.value ? null : undefined)
       if (editing.value) {
-        await dictApi.update(editing.value.id, { key: form.value.key.trim(), label: form.value.label.trim() })
+        await dictApi.update(editing.value.id, { key: form.value.key.trim(), label: form.value.label.trim(), value_map })
         ElMessage.success('已更新')
       } else {
-        await dictApi.create({ project_id: store.currentProjectId, key: form.value.key.trim(), label: form.value.label.trim() })
+        await dictApi.create({ project_id: store.currentProjectId, key: form.value.key.trim(), label: form.value.label.trim(), value_map: value_map === null ? undefined : value_map })
         ElMessage.success('已新增')
       }
       dialogVisible.value = false
@@ -365,6 +399,25 @@ watch(() => store.currentProjectId, (n, old) => {
   margin-top: 12px;
   display: flex;
   justify-content: flex-end;
+}
+/* 值映射编辑（中文=编码 行编辑） */
+.vmap-block {
+  width: 100%;
+}
+.vmap-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.vmap-cn {
+  flex: 1;
+}
+.vmap-eq {
+  color: var(--app-text-faint, #b0b0b0);
+}
+.vmap-code {
+  flex: 1.2;
 }
 
 </style>

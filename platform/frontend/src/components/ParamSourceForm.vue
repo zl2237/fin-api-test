@@ -5,6 +5,7 @@
         <el-radio-button value="constant">常量</el-radio-button>
         <el-radio-button value="ref">引用</el-radio-button>
         <el-radio-button value="func">函数</el-radio-button>
+        <el-radio-button value="translate">翻译</el-radio-button>
         <el-radio-button v-if="!banSql" value="sql">SQL</el-radio-button>
       </el-radio-group>
       <el-tooltip v-if="source === 'ref' || source === 'func'" content='解析值包成单元素数组（如接口要求 ["值"] 形态）' placement="top">
@@ -113,6 +114,52 @@
       </div>
     </template>
 
+    <!-- 来源5：中文查表翻译（Excel/数据集只存中文，执行时按映射换编码） -->
+    <template v-else-if="source === 'translate'">
+      <el-input
+        :model-value="typeof spec.value === 'string' ? spec.value : ''"
+        size="small"
+        :placeholder="translateHint || '填用户可读的中文，如 报关费 / 报关'"
+        @update:model-value="(v: string) => patch({ value: v })"
+      />
+      <div class="psf-null-row">
+        <span class="psf-arg-name">映射来源</span>
+        <el-radio-group
+          :model-value="spec.map && Object.keys(spec.map).length ? 'map' : 'ref'"
+          size="small"
+          @update:model-value="(k: any) => patch(k === 'map' ? { map: spec.map || {}, ref: undefined } : { ref: spec.ref || {}, map: undefined })"
+        >
+          <el-radio-button value="map">内联映射</el-radio-button>
+          <el-radio-button value="ref">上游映射变量</el-radio-button>
+        </el-radio-group>
+        <el-button
+          v-if="dictValueMapForField"
+          size="small"
+          type="primary"
+          link
+          @click="patch({ map: { ...dictValueMapForField } })"
+        >带入字段字典映射（{{ Object.keys(dictValueMapForField).length }} 项）</el-button>
+      </div>
+      <template v-if="spec.map && Object.keys(spec.map).length">
+        <el-input
+          v-model="translateMapText"
+          size="small"
+          type="textarea"
+          :autosize="{ minRows: 2, maxRows: 8 }"
+          placeholder='映射 JSON，如 {"报关": "customs_clearance"}'
+          @change="commitTranslateMap"
+        />
+        <div class="psf-hint">可选值：{{ Object.keys(spec.map).join(' / ') }}</div>
+      </template>
+      <VarRefSelect
+        v-else-if="spec.ref"
+        :model-value="{ node_id: spec.ref.node_id, var_path: spec.ref.var_path }"
+        :groups="refGroups"
+        placeholder="选择上游 list_match 提取的映射变量"
+        @update:model-value="(v) => patch({ ref: v })"
+      />
+    </template>
+
     <!-- 来源4：参数级标量 SQL（前 3 类参数解析完后执行；{{节点.变量}} 引用已产出值） -->
     <template v-else-if="source === 'sql' && !banSql">
       <el-input
@@ -164,11 +211,20 @@ const props = withDefaults(defineProps<{
   placeholder?: string
   /** 字段类型为 file：常量分支提供文件中心选择器（值 = file_id） */
   fileField?: boolean
+  /** 项目字段字典值映射集（字段路径 → {中文: 编码}）：translate 一键带入 */
+  dictValueMaps?: Record<string, Record<string, string>>
+  /** 当前编辑的字段路径（headers 行为空） */
+  fieldKey?: string
+  /** translate 值输入框提示（Excel 说明列的候选文案透传） */
+  translateHint?: string
 }>(), {
   refGroups: () => [],
   banSql: false,
   placeholder: '',
   fileField: false,
+  dictValueMaps: () => ({}),
+  fieldKey: '',
+  translateHint: '',
 })
 const emit = defineEmits<{
   (e: 'update:modelValue', v: ParamSpec): void
@@ -198,7 +254,42 @@ function onSourceChange(src: string) {
   if (src === 'ref') Object.assign(next, { node_id: '', var_path: '' })
   if (src === 'func') next.func = FUNC_REGISTRY[0].name
   if (src === 'sql') next.sql = ''
+  if (src === 'translate') next.value = ''
   emitSpec(next)
+}
+
+// ===== translate 编辑 =====
+/** 字段在项目值映射集里的映射（完整路径 → 数组通配形式都认） */
+const dictValueMapForField = computed<Record<string, string> | null>(() => {
+  const maps = props.dictValueMaps || {}
+  const key = props.fieldKey || ''
+  if (!key) return null
+  const wild = key.replace(/\.\d+(?=\.|$)/g, '.*')
+  return maps[key] || maps[wild] || null
+})
+const translateMapText = ref('')
+watch(
+  () => [props.modelValue, source.value] as const,
+  () => {
+    if (source.value !== 'translate') return
+    const m = spec.value.map
+    translateMapText.value = m && Object.keys(m).length ? JSON.stringify(m, null, 2) : ''
+  },
+  { immediate: true },
+)
+function commitTranslateMap(text: string) {
+  const s = (text ?? '').trim()
+  if (!s) {
+    patch({ map: undefined, ref: spec.value.ref || {} })
+    return
+  }
+  try {
+    const parsed = JSON.parse(s)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      patch({ map: parsed, ref: undefined })
+      return
+    }
+  } catch { /* 非法 JSON 原样留在输入框，下次 change 再试 */ }
 }
 
 // ===== constant 编辑 =====

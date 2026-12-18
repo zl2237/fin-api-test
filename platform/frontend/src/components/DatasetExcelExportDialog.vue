@@ -1,30 +1,28 @@
 <template>
   <el-dialog v-model="show" title="导出 Excel：选择要导出的参数" width="600px" align-center>
     <p class="dialog-tip">
-      勾选要写进 Excel 的参数（只含常量来源，引用/函数/SQL 的取值来源不进 Excel）。
-      每个节点一个 sheet，勾选会按数据集记住，下次导出自动恢复。
+      勾选要写进 Excel 的参数（只含常量/字典翻译来源，引用/函数/SQL 的取值来源不进 Excel）。
+      每个节点一个 sheet，没有可填参数的节点不生成 sheet；勾选会按数据集记住，下次导出自动恢复。
     </p>
-    <EmptyState v-if="!hasAnyConstant" description="该数据集没有常量参数可导出（Excel 只会有节点表头）" :image-size="60" />
+    <EmptyState v-if="!hasAnyConstant" description="该数据集没有可填参数可导出（常量/字典翻译都为零）" :image-size="60" />
     <div v-else class="node-list">
-      <div v-for="n in nodes" :key="n.node_id" class="node-block">
+      <div v-for="n in exportableNodes" :key="n.node_id" class="node-block">
         <div class="node-head">
           <el-checkbox
             :model-value="nodeAllChecked(n)"
             :indeterminate="nodeSomeChecked(n) && !nodeAllChecked(n)"
-            :disabled="!constantParams(n).length"
             @change="toggleNode(n, $event as boolean)"
           >
             <span class="node-label">{{ n.label || n.node_id }}</span>
           </el-checkbox>
           <span class="node-api">{{ n.api_name }}</span>
         </div>
-        <el-checkbox-group v-if="constantParams(n).length" v-model="picked[n.node_id]" class="param-list">
+        <el-checkbox-group v-model="picked[n.node_id]" class="param-list">
           <el-checkbox v-for="p in constantParams(n)" :key="p.key" :value="p.key">
             <span class="param-key">{{ p.key }}</span>
             <span v-if="p.label" class="param-label"> · {{ p.label }}</span>
           </el-checkbox>
         </el-checkbox-group>
-        <div v-else class="no-params">无常量参数</div>
       </div>
     </div>
     <template #footer>
@@ -66,6 +64,9 @@ const picked = reactive<ExportSelection>({})
 const exporting = ref(false)
 
 const hasAnyConstant = computed(() => props.nodes.some((n) => constantParams(n).length > 0))
+
+/** 只列有可填参数的节点（与后端导出口径一致：无可填字段不生成 sheet） */
+const exportableNodes = computed(() => props.nodes.filter((n) => constantParams(n).length > 0))
 
 function nodeAllChecked(n: DatasetNodeView): boolean {
   const keys = constantParams(n)
@@ -147,10 +148,5 @@ async function doExport() {
 }
 .param-label {
   color: var(--app-text-secondary, #909399);
-}
-.no-params {
-  padding-left: 24px;
-  color: var(--app-text-faint, #b0b0b0);
-  font-size: 12px;
 }
 </style>

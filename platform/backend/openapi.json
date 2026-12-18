@@ -9060,6 +9060,68 @@
         }
       }
     },
+    "/api/field-dictionaries/value-maps": {
+      "get": {
+        "tags": [
+          "字段字典"
+        ],
+        "summary": "Get Value Maps",
+        "description": "返回 {key: value_map}（仅配置了值映射的条目）：参数编辑器配置 translate\n来源时，把映射内联进 spec（map 随参数配置走快照，执行期不再查库）",
+        "operationId": "get_value_maps_api_field_dictionaries_value_maps_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/field-dictionaries/batch": {
       "post": {
         "tags": [
@@ -14102,6 +14164,20 @@
       },
       "FieldDictItemIn": {
         "properties": {
+          "value_map": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value Map"
+          },
           "key": {
             "type": "string",
             "maxLength": 200,
@@ -14145,6 +14221,20 @@
       },
       "FieldDictionaryCreate": {
         "properties": {
+          "value_map": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value Map"
+          },
           "project_id": {
             "type": "integer",
             "title": "Project Id"
@@ -14221,6 +14311,20 @@
             "type": "string",
             "title": "Label"
           },
+          "value_map": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value Map"
+          },
           "updated_at": {
             "anyOf": [
               {
@@ -14267,6 +14371,20 @@
       },
       "FieldDictionaryUpdate": {
         "properties": {
+          "value_map": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value Map"
+          },
           "key": {
             "anyOf": [
               {

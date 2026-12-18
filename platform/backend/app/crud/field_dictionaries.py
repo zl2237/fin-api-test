@@ -63,6 +63,7 @@ def batch_upsert_field_dictionaries(db: Session, project_id: int, items: list[sc
         existing = get_field_dictionary_by_key(db, project_id, item.key)
         if existing:
             existing.label = item.label
+            existing.value_map = item.value_map
             if user_id is not None:
                 existing.updated_by = user_id
         else:
@@ -70,6 +71,7 @@ def batch_upsert_field_dictionaries(db: Session, project_id: int, items: list[sc
                 project_id=project_id,
                 key=item.key,
                 label=item.label,
+                value_map=item.value_map,
                 created_by=user_id,
                 updated_by=user_id,
             )
@@ -85,3 +87,12 @@ def get_field_dict_map(db: Session, project_id: int) -> dict:
         models.FieldDictionary.project_id == project_id
     ).all()
     return {r[0]: r[1] for r in rows}
+
+
+def get_field_dict_value_maps(db: Session, project_id: int) -> dict:
+    """返回 {key: value_map}（仅配置了值映射的条目），供参数编辑器内联 translate 映射"""
+    rows = db.query(models.FieldDictionary.key, models.FieldDictionary.value_map).filter(
+        models.FieldDictionary.project_id == project_id,
+        models.FieldDictionary.value_map.isnot(None),
+    ).all()
+    return {r[0]: r[1] for r in rows if r[1]}

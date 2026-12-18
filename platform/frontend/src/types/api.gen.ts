@@ -1964,6 +1964,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/field-dictionaries/value-maps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Value Maps
+         * @description 返回 {key: value_map}（仅配置了值映射的条目）：参数编辑器配置 translate
+         *     来源时，把映射内联进 spec（map 随参数配置走快照，执行期不再查库）
+         */
+        get: operations["get_value_maps_api_field_dictionaries_value_maps_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/field-dictionaries/batch": {
         parameters: {
             query?: never;
@@ -3821,6 +3842,10 @@ export interface components {
          * @description 批量导入单行：key=label
          */
         FieldDictItemIn: {
+            /** Value Map */
+            value_map?: {
+                [key: string]: string;
+            } | null;
             /** Key */
             key: string;
             /** Label */
@@ -3841,6 +3866,10 @@ export interface components {
          * @description 新增一条
          */
         FieldDictionaryCreate: {
+            /** Value Map */
+            value_map?: {
+                [key: string]: string;
+            } | null;
             /** Project Id */
             project_id: number;
             /** Key */
@@ -3864,6 +3893,10 @@ export interface components {
             key: string;
             /** Label */
             label: string;
+            /** Value Map */
+            value_map?: {
+                [key: string]: string;
+            } | null;
             /** Updated At */
             updated_at?: string | null;
             /** Updated By */
@@ -3876,6 +3909,10 @@ export interface components {
          * @description 更新一条：带的字段才改。key / label 显式传 null 是 422——此前一路落到数据库的非空约束上
          */
         FieldDictionaryUpdate: {
+            /** Value Map */
+            value_map?: {
+                [key: string]: string;
+            } | null;
             /** Key */
             key?: string | null;
             /** Label */
@@ -9413,6 +9450,39 @@ export interface operations {
                     "application/json": {
                         [key: string]: string;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_value_maps_api_field_dictionaries_value_maps_get: {
+        parameters: {
+            query: {
+                project_id: number;
+            };
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

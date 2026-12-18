@@ -501,6 +501,9 @@ class FieldDictionary(Base):
     project_id: Mapped[int] = mapped_column(Integer, ForeignKey("projects.id"), nullable=False, index=True, comment="所属项目ID")
     key: Mapped[str] = mapped_column(String(200), nullable=False, comment="字段英文名：如 order_id / bl_no")
     label: Mapped[str] = mapped_column(String(100), nullable=False, comment="字段中文名：如 订单ID / 提单号")
+    value_map: Mapped[dict | None] = mapped_column(
+        JSON, nullable=True,
+        comment="值映射（中文→编码），如 {\"报关\":\"customs_clearance\"}；translate 来源参数执行时按此查表")
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=datetime.now, comment="创建时间")
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now, comment="最近更新时间")
     created_by: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="创建人 user_id")

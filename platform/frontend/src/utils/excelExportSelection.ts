@@ -11,10 +11,10 @@ export type ExportSelection = Record<string, string[]>
 
 const STORAGE_KEY = 'fin_ds_excel_export'
 
-/** 节点的常量参数键（source=constant 的 body 字段；ref/func/sql 不是可填值，不进 Excel） */
+/** 节点的可填参数键（constant + translate 的 body 字段；ref/func/sql 不是可填值，不进 Excel） */
 export function constantKeys(node: DatasetNodeView): string[] {
   const body = node.params?.body || {}
-  return Object.keys(body).filter((k) => body[k]?.source === 'constant')
+  return Object.keys(body).filter((k) => ['constant', 'translate'].includes(body[k]?.source))
 }
 
 /** 节点的常量参数（键 + 接口字段中文名，展示用） */

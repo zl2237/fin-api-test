@@ -56,7 +56,7 @@ vi.mock('@/api', () => ({
   authApi: { me: vi.fn(async () => ({ id: 1, username: 'u', role: 'admin', must_change_password: false })) },
   projectApi: { list: vi.fn(async () => [{ id: 1, name: 'P1' }]) },
   envApi: { list: vi.fn(async () => []) },
-  dictApi: { getMap: vi.fn(async () => ({})) },
+  dictApi: { getMap: vi.fn(async () => ({})), getValueMaps: vi.fn(async () => ({})) },
   caseApi: { list: vi.fn(async () => CASES), get: vi.fn() },
   caseGroupApi: { list: vi.fn(async () => []) },
   datasetApi: {

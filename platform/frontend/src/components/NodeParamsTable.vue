@@ -56,6 +56,8 @@
                   :model-value="shownBodyRows[idx].spec"
                   :ref-groups="refGroups"
                   :file-field="fieldTypeMap[shownBodyRows[idx].path] === 'file'"
+                  :dict-value-maps="dictValueMaps"
+                  :field-key="shownBodyRows[idx].path.trim()"
                   @update:model-value="(v) => (shownBodyRows[idx].spec = v)"
                 />
               </div>
@@ -147,6 +149,8 @@ const props = defineProps<{
   fields?: ApiField[]
   refGroups?: RefVarGroup[]
   lockBodyAdd?: boolean
+  /** 项目字段字典值映射集（字段路径 → {中文: 编码}）：translate 来源一键带入 */
+  dictValueMaps?: Record<string, Record<string, string>>
 }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: NodeParams): void }>()
 

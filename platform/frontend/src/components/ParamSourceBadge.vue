@@ -19,6 +19,8 @@
         :ban-sql="banSql"
         :placeholder="placeholder"
         :file-field="fileField"
+        :dict-value-maps="dictValueMaps"
+        :field-key="fieldKey"
         @update:model-value="(v) => emit('update:modelValue', v)"
         @open-picker="filePickerVisible = true"
       />
@@ -51,11 +53,17 @@ const props = withDefaults(defineProps<{
   placeholder?: string
   /** 字段类型为 file：常量摘要显示「文件#ID」，编辑表单提供文件选择器 */
   fileField?: boolean
+  /** 项目字段字典值映射集（translate 一键带入，NodeParamsTable 透传） */
+  dictValueMaps?: Record<string, Record<string, string>>
+  /** 当前字段路径（translate 匹配字典映射用） */
+  fieldKey?: string
 }>(), {
   refGroups: () => [],
   banSql: false,
   placeholder: '输入常量值',
   fileField: false,
+  dictValueMaps: () => ({}),
+  fieldKey: '',
 })
 const emit = defineEmits<{ (e: 'update:modelValue', v: ParamSpec): void }>()
 
@@ -67,9 +75,9 @@ const spec = computed<ParamSpec>(() => {
 })
 
 const tagType = computed(() =>
-  ({ constant: 'info', ref: 'success', func: 'warning', sql: 'danger' })[spec.value.source] || 'info')
+  ({ constant: 'info', ref: 'success', func: 'warning', sql: 'danger', translate: 'primary' })[spec.value.source] || 'info')
 const tagLabel = computed(() =>
-  ({ constant: '常量', ref: '引用', func: '函数', sql: 'SQL' })[spec.value.source] || spec.value.source)
+  ({ constant: '常量', ref: '引用', func: '函数', sql: 'SQL', translate: '翻译' })[spec.value.source] || spec.value.source)
 
 // 常量容器（整组对象/数组，单行可达几十 KB）的 stringify 摘要缓存：
 // value 引用不变（未编辑）时重渲染免重算——200 行表的全表重渲染热点

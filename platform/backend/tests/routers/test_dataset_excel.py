@@ -33,8 +33,16 @@ def _node(node_id, label=None):
 
 
 def _read_workbook(content: bytes):
-    wb = load_workbook(io.BytesIO(content))
-    return {ws.title: list(ws.iter_rows(values_only=True)) for ws in wb.worksheets}
+    """sheet 名 → 行列表（去掉行尾空白：openpyxl 会把短行 pad 到最宽行）"""
+    wb = load_workbook(io.BytesIO(content), read_only=True)
+    out = {}
+    for ws in wb.worksheets:
+        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        for r in rows:
+            while r and r[-1] is None:
+                r.pop()
+        out[ws.title] = [tuple(r) for r in rows]
+    return out
 
 
 def _export(client, dataset_id, selected=None):
@@ -113,16 +121,15 @@ class TestExport:
         assert response.status_code == 200, response.text
         assert response.headers["content-type"].startswith(XLSX)
         sheets = _read_workbook(response.content)
-        assert list(sheets) == ["创建订单", "付款"]  # sheet 顺序 = 用例执行顺序
+        # 「付款」节点参数全是 ref（无可填）→ 不导出 sheet（2026-12-18 口径）
+        assert list(sheets) == ["创建订单"]
         # n1 仅常量字段（说明列：字段字典「客户订单号」优先，无字典的字段用接口中文名）
         assert sheets["创建订单"] == [("键", "值", "说明"),
                                       ("order_no", "ON1", "客户订单号"),
                                       ("to_customer.put_amount", 100, "放入金额")]
-        # n2 的 body 是 ref 来源，不是常量：sheet 只有表头
-        assert sheets["付款"] == [("键", "值", "说明")]
 
     def test_selected_keys_only_export_what_user_picked(self, app_client, world, tester):
-        """自选清单：只导出勾选的键；整节点没勾 → sheet 只剩表头"""
+        """自选清单：只导出勾选的键；整节点没勾 → 无参数不导出该节点 sheet"""
         response = _export(app_client.client, world.dataset_id,
                            {"n1": ["to_customer.put_amount"], "n2": []})
 
@@ -130,12 +137,17 @@ class TestExport:
         sheets = _read_workbook(response.content)
         assert sheets["创建订单"] == [("键", "值", "说明"),
                                       ("to_customer.put_amount", 100, "放入金额")]
-        assert sheets["付款"] == [("键", "值", "说明")]
+        assert "付款" not in sheets
 
     def test_same_label_nodes_get_numbered_sheet_names(self, app_client, world, tester):
         with app_client.factory() as db:
             case = db.get(models.TestCase, world.case_id)
             case.dag_config = {"nodes": [_node("n1", "录入"), _node("n2", "录入")], "edges": []}
+            db.commit()
+            # n2 也得有可填参数（无参数节点不导出 sheet）才能验证同名编号
+            row = db.get(models.DataSetRow, db.query(models.DataSetRow).first().id)
+            row.data = {"nodes": {**ROW["nodes"],
+                                  "n2": {"params": {"body": {"action": {"source": "constant", "value": "submit"}}}}}}
             db.commit()
 
         sheets = _read_workbook(_export(app_client.client, world.dataset_id).content)
@@ -269,6 +281,129 @@ class TestImport:
     def test_missing_case_is_404(self, app_client, tester):
         excel = _build_excel({"创建订单": [("order_no", "ON-1", "客户订单号")]})
         assert _import(app_client.client, 999999, excel).status_code == 404
+
+
+# ============ 明细区（数组参数多行录入）与 translate 中文字段 ============
+
+_COST_MAP = {"报关费": 22, "仓储费": 23, "装卸费": 24}
+
+
+def _detail_row() -> dict:
+    """底版：n1 带两条费用的明细（cost_id 是 translate 中文查表，说明列带候选）"""
+    body = {"order_no": {"source": "constant", "value": "ON1"}}
+    for i, (name, price) in enumerate([("报关费", 10), ("仓储费", 5)]):
+        body[f"put_amount.standard_list.{i}.cost_id"] = \
+            {"source": "translate", "value": name, "map": _COST_MAP}
+        body[f"put_amount.standard_list.{i}.unit_price"] = {"source": "constant", "value": price}
+        body[f"put_amount.standard_list.{i}.rowIndex"] = {"source": "constant", "value": i}
+    return {"nodes": {**ROW["nodes"], "n1": {"params": {"body": body}}}}
+
+
+def _set_detail_row(app_client, world):
+    """把明细底版写进当前 bound 数据集（前面的导入测试会换绑，不能用固定 dataset_id）"""
+    with app_client.factory() as db:
+        ds = db.query(models.DataSet).filter(models.DataSet.case_id == world.case_id,
+                                             models.DataSet.bound == True).first()
+        row = db.query(models.DataSetRow).filter(models.DataSetRow.dataset_id == ds.id).first()
+        row.data = _detail_row()
+        db.commit()
+
+
+class TestDetailSheet:
+    def test_export_expands_array_params_into_detail_block(self, app_client, world, tester):
+        _set_detail_row(app_client, world)
+        sheets = _read_workbook(_export(app_client.client, world.dataset_id).content)
+        rows = sheets["创建订单"]
+        assert rows[0] == ("键", "值", "说明")
+        assert rows[1] == ("order_no", "ON1", "客户订单号")
+        assert rows[2] == ("明细:put_amount.standard_list",)
+        # #套 行按套合并单元格（B 列起整组一格），非锚点列读回为 None
+        assert rows[3] == ("#套", "值")
+        assert rows[4] == ("#字段", "cost_id", "unit_price", "rowIndex")
+        # cost_id 的说明带映射候选（照着填不会错）；rowIndex 注明自动生成；无说明的列为空
+        assert rows[5] == ("#说明", "可选：报关费、仓储费、装卸费", None, "（自动按行号生成）")
+        # 数据行 = 明细条目：cost_id 导出的是 translate 的中文值（编码在执行时查表换出）
+        assert rows[6] == (None, "报关费", 10, 0)
+        assert rows[7] == (None, "仓储费", 5, 1)
+
+    def test_import_rebuilds_indices_for_any_number_of_rows(self, app_client, world, tester):
+        """明细区任意行数 → 下标自动重建、rowIndex 强制行号、translate 继承映射只换中文值"""
+        _set_detail_row(app_client, world)  # 底版带 translate 配置（cost_id 中文查表）
+        excel = _build_excel({"创建订单": [
+            ("order_no", "ON-9", "客户订单号"),
+            ("明细:put_amount.standard_list",),
+            ("#套", "值", "值", "值"),
+            ("#字段", "cost_id", "unit_price", "rowIndex"),
+            ("#说明", "可选：报关费、仓储费、装卸费", "单价", "（自动）"),
+            ("", "装卸费", 8, 99),   # rowIndex 用户填的 99 会被行号覆盖
+            ("", "报关费", 10, 0),
+            ("", "仓储费", 5, 1),
+        ]})
+
+        response = _import(app_client.client, world.case_id, excel, filename="费用.xlsx")
+
+        assert response.status_code == 200, response.text
+        body = _case_datasets(app_client, world.case_id)[1]["rows"][0]["nodes"]["n1"]["params"]["body"]
+        for i, (name, price) in enumerate([("装卸费", 8), ("报关费", 10), ("仓储费", 5)]):
+            p = f"put_amount.standard_list.{i}."
+            assert body[f"{p}cost_id"] == {"source": "translate", "value": name, "map": _COST_MAP}
+            assert body[f"{p}unit_price"] == {"source": "constant", "value": price}
+            assert body[f"{p}rowIndex"] == {"source": "constant", "value": i}
+        assert body["order_no"] == {"source": "constant", "value": "ON-9"}
+        # n2 的 ref 参数原样保留（底版合并）
+        assert _case_datasets(app_client, world.case_id)[1]["rows"][0]["nodes"]["n2"] == \
+            {"params": N2_PARAMS}
+
+    def test_import_detail_multi_set_with_per_set_row_counts(self, app_client, world, tester):
+        """明细区多套：每套一组字段列，各套条数独立（该套空行不计入）"""
+        excel = _build_excel({"创建订单": [
+            ("明细:put_amount.standard_list",),
+            ("#套", "值", "值", "值", "数据2", "数据2", "数据2"),
+            ("#字段", "cost_id", "unit_price", "rowIndex", "cost_id", "unit_price", "rowIndex"),
+            ("", "报关费", 10, 0, "仓储费", 5, 0),
+            ("", "装卸费", 8, 1, None, None, None),
+        ]})
+
+        response = _import(app_client.client, world.case_id, excel, filename="多套.xlsx")
+
+        assert response.status_code == 200, response.text
+        datasets = _case_datasets(app_client, world.case_id)
+        assert [d["name"] for d in datasets[1:]] == ["多套-1", "多套-2"]
+        first = datasets[1]["rows"][0]["nodes"]["n1"]["params"]["body"]
+        second = datasets[2]["rows"][0]["nodes"]["n1"]["params"]["body"]
+        assert [first[f"put_amount.standard_list.{i}.cost_id"]["value"] for i in range(2)] == \
+            ["报关费", "装卸费"]
+        assert [second[f"put_amount.standard_list.{i}.cost_id"]["value"] for i in range(1)] == ["仓储费"]
+        assert "put_amount.standard_list.1.cost_id" not in second  # 套2 只有一条
+
+    def test_import_detail_without_field_row_is_rejected(self, app_client, world, tester):
+        excel = _build_excel({"创建订单": [
+            ("明细:put_amount.standard_list",),
+            ("", "报关费", 10),
+        ]})
+        assert "缺少 #字段 行" in _import(app_client.client, world.case_id, excel).json()["detail"]
+
+    def test_plan_execute_excel_with_detail_rows(self, app_client, world, tester, launches):
+        """方案现场 Excel 明细区：每套展开一条记录，明细行数独立"""
+        _set_detail_row(app_client, world)
+        plan_id = _plan_with_member(app_client, world.case_id, world.dataset_id)
+        excel = _build_excel({"创建订单": [
+            ("明细:put_amount.standard_list",),
+            ("#套", "值", "值", "值", "数据2", "数据2", "数据2"),
+            ("#字段", "cost_id", "unit_price", "rowIndex", "cost_id", "unit_price", "rowIndex"),
+            ("", "报关费", 10, 0, "装卸费", 8, 0),
+            ("", "仓储费", 5, 1, None, None, None),
+        ]})
+
+        response = app_client.client.post(f"{PLANS}/{plan_id}/execute-excel",
+                                          files={"file": ("费用.xlsx", excel, XLSX)})
+
+        assert response.status_code == 200, response.text
+        assert len(launches[0][0]) == 2
+        first = launches[0][0][0].dataset_row["nodes"]["n1"]["params"]["body"]
+        second = launches[0][0][1].dataset_row["nodes"]["n1"]["params"]["body"]
+        assert first["put_amount.standard_list.1.cost_id"]["value"] == "仓储费"
+        assert "put_amount.standard_list.1.cost_id" not in second
 
 
 # ============ 执行方案现场 Excel ============

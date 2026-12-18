@@ -32,6 +32,17 @@ def get_map(
     return crud.get_field_dict_map(db, project_id)
 
 
+@router.get("/value-maps")
+def get_value_maps(
+    project_id: int,
+    db: Session = Depends(get_db),
+    _user: models.User = Depends(get_current_user),
+):
+    """返回 {key: value_map}（仅配置了值映射的条目）：参数编辑器配置 translate
+    来源时，把映射内联进 spec（map 随参数配置走快照，执行期不再查库）"""
+    return crud.get_field_dict_value_maps(db, project_id)
+
+
 @router.post("", response_model=schemas.FieldDictionaryOut)
 def create(
     data: schemas.FieldDictionaryCreate,

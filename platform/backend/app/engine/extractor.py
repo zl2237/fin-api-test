@@ -19,6 +19,12 @@
 节点失败、不进失败通知，提取结果改标 {"__miss__": 原因, "optional": true}
 （报告页灰显）；注册表仍写 None，下游引用/断言按「无值」自行消化。
 默认 optional 未标记 = 维持硬失败语义，存量用例零变化。
+
+列表转映射（source=list_match，2026-12-18）：{"name": "cost_dict", "source": "list_match",
+  "json_path": "$.data.list", "key_field": "cost_name", "value_field": "cost_id"}
+把列表响应转成 {key_field值: value_field值} 映射（如 中文费用名→cost_id），
+供参数 translate 来源按中文查编码。查表接口由用例编排的节点发起（本规则只做
+纯转换），重名条目后者覆盖；key/value 为空的条目跳过。
 """
 from typing import Any
 
@@ -88,6 +94,8 @@ class Extractor:
                 continue
             if rule.get("source", "response") == "db":
                 val = self._extract_from_db(rule, registry, self_node)
+            elif rule.get("source") == "list_match":
+                val = self._extract_list_match(response, rule)
             else:
                 val = self._extract_from_response(response, rule)
             extracted[name] = val
@@ -107,6 +115,34 @@ class Extractor:
         if not matches:
             return _err(f"jsonpath 未命中：{json_path}")
         return matches[0].value
+
+    def _extract_list_match(self, response: Any, rule: dict) -> Any:
+        """列表转映射（{key_field值: value_field值}）：translate 来源的查表字典。"""
+        json_path = (rule.get("json_path") or "").strip()
+        key_field = (rule.get("key_field") or "").strip()
+        value_field = (rule.get("value_field") or "").strip()
+        if not json_path or not key_field or not value_field:
+            return _err("list_match 需要配置 json_path、key_field、value_field")
+        try:
+            matches = parse(json_path).find(response)
+        except Exception as e:
+            return _err(f"jsonpath 语法错误：{_clip(e, 120)}")
+        if not matches:
+            return _err(f"jsonpath 未命中：{json_path}")
+        items = matches[0].value
+        if not isinstance(items, list):
+            return _err(f"jsonpath 取到的不是数组（list_match 需要列表响应：{json_path}）")
+        out: dict[str, Any] = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            k, v = item.get(key_field), item.get(value_field)
+            if k is None or v is None:
+                continue  # key/value 缺失的条目不进映射（脏数据不拦截整表）
+            out[str(k)] = v  # 重名条目后者覆盖
+        if not out:
+            return _err(f"列表 {len(items)} 项中没有可用的 {key_field}/{value_field} 对")
+        return out
 
     def _extract_from_db(self, rule: dict, registry: VariableRegistry, self_node: str) -> Any:
         if not self.db_client:

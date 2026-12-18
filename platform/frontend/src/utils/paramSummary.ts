@@ -70,5 +70,12 @@ export function buildParamSummary(spec: ParamSpec, opts: ParamSummaryOptions = {
     const col = spec.column ? ` → ${escapeHtml(spec.column)}` : ''
     return `${bold('SQL')}${col} ${dim(cut((spec.sql || '').replace(/\s+/g, ' ')))}`
   }
+  if (spec.source === 'translate') {
+    const v = stringifyValue(spec.value)
+    const from = (spec.map && Object.keys(spec.map).length)
+      ? dim(`(${Object.keys(spec.map).length} 项映射)`)
+      : (spec.ref ? `${dim('←')} ${bold(cut(opts.refLabels?.[spec.ref.node_id || ''] || spec.ref.node_id || '?') + dim('.') + cut(spec.ref.var_path || '?'))}` : dim('（未配置映射）'))
+    return `${bold(cut(v || '（空）'))} ${from}`
+  }
   return ''
 }

@@ -1174,10 +1174,22 @@ class _KeyAndLabel(BaseModel):
     「order_id」是同一个字段；空白的不收（此前照收，字典里多出一条永远匹配不上字段的条目）。
     列宽（200 / 100）按去掉空白之后的长度算，超了是 422（此前到 MySQL 严格模式下是 500）"""
 
+    value_map: dict[str, str] | None = None
+    """值映射（中文→编码，translate 来源查表用）：键值首尾空白去掉，空映射归 None"""
+
     @field_validator("key", "label", mode="before", check_fields=False)
     @classmethod
     def _trim(cls, value: Any) -> Any:
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("value_map", mode="before", check_fields=False)
+    @classmethod
+    def _clean_value_map(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        out = {str(k).strip(): str(v).strip() for k, v in value.items()
+               if str(k).strip() and str(v).strip()}
+        return out or None
 
     @field_validator("key", "label", check_fields=False)
     @classmethod
@@ -1222,6 +1234,7 @@ class FieldDictionaryOut(ORMBase, AuditMixin):
     project_id: int
     key: str
     label: str
+    value_map: dict[str, str] | None = None
     updated_at: datetime | None = None
     updated_by: int | None = None
     updated_by_name: str | None = None

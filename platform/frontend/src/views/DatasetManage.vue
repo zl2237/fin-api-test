@@ -167,6 +167,7 @@
                       :model-value="drafts[n.node_id].params"
                       :fields="(n.fields as any) || []"
                       :ref-groups="refGroupsFor(n.node_id)"
+                      :dict-value-maps="dictValueMaps"
                       lock-body-add
                       @update:model-value="(v) => onDraftChange(n.node_id, v)"
                     />
@@ -176,7 +177,7 @@
               <EmptyState v-else-if="!viewLoading" description="用例编排中暂无节点，先去编排画布添加节点" :image-size="60" />
 
               <div class="pool-tip">
-                入参支持<b>常量 / 函数 / 引用 / SQL</b> 四种来源；常量可为对象或数组，内嵌引用自动求值。
+                入参支持<b>常量 / 函数 / 引用 / 翻译 / SQL</b> 五种来源；常量可为对象或数组，内嵌引用自动求值；翻译来源填中文、执行时查表换编码。
                 <el-button text size="small" class="help-link" @click="store.openCoreCapability('expression')">查看参数来源说明</el-button>
               </div>
             </div>
@@ -238,7 +239,7 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CaretRight, Document, Grid, Plus, WarningFilled } from '@element-plus/icons-vue'
-import { datasetApi, caseApi, caseGroupApi, apiApi, type DataSet, type DatasetParamsView, type DatasetNodeView, type ApiContractTemplate, type NodeParams, type ParamSpec, type TestCase, type CaseGroup } from '@/api'
+import { datasetApi, caseApi, caseGroupApi, apiApi, dictApi, type DataSet, type DatasetParamsView, type DatasetNodeView, type ApiContractTemplate, type NodeParams, type ParamSpec, type TestCase, type CaseGroup } from '@/api'
 import { useGroupTree, expandStorageKey, type GroupTreeNode } from '@/composables/useGroupTree'
 import { buildRefGroups, type RefGraphCtx } from '@/composables/useRefGroups'
 import { useAppStore } from '@/stores'
@@ -754,6 +755,8 @@ async function load() {
     cases.value = cs
     groups.value = gs
     datasets.value = ds
+    // 字段字典值映射（translate 来源一键带入）：随项目数据一起拉，失败不影响页面
+    dictValueMaps.value = await dictApi.getValueMaps(store.currentProjectId).catch(() => ({}))
     // 展开记忆优先；首次（无记忆）默认全展开（含未分组虚拟节点）并落记忆
     if (localStorage.getItem(expandStorageKey('datasetManage', store.currentProjectId)) === null) {
       expandedIds.value = [...gs.map((g) => g.id), UNGROUPED_ID]
@@ -888,6 +891,7 @@ async function copyDataset() {
 const excelExportVisible = ref(false)
 const importingExcel = ref(false)
 const excelInputRef = ref<HTMLInputElement | null>(null)
+const dictValueMaps = ref<Record<string, Record<string, string>>>({})
 
 function pickExcel() {
   excelInputRef.value?.click()

@@ -1,4 +1,4 @@
-"""四来源参数解析器：节点入参取值模型的唯一定义点（2026-09-30 定案）。
+"""五来源参数解析器：节点入参取值模型的唯一定义点（2026-09-30 定案；translate 2026-12-18 增补）。
 
 来源（单选，spec["source"]）：
 1. constant  手动常量：spec = {"source": "constant", "value": <any>}
@@ -12,6 +12,12 @@
 4. sql       参数级标量：spec = {"source": "sql", "sql": "SELECT ... {{n_create.bl_no}} ...",
                "column": "order_id"(可选，缺省取首行首列)}
              —— 执行结果按 本节点.参数路径 注册进注册表（供本节点后续参数与下游引用）
+5. translate 中文查表翻译：spec = {"source": "translate", "value": "报关费",
+               "map": {"报关费": 22, ...}(内联映射，来自字段字典值映射)
+               | "ref": {"node_id": "n_dict", "var_path": "cost_dict"}(上游映射变量)}
+             —— value 填用户可读的中文（Excel/数据集里只存中文），执行时查表换成编码
+             （如 cost_id、枚举编码）。映射由「查询字典」节点的 list_match 提取产出，
+             或字段字典的值映射内联；查不到值 → 节点失败并报可用项（防中文写错静默发出）
 ref/func 可附 "as_array": true——解析值包成单元素数组（存量 '[${x}]' 写法的等价迁移）。
 
 执行时序：节点内参数按 order_params 拓扑序逐个解析（SQL 在首个引用它的参数之前
@@ -125,4 +131,32 @@ def resolve_param(param_path: str, spec: dict, *, registry: VariableRegistry,
         # SQL 结果入池（定案：以 节点.参数路径 注册，下游与本节点后续参数直接引用）
         registry.write(self_node, param_path, val)
         return val
+    if source == "translate":
+        return _resolve_translate(param_path, spec, registry)
     raise ValueError(f"参数 {param_path}：未知来源 {source!r}")
+
+
+def _resolve_translate(param_path: str, spec: dict, registry: VariableRegistry) -> Any:
+    """中文查表翻译：value=用户可读中文，map=内联映射 或 ref=上游映射变量。
+
+    查不到值 → ValueError（节点失败，报可用项）：中文写错/字典变更不能静默把
+    原始中文发给被测系统。strip 后精确匹配（Excel 填写难免带首尾空格）。
+    """
+    raw = spec.get("value")
+    val = raw.strip() if isinstance(raw, str) else raw
+    if not isinstance(val, str) or not val:
+        raise ValueError(f"参数 {param_path}：translate 来源缺少要翻译的中文值")
+    mapping = spec.get("map")
+    if not isinstance(mapping, dict) or not mapping:
+        ref = spec.get("ref") or {}
+        if not ref.get("node_id"):
+            raise ValueError(f"参数 {param_path}：translate 来源需要 map 映射或 ref 引用（上游映射变量）")
+        mapping = registry.resolve({"node_id": ref.get("node_id"),
+                                    "var_path": ref.get("var_path")})
+        if not isinstance(mapping, dict):
+            raise ValueError(f"参数 {param_path}：translate 引用的映射变量不是对象（无法按中文查表）")
+    if val not in mapping:
+        avail = "、".join(str(k) for k in list(mapping)[:10])
+        raise ValueError(f"参数 {param_path}：值「{val}」不在映射表中（可用：{avail or '空'}）")
+    out = mapping[val]
+    return [out] if bool(spec.get("as_array")) else out

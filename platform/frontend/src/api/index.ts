@@ -199,8 +199,8 @@ export interface HarPreviewItem {
   _selected?: boolean  // 前端勾选状态
 }
 export type CaseGroup = components['schemas']['CaseGroupOut']
-// ============ 四来源参数模型（2026-09-30 定案：节点入参取值单选四来源） ============
-export type ParamSource = 'constant' | 'func' | 'ref' | 'sql'
+// ============ 五来源参数模型（2026-09-30 定案四来源；2026-12-18 增补 translate） ============
+export type ParamSource = 'constant' | 'func' | 'ref' | 'sql' | 'translate'
 /** 函数入参：常量或引用（引用允许上游变量/本节点 SQL 参数，后端逐参求值） */
 export interface FuncArgSpec {
   name: string
@@ -211,7 +211,7 @@ export interface FuncArgSpec {
 }
 export interface ParamSpec {
   source: ParamSource
-  value?: any          // constant：任意 JSON 值
+  value?: any          // constant：任意 JSON 值；translate：要翻译的中文
   func?: string        // func：函数名（见 constants/funcRegistry）
   args?: FuncArgSpec[] // func：按关键字传参
   node_id?: string     // ref：画布节点 / 本节点（SQL 参数结果）
@@ -219,6 +219,8 @@ export interface ParamSpec {
   as_array?: boolean   // ref/func：单值包成单元素数组
   sql?: string         // sql：{{节点.变量}} 占位引用
   column?: string      // sql：结果列名（缺省首行首列）
+  map?: Record<string, any>          // translate：内联映射（中文→编码，来自字段字典值映射）
+  ref?: { node_id?: string; var_path?: string }  // translate：上游映射变量（list_match 提取产出）
 }
 export interface NodeParams {
   body?: Record<string, ParamSpec>
@@ -863,9 +865,12 @@ export const dictApi = {
     http.get<FieldDictionary[]>('/field-dictionaries', { params: { project_id: projectId, keyword } }).then((r) => r.data),
   getMap: (projectId: number) =>
     http.get<Record<string, string>>('/field-dictionaries/map', { params: { project_id: projectId } }).then((r) => r.data),
-  create: (data: { project_id: number; key: string; label: string }) =>
+  // {key: value_map}（仅配置了值映射的条目）：参数编辑器配置 translate 来源时内联进 spec
+  getValueMaps: (projectId: number) =>
+    http.get<Record<string, Record<string, string>>>('/field-dictionaries/value-maps', { params: { project_id: projectId } }).then((r) => r.data),
+  create: (data: { project_id: number; key: string; label: string; value_map?: Record<string, string> }) =>
     http.post<FieldDictionary>('/field-dictionaries', data).then((r) => r.data),
-  update: (id: number, data: { key?: string; label?: string }) =>
+  update: (id: number, data: { key?: string; label?: string; value_map?: Record<string, string> | null }) =>
     http.put<FieldDictionary>(`/field-dictionaries/${id}`, data).then((r) => r.data),
   remove: (id: number) => http.delete(`/field-dictionaries/${id}`),
   batch: (projectId: number, items: { key: string; label: string }[]) =>

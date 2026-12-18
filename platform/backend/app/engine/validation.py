@@ -2,7 +2,7 @@
 
 校验项（2026-09-30 定案「保存时全量悬空引用校验，拒绝保存并定位到具体参数」；
 同日「动作概念退场」后产出集口径收敛为参数）：
-- 来源合法性：source ∈ constant/func/ref/sql；函数名在注册表
+- 来源合法性：source ∈ constant/func/ref/sql/translate；函数名在注册表
 - 通配路径参数（列表.*.字段）：至多一个 * 且为独立路径段；* 只能出现在
   具体参数里（SQL/header 参数不支持通配）
 - 引用节点存在且拓扑在前（防引用未执行的后置/旁支节点；环由 topo_order 拦）
@@ -23,7 +23,7 @@ from typing import Any
 from .functions import FUNCTIONS
 from .variables import CycleError, extract_refs, iter_spec_refs, order_params
 
-_LEGAL_SOURCES = {"constant", "func", "ref", "sql"}
+_LEGAL_SOURCES = {"constant", "func", "ref", "sql", "translate"}
 _OLD_SYNTAX_RE = re.compile(r"\$\{")
 
 
@@ -78,6 +78,15 @@ def _spec_errors(spec: Any, where: str, *, embedded: bool = False) -> list[str]:
         errs.append(f"{where}：容器常量内嵌 SQL 来源禁用（读库取值请声明为独立参数）")
     elif src == "func" and spec.get("func") not in FUNCTIONS:
         errs.append(f"{where}：未知函数 {spec.get('func')!r}")
+    elif src == "translate":
+        v = spec.get("value")
+        if not isinstance(v, str) or not v.strip():
+            errs.append(f"{where}：translate 来源缺少要翻译的中文值")
+        m = spec.get("map")
+        r = spec.get("ref")
+        if not (isinstance(m, dict) and m) and not (isinstance(r, dict) and r.get("node_id")):
+            errs.append(f"{where}：translate 需要 map 映射或 ref 引用上游映射变量"
+                        "（字段字典配置值映射后保存节点参数会自动内联 map）")
     if src == "constant":
         errs.extend(_spec_errors(spec.get("value"), f"{where} 常量值", embedded=True))
     return errs

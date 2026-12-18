@@ -88,7 +88,7 @@ def iter_spec_refs(spec: Any):
     """产出 spec 树内全部引用 (node_id, var_path)。
 
     覆盖：ref spec（含 constant 容器值内嵌的 spec）/ func 的 ref 入参 /
-    SQL {{节点.变量}} 占位。容器（无 source 键的 dict / list）递归展开。
+    SQL {{节点.变量}} 占位 / translate 的映射变量引用。容器（无 source 键的 dict / list）递归展开。
     """
     if isinstance(spec, list):
         for item in spec:
@@ -99,6 +99,10 @@ def iter_spec_refs(spec: Any):
     src = spec.get("source")
     if src == "ref":
         yield spec.get("node_id") or "", spec.get("var_path") or ""
+    elif src == "translate":
+        ref = spec.get("ref")
+        if isinstance(ref, dict):
+            yield ref.get("node_id") or "", ref.get("var_path") or ""
     elif src == "func":
         for arg in spec.get("args") or []:
             if isinstance(arg, dict) and arg.get("kind") == "ref":
