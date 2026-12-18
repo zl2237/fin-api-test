@@ -49,10 +49,9 @@
         router
         class="nav-menu"
         :collapse="collapsed"
-        unique-opened
         :default-openeds="[activeMenuGroup]"
       >
-        <!-- 二组手风琴：高频测试工作台 / 低频系统管理（资源配置+用户日志合并），unique-opened 同时只展开一组；
+        <!-- 两组导航（高频测试工作台 / 低频系统管理）可同时展开；
              默认展开当前页所在组（挂载时取值，之后展开状态交给用户）；
              折叠态（collapse）下 el-sub-menu 自动变为图标+hover 弹层，无需额外处理 -->
         <el-sub-menu index="workbench">
