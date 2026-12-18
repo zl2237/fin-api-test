@@ -1,17 +1,18 @@
 """数据集 Excel 导出 / 导入 / 执行方案现场 Excel 解析。
 
 文件格式（每个节点一个 sheet，sheet 名 = 节点显示名，同名节点按执行序加 -2/-3 后缀）：
-- 表头行：键 | 值 | 说明 | 数据2 | 数据3 …
+- 表头行：说明 | 键 | 值 | 数据2 | 数据3 …（键/说明列按表头名定位——兼容旧格式
+  键|值|说明 与说明列右移的变体，键右侧除说明列外都是数据列）
 - 「值」列 = 第一套数据（数据集本身的常量值），往右每列再加一套（每列一笔单子）
 - 可填字段 = constant + translate 来源（translate 导出/导入的是中文 value；
   说明列带映射候选「可选：报关/舱单/保险」）；ref/func/sql 是取值来源声明，不进 Excel
 - 数组参数（键形如 put_amount.standard_list.{下标}.{字段}）不逐路径列行，导出为
   「明细区」（键列空 = 数据行，加行即加一条费用）：
-      明细:put_amount.standard_list        ← 标记行（键列）
-      #套   | 值 | 值 | …                   ← 每字段一列，标明该列属于哪套数据
-      #字段 | cost_id | unit_price | …      ← 子字段名
-      #说明 | （费用id） | （单价） | …
-      （空）  | 22      | 10         | …      ← 每行一条明细
+      应付费用 | 明细:put_amount.standard_list   ← 标记行（A 列区块中文名）
+      （空）   | #套 | 值 | 值 | …               ← 每字段一列，标明该列属于哪套数据
+      （空）   | #字段 | cost_id | unit_price | …
+      （空）   | #说明 | （费用id） | （单价） | …
+      （空）   | （空） | 22     | 10        | …   ← 每行一条明细
   多套时在 #套 行按字段组复制列并改名（值 → 数据2 …）；导入按行数自动重建
   .{0}.{字段} 路径，rowIndex 类字段强制按行号生成（0 起，用户填的忽略——
   加删行后下标必须连续，手填必错）
@@ -261,24 +262,24 @@ def _fill_node_sheet(ws, nid: str, node_cfg: dict, labels: dict[str, str],
               if wanted is None or r in wanted or any(f"{r}.{i}.{fl}" in wanted
                                                       for i in range(64) for fl in f)}
 
-    ws.append([_HEADER_KEY, "值", "说明"])
+    ws.append(["说明", _HEADER_KEY, "值"])
     _style_header(ws, 3)
     ws.column_dimensions["A"].width = 30
-    ws.column_dimensions["B"].width = 34
-    ws.column_dimensions["C"].width = 24
+    ws.column_dimensions["B"].width = 30
+    ws.column_dimensions["C"].width = 34
     for key, spec in scalars:
         v = spec.get("value")
         if isinstance(v, (dict, list)):
             v = json.dumps(v, ensure_ascii=False)
-        ws.append([key, v, _spec_desc(key, spec, labels, dict_map, vmaps)])
+        ws.append([_spec_desc(key, spec, labels, dict_map, vmaps), key, v])
     for root, fields in arrays.items():
         _append_detail_block(ws, root, fields, body, labels, dict_map, vmaps)
 
 
 def _merge_detail_set_header(ws, set_row: int, n_fields: int) -> None:
-    """#套 行按套合并：B 列起每套（n_fields 列）合并一格，写套名。"""
-    ws.merge_cells(start_row=set_row, start_column=2,
-                   end_row=set_row, end_column=1 + n_fields)
+    """#套 行按套合并：C 列（键右侧第一列）起每套（n_fields 列）合并一格，写套名。"""
+    ws.merge_cells(start_row=set_row, start_column=3,
+                   end_row=set_row, end_column=2 + n_fields)
 
 
 def _append_detail_block(ws, root: str, fields: dict[str, Any], body: dict,
@@ -307,9 +308,9 @@ def _append_detail_block(ws, root: str, fields: dict[str, Any], body: dict,
     if not ordered:
         return
 
-    ws.append([f"{_DETAIL_MARK}{root}", None, labels.get(root) or ""])  # C 列：区块中文名
-    ws.append(["#套"] + ["值"] * len(ordered))   # 导出单套；多套复制列组改名「数据N」，合并单元格见下
-    ws.append(["#字段"] + ordered)
+    ws.append([labels.get(root) or "", f"{_DETAIL_MARK}{root}"])  # A 列：区块中文名
+    ws.append([None, "#套"] + ["值"] * len(ordered))   # 导出单套；多套复制列组改名「数据N」，合并单元格见下
+    ws.append([None, "#字段"] + ordered)
     descs = []
     for f in ordered:
         if f == _ROW_INDEX_FIELD:
@@ -319,13 +320,13 @@ def _append_detail_block(ws, root: str, fields: dict[str, Any], body: dict,
         spec = next((body[k] for k in sorted(body) if _split_array_key(k) == (root, f)
                      and isinstance(body[k], dict)), {"source": "constant"})
         descs.append(_spec_desc(f"{root}.0.{f}", spec, labels, dict_map, vmaps))
-    ws.append(["#说明"] + descs)
+    ws.append([None, "#说明"] + descs)
     # #套 行每套合并成一块（值 跨全部字段列）——单子与列组的对齐一眼可读；
     # 解析按「左上角值 + 向左继承」读取，合并不影响导入
     _merge_detail_set_header(ws, ws.max_row - 2, len(ordered))  # 当前行=#说明，往上一行是 #套
     n_idx = (max(idx_fields) + 1) if idx_fields else 1
     for i in range(n_idx):
-        row: list[Any] = [""]
+        row: list[Any] = [None, ""]
         for f in ordered:
             key = f"{root}.{i}.{f}"
             spec = body.get(key)
@@ -355,9 +356,13 @@ def _read_sheets(content: bytes) -> dict[str, dict]:
             rows = list(ws.iter_rows(values_only=True))
             if not rows or all(c is None for c in rows[0]):
                 continue
-            header = rows[0]
-            if str(header[0] or "").strip() != _HEADER_KEY:
-                raise ValueError(f"sheet「{ws.title}」首行不是「键 | 值 | 说明」表头（请用平台导出的文件填写）")
+            header = [str(h or "").strip() for h in rows[0]]
+            # 「键」「说明」列按表头名定位：兼容旧格式（键|值|说明）、「说明|键|值」（新格式，
+            # 数据列在键右侧完全连续）以及说明列右移的中间变体（键|值|值|说明）
+            key_col = next((c for c, h in enumerate(header) if h == _HEADER_KEY), None)
+            if key_col is None:
+                raise ValueError(f"sheet「{ws.title}」首行没有「键」列表头（请用平台导出的文件填写）")
+            desc_col = next((c for c, h in enumerate(header) if h == "说明"), None)
             kv: list[tuple[str, tuple]] = []
             details: list[dict] = []
             cur: dict | None = None
@@ -376,7 +381,8 @@ def _read_sheets(content: bytes) -> dict[str, dict]:
                 cur = None
 
             for r in rows[1:]:
-                a = "" if r is None or r[0] is None else str(r[0]).strip()
+                a = "" if r is None or key_col >= len(r) or r[key_col] is None else str(r[key_col]).strip()
+                tail = r[key_col + 1:]
                 if a.startswith(_DETAIL_MARK):
                     _flush()
                     root = a[len(_DETAIL_MARK):].strip()
@@ -384,13 +390,13 @@ def _read_sheets(content: bytes) -> dict[str, dict]:
                         raise ValueError(f"sheet「{ws.title}」明细标记行缺少数组路径（应为「明细:路径」）")
                     cur = {"root": root, "sets": [], "fields": [], "rows": []}
                 elif cur is not None and a == "#套":
-                    cur["sets"] = _detail_set_row(r[1:], ws.title)
+                    cur["sets"] = _detail_set_row(tail, ws.title)
                 elif cur is not None and a == "#字段":
-                    cur["fields"] = [str(f).strip() for f in r[1:] if f is not None and str(f).strip()]
+                    cur["fields"] = [str(f).strip() for f in tail if f is not None and str(f).strip()]
                 elif cur is not None and a == "#说明":
                     pass  # 说明行仅供阅读
                 elif cur is not None and a == "":
-                    cur["rows"].append(tuple(r[1:]))  # 明细数据行（键列空）
+                    cur["rows"].append(tuple(tail))  # 明细数据行（键列空）
                 elif not a:
                     continue  # 键值区空行 / 分隔行
                 else:
@@ -398,7 +404,8 @@ def _read_sheets(content: bytes) -> dict[str, dict]:
                     kv.append((a, tuple(r)))
             _flush()
             if kv or details:
-                out[ws.title] = {"kv": kv, "details": details}
+                out[ws.title] = {"kv": kv, "details": details,
+                                 "key_col": key_col, "desc_col": desc_col}
         return out
     except ValueError:
         raise
@@ -443,7 +450,7 @@ def _sets_from_sheets(sheets: dict[str, dict],
     是中文，按字段类型转换会把「报关费」往 int 转而误报）。"""
     sets: list[dict[str, dict[str, Any]]] = []
 
-    def _put(nid: str, key: str, v: Any):
+    def _put(nid: str, key: str, v: Any, k: int):
         if v is None:
             return
         while len(sets) <= k:
@@ -452,16 +459,17 @@ def _sets_from_sheets(sheets: dict[str, dict],
 
     for sname, sheet in sheets.items():
         nid = sheet_node[sname]
-        # 键值区：set0 = 第 2 列（值），setK = 第 2+K 列（数据K+1）；第 3 列是说明
+        # 键值区：键列右侧除说明列外都是数据列，套号按列位置编
+        # （说明列在键右侧时，其右侧的列号整体左移一位；说明在键左侧则数据列天然连续）
+        key_col = sheet.get("key_col", 0)
+        desc_col = sheet.get("desc_col")
         for key, r in sheet["kv"]:
             width = len(r)
-            if width > 1 and r[1] is not None:
-                k = 0
-                _put(nid, key, r[1])
-            for c in range(3, width):
-                if r[c] is not None:
-                    k = c - 2
-                    _put(nid, key, r[c])
+            for c in range(key_col + 1, width):
+                if r[c] is None or c == desc_col:
+                    continue
+                shift = 1 if (desc_col is not None and desc_col > key_col and c > desc_col) else 0
+                _put(nid, key, r[c], c - key_col - 1 - shift)
         # 明细区：按 #套/#字段 列映射收集，逐行展开为 root.{行号}.{字段}
         for d in sheet["details"]:
             fields, set_cols = d["fields"], d["sets"]
@@ -481,7 +489,7 @@ def _sets_from_sheets(sheets: dict[str, dict],
                 for i, e in enumerate(entries):
                     for field, v in e.items():
                         _put(nid, f"{d['root']}.{i}.{field}",
-                             i if field == _ROW_INDEX_FIELD else v)
+                             i if field == _ROW_INDEX_FIELD else v, k)
     return sets
 
 
@@ -570,8 +578,16 @@ def _merge_set(base: dict | None, st: dict[str, dict[str, Any]], ftmap: dict[str
         body = dict(params.get("body") or {})
         # 明细区是权威：Excel 定义了某数组根的条目，底版同数组根的旧「可填键」整体让位
         # （func/ref/sql 是取值逻辑，保留——如逐行 uuid 的 unique_id）；
-        # 标量键不受影响——未出现的仍保留底版
+        # 标量键不受影响——未出现的仍保留底版。让位前按「数组根+字段+同下标」捕获底版
+        # 可填规格：Excel 没覆盖到的 (下标, 字段) 继承回来（见下方裸数组重建），
+        # 否则底版 translate 点路径被删后，裸容器里的中文名会原样发出
         roots = {arr[0] for key in fields if (arr := _split_array_key(key))}
+        base_fillable: dict[tuple[str, int, str], dict] = {}
+        for k, s in body.items():
+            m0 = _ARRAY_KEY_RE.match(k)
+            if m0 and m0.group("root") in roots and isinstance(s, dict) \
+                    and s.get("source") in _FILLABLE_SOURCES:
+                base_fillable[(m0.group("root"), int(m0.group("idx")), m0.group("field"))] = s
         for k in list(body):
             m2 = _ARRAY_KEY_RE.match(k)
             if m2 and m2.group("root") in roots and body[k].get("source") in _FILLABLE_SOURCES:
@@ -609,6 +625,20 @@ def _merge_set(base: dict | None, st: dict[str, dict[str, Any]], ftmap: dict[str
                                        f"{where_prefix} 字段 {key}")
                     spec = {"source": "constant", "value": v}
             body[key] = spec
+        # Excel 没覆盖到的 (下标, 字段)：继承底版「同数组根+同下标+同字段」的可填规格
+        # （translate 带通道，执行期翻译覆盖裸容器里的中文名；常量原值兜底）。
+        # 只按精确下标继承，不跨行推测——Excel 行数就是权威
+        excel_cells: dict[str, set[tuple[int, str]]] = {}
+        for key in fields:
+            m_i = _ARRAY_KEY_RE.match(key)
+            if m_i:
+                excel_cells.setdefault(m_i.group("root"), set()).add(
+                    (int(m_i.group("idx")), m_i.group("field")))
+        for root, cells in excel_cells.items():
+            idx_set = {i for i, _ in cells}
+            for (b_root, idx, field), spec in base_fillable.items():
+                if b_root == root and idx in idx_set and (idx, field) not in cells:
+                    body.setdefault(f"{root}.{idx}.{field}", deepcopy(spec))
         # 重建裸数组常量键（容器主值）：接口字段表没有数组字段时骨架不建占位，
         # 请求体容器靠它提供——按转换后的点路径条目组装，base 裸键同下标元素兜底
         # Excel 未填的字段（unique_id 等非可填键由 func 点路径在执行期补）

@@ -124,9 +124,9 @@ class TestExport:
         # 「付款」节点参数全是 ref（无可填）→ 不导出 sheet（2026-12-18 口径）
         assert list(sheets) == ["创建订单"]
         # n1 仅常量字段（说明列：字段字典「客户订单号」优先，无字典的字段用接口中文名）
-        assert sheets["创建订单"] == [("键", "值", "说明"),
-                                      ("order_no", "ON1", "客户订单号"),
-                                      ("to_customer.put_amount", 100, "放入金额")]
+        assert sheets["创建订单"] == [("说明", "键", "值"),
+                                      ("客户订单号", "order_no", "ON1"),
+                                      ("放入金额", "to_customer.put_amount", 100)]
 
     def test_selected_keys_only_export_what_user_picked(self, app_client, world, tester):
         """自选清单：只导出勾选的键；整节点没勾 → 无参数不导出该节点 sheet"""
@@ -135,8 +135,8 @@ class TestExport:
 
         assert response.status_code == 200, response.text
         sheets = _read_workbook(response.content)
-        assert sheets["创建订单"] == [("键", "值", "说明"),
-                                      ("to_customer.put_amount", 100, "放入金额")]
+        assert sheets["创建订单"] == [("说明", "键", "值"),
+                                      ("放入金额", "to_customer.put_amount", 100)]
         assert "付款" not in sheets
 
     def test_same_label_nodes_get_numbered_sheet_names(self, app_client, world, tester):
@@ -314,17 +314,17 @@ class TestDetailSheet:
         _set_detail_row(app_client, world)
         sheets = _read_workbook(_export(app_client.client, world.dataset_id).content)
         rows = sheets["创建订单"]
-        assert rows[0] == ("键", "值", "说明")
-        assert rows[1] == ("order_no", "ON1", "客户订单号")
-        assert rows[2] == ("明细:put_amount.standard_list",)
-        # #套 行按套合并单元格（B 列起整组一格），非锚点列读回为 None
-        assert rows[3] == ("#套", "值")
-        assert rows[4] == ("#字段", "cost_id", "unit_price", "rowIndex")
+        assert rows[0] == ("说明", "键", "值")
+        assert rows[1] == ("客户订单号", "order_no", "ON1")
+        assert rows[2] == (None, "明细:put_amount.standard_list")
+        # #套 行按套合并单元格（C 列起整组一格），非锚点列读回为 None；A 列区块中文名
+        assert rows[3] == (None, "#套", "值")
+        assert rows[4] == (None, "#字段", "cost_id", "unit_price", "rowIndex")
         # cost_id 的说明带映射候选（照着填不会错）；rowIndex 注明自动生成；无说明的列为空
-        assert rows[5] == ("#说明", "可选：报关费、仓储费、装卸费", None, "（自动按行号生成）")
+        assert rows[5] == (None, "#说明", "可选：报关费、仓储费、装卸费", None, "（自动按行号生成）")
         # 数据行 = 明细条目：cost_id 导出的是 translate 的中文值（编码在执行时查表换出）
-        assert rows[6] == (None, "报关费", 10, 0)
-        assert rows[7] == (None, "仓储费", 5, 1)
+        assert rows[6] == (None, None, "报关费", 10, 0)
+        assert rows[7] == (None, None, "仓储费", 5, 1)
 
     def test_import_rebuilds_indices_for_any_number_of_rows(self, app_client, world, tester):
         """明细区任意行数 → 下标自动重建、rowIndex 强制行号、translate 继承映射只换中文值"""
@@ -611,4 +611,50 @@ class TestValueMapImport:
             flag_modified(ds.rows[0], "data")
             db.commit()
         rows = _read_workbook(_export(app_client.client, world.dataset_id).content)["创建订单"]
-        assert ("unit", "vote", "单位；可选：票、箱型、计费吨") in rows
+        assert ("单位；可选：票、箱型、计费吨", "unit", "vote") in rows
+
+
+class TestDescriptionFirstLayout:
+    """说明列第一列的新布局（说明|键|值|数据2…）：键/说明列按表头名定位，数据列在键右侧连续"""
+
+    def test_import_two_sets_with_description_first(self, app_client, world, tester):
+        excel = _build_excel(
+            {"创建订单": [("客户订单号", "order_no", "ON-A", "ON-B")]},
+            header=("说明", "键", "值", "数据2"))
+        r = _import(app_client.client, world.case_id, excel, "说明前置.xlsx")
+        assert r.status_code == 200, r.text
+        sets = _case_datasets(app_client, world.case_id)
+        bodies = [d["rows"][0]["nodes"]["n1"]["params"]["body"]["order_no"] for d in sets[-2:]]
+        assert bodies == [{"source": "constant", "value": "ON-A"},
+                          {"source": "constant", "value": "ON-B"}]
+
+    def test_import_legacy_header_still_accepted(self, app_client, world, tester):
+        """旧格式（键|值|说明）与说明右移变体（键|值|值|说明）照常解析"""
+        legacy = _build_excel({"创建订单": [("order_no", "ON-1", "客户订单号")]})
+        assert _import(app_client.client, world.case_id, legacy, "旧.xlsx").status_code == 200
+        shifted = _build_excel(
+            {"创建订单": [("order_no", "ON-2", "ON-3", "客户订单号")]},
+            header=("键", "值", "值", "说明"))
+        r = _import(app_client.client, world.case_id, shifted, "变体.xlsx")
+        assert r.status_code == 200, r.text
+        sets = _case_datasets(app_client, world.case_id)
+        bodies = [d["rows"][0]["nodes"]["n1"]["params"]["body"]["order_no"] for d in sets[-2:]]
+        assert bodies == [{"source": "constant", "value": "ON-2"},
+                          {"source": "constant", "value": "ON-3"}]
+
+    def test_import_detail_block_with_description_first(self, app_client, world, tester):
+        excel = _build_excel({"创建订单": [
+            ("客户订单号", "order_no", "ON-9"),
+            (None, "明细:put_amount.standard_list",),
+            (None, "#套", "值"),
+            (None, "#字段", "num", "unit"),
+            (None, "#说明", None, None),
+            (None, "", 2, "箱型"),
+        ]}, header=("说明", "键", "值"))
+        r = _import(app_client.client, world.case_id, excel, "明细说明前置.xlsx")
+        assert r.status_code == 200, r.text
+        with app_client.factory() as db:
+            ds = db.query(models.DataSet).filter_by(case_id=world.case_id) \
+                .order_by(models.DataSet.id.desc()).first()
+            body = ds.rows[0].data["nodes"]["n1"]["params"]["body"]
+        assert body["put_amount.standard_list.0.num"] == {"source": "constant", "value": 2}
