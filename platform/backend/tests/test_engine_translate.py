@@ -100,6 +100,33 @@ class TestListMatchExtract:
         assert registry.read("n_dict", "cost_dict") is None
 
 
+# ============ all：多命中全要（响应体提取的列表形式） ============
+
+ALL_RESPONSE = {"data": [{"order_self_fee_id": "f1"},
+                         {"order_self_fee_id": "f2"},
+                         {"order_self_fee_id": "f3"}]}
+
+
+class TestAllMatchExtract:
+    def _extract(self, rule):
+        return Extractor().extract(ALL_RESPONSE, [rule], VariableRegistry(), "n1")
+
+    def test_all_returns_list_of_every_match(self):
+        out = self._extract({"name": "fee_ids", "source": "response",
+                             "json_path": "$.data[*].order_self_fee_id", "all": True})
+        assert out["fee_ids"] == ["f1", "f2", "f3"]
+
+    def test_default_takes_first_match_only(self):
+        out = self._extract({"name": "fee_ids", "source": "response",
+                             "json_path": "$.data[*].order_self_fee_id"})
+        assert out["fee_ids"] == "f1"
+
+    def test_all_without_match_is_an_extract_error(self):
+        out = self._extract({"name": "fee_ids", "source": "response",
+                             "json_path": "$.data[*].ghost", "all": True})
+        assert is_extract_error(out["fee_ids"])
+
+
 # ============ 静态校验 ============
 
 def _case(nodes=("n_dict", "n_cost")):

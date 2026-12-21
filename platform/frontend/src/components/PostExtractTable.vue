@@ -47,6 +47,17 @@
           <span v-else class="muted">—</span>
         </template>
       </el-table-column>
+      <el-table-column label="全部" width="60" align="center" v-if="hasResponse">
+        <template #default="{ row }">
+          <el-tooltip
+            content="多命中全要：jsonpath 命中多个值时提取为列表（如 $.data[*].order_self_fee_id → 多个费用id）；关闭只取第一个命中（默认）"
+            placement="top"
+          >
+            <el-switch v-if="row.source === 'response'" v-model="row.all" size="small" />
+            <span v-else class="muted">—</span>
+          </el-tooltip>
+        </template>
+      </el-table-column>
       <el-table-column label="可选" width="60" align="center">
         <template #default="{ row }">
           <el-tooltip
@@ -89,7 +100,7 @@ function onSourceChange(row: any) {
 }
 
 function add() {
-  emit('update:modelValue', [...props.modelValue, { name: '', source: 'response', json_path: '', sql: '', field: '', optional: false }])
+  emit('update:modelValue', [...props.modelValue, { name: '', source: 'response', json_path: '', all: false, sql: '', field: '', optional: false }])
 }
 function remove(idx: number) {
   const next = [...props.modelValue]

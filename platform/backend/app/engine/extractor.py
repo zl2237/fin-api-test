@@ -114,6 +114,9 @@ class Extractor:
             return _err(f"jsonpath 语法错误：{_clip(e, 120)}")
         if not matches:
             return _err(f"jsonpath 未命中：{json_path}")
+        # all=true：多命中全要（如 $.data[*].order_self_fee_id → 费用 id 列表）
+        if rule.get("all"):
+            return [m.value for m in matches]
         return matches[0].value
 
     def _extract_list_match(self, response: Any, rule: dict) -> Any:
