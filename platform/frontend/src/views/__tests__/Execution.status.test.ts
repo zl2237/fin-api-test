@@ -15,7 +15,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
 
 vi.mock('@/api', () => ({
-  execApi: { list: vi.fn(), terminate: vi.fn(), cleanup: vi.fn() },
+  execApi: { list: vi.fn(), terminate: vi.fn(), cleanup: vi.fn(), exportReportBatch: vi.fn() },
   planApi: { list: vi.fn(async () => []) },
   userApi: { simple: vi.fn(async () => []) },
 }))
@@ -30,6 +30,7 @@ vi.mock('@/composables/useExecutionRunner', () => ({
 import { execApi } from '@/api'
 
 const mockedList = vi.mocked(execApi.list)
+const mockedBatch = vi.mocked(execApi.exportReportBatch!)
 
 /** 列表行（形状从简：状态列只读 status / case_name） */
 function rec(id: number, status: string): any {
@@ -75,10 +76,10 @@ async function mountList() {
   return { vm, div }
 }
 
-/** 按 ID 取某一行的状态 tag */
+/** 按 ID 取某一行的状态 tag（第 0 列是勾选框，ID 在第 1 列） */
 function statusTag(div: HTMLElement, id: number): HTMLElement {
   const row = [...div.querySelectorAll<HTMLElement>('.el-table__body tr.el-table__row')]
-    .find((r) => r.querySelector('.cell')?.textContent?.trim() === String(id))
+    .find((r) => r.querySelectorAll('.cell')[1]?.textContent?.trim() === String(id))
   const tag = row?.querySelector<HTMLElement>('.el-tag')
   if (!tag) throw new Error(`没找到记录 #${id} 的状态 tag`)
   return tag
@@ -185,5 +186,76 @@ describe('Execution 执行记录状态', () => {
     query!.click()
     await flushAsync()
     expect(mockedList).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'queued' }))
+  })
+})
+
+describe('Execution 批量导出报告', () => {
+  beforeEach(() => {
+    // blob 下载链路（a.click 离散挂载即点即走）：对象 URL 用替身，避免 jsdom 未实现
+    ;(URL as any).createObjectURL = vi.fn(() => 'blob:mock')
+    ;(URL as any).revokeObjectURL = vi.fn()
+  })
+
+  /** 勾选指定 id 行的复选框（第 0 列 selection，第 1 列 ID） */
+  async function selectRows(div: HTMLElement, ids: number[]) {
+    for (const row of div.querySelectorAll<HTMLElement>('.el-table__body tr.el-table__row')) {
+      const idCell = row.querySelectorAll('.cell')[1]
+      if (ids.includes(Number(idCell?.textContent?.trim()))) {
+        row.querySelector<HTMLInputElement>('.el-checkbox__original')!.click()
+      }
+    }
+    await flushAsync()
+  }
+
+  it('勾选两行 → 批量导出（全默认要素）→ ids 下推、fields 不传（=全量）', async () => {
+    mockedBatch.mockResolvedValue(new Blob(['x']))
+    mockedList.mockResolvedValue({ items: [rec(1, 'success'), rec(2, 'failed')], total: 2 })
+    const { div } = await mountList()
+    await waitFor(() => div.querySelectorAll('.el-table__body tr.el-table__row').length === 2)
+
+    await selectRows(div, [1, 2])
+    const exportBtn = [...div.querySelectorAll<HTMLButtonElement>('.el-button')]
+      .find((b) => b.textContent?.includes('批量导出'))
+    expect(exportBtn?.textContent).toContain('（2）')
+    exportBtn!.click()
+    await flushAsync()
+
+    // 对话框弹出，四个要素默认全勾 → 调用不传 fields（后端全量口径）
+    const confirm = [...document.body.querySelectorAll<HTMLButtonElement>('.el-dialog .el-button')]
+      .find((b) => b.textContent?.trim() === '导出 Excel')
+    expect(confirm).toBeDefined()
+    confirm!.click()
+    await flushAsync()
+    expect(mockedBatch).toHaveBeenCalledWith([1, 2], undefined)
+  })
+
+  it('取消勾选响应体/断言/提取 → 只下推 request', async () => {
+    mockedBatch.mockResolvedValue(new Blob(['x']))
+    mockedList.mockResolvedValue({ items: [rec(3, 'success')], total: 1 })
+    const { div } = await mountList()
+    await waitFor(() => div.querySelectorAll('.el-table__body tr.el-table__row').length === 1)
+
+    await selectRows(div, [3])
+    ;[...div.querySelectorAll<HTMLButtonElement>('.el-button')]
+      .find((b) => b.textContent?.includes('批量导出'))!.click()
+    await flushAsync()
+    // 对话框里四个要素勾选框：跳过第一个（请求体），取消其余三个
+    const boxes = document.body.querySelectorAll<HTMLInputElement>('.el-dialog .el-checkbox__original')
+    expect(boxes.length).toBe(4)
+    for (const input of [...boxes].slice(1)) input.click()
+    await flushAsync()
+    ;[...document.body.querySelectorAll<HTMLButtonElement>('.el-dialog .el-button')]
+      .find((b) => b.textContent?.trim() === '导出 Excel')!.click()
+    await flushAsync()
+    expect(mockedBatch).toHaveBeenCalledWith([3], ['request'])
+  })
+
+  it('未勾选任何行：按钮禁用', async () => {
+    mockedList.mockResolvedValue({ items: [rec(1, 'success')], total: 1 })
+    const { div } = await mountList()
+    await waitFor(() => !!div.querySelector('.el-table__body tr.el-table__row'))
+    const exportBtn = [...div.querySelectorAll<HTMLButtonElement>('.el-button')]
+      .find((b) => b.textContent?.includes('批量导出'))
+    expect(exportBtn?.disabled).toBe(true)
   })
 })

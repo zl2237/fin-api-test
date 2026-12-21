@@ -58,6 +58,9 @@
         <el-button type="primary" @click="onQuery">查询</el-button>
         <el-button @click="resetFilter">重置</el-button>
         <span class="filter-count">共 {{ total }} 条</span>
+        <el-button :disabled="!selectedIds.length" @click="openBatchExport">
+          批量导出{{ selectedIds.length ? `（${selectedIds.length}）` : '' }}
+        </el-button>
         <el-button v-if="canManageProject(currentProject)" type="warning" plain @click="openCleanup">清理旧记录</el-button>
       </div>
     </div>
@@ -70,12 +73,13 @@
       </div>
       <el-skeleton v-else-if="loading" :rows="6" animated class="skeleton-wrap" />
       <!-- sortable="custom"：排序事件下推服务端，翻页/排序都是整页口径 -->
-      <el-table v-else :data="list" stripe size="small" row-key="id" @sort-change="onSortChange">
+      <el-table v-else :data="list" stripe size="small" row-key="id" @sort-change="onSortChange" @selection-change="onSelectionChange">
         <template #empty>
           <EmptyState description="暂无执行记录" :image-size="80">
             <el-button type="primary" @click="router.push('/cases')">前往用例管理执行用例</el-button>
           </EmptyState>
         </template>
+        <el-table-column type="selection" width="40" />
         <el-table-column prop="id" label="ID" width="70" sortable="custom" />
         <el-table-column label="项目" min-width="140" show-overflow-tooltip>
           <template #default="{ row }">
@@ -231,6 +235,24 @@
         <el-button type="danger" :loading="cleanupLoading" @click="onCleanup">确认清理</el-button>
       </template>
     </el-dialog>
+
+    <!-- 批量导出对话框：要素自选（汇总 sheet 恒含；明细 sheet 列随勾选增减） -->
+    <el-dialog v-model="batchVisible" title="批量导出执行报告" width="460px" align-center :close-on-click-modal="false">
+      <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px">
+        将 {{ selectedIds.length }} 条执行记录导出为一个 Excel：首个 sheet「汇总」每条一行统计，
+        其后每条执行一个明细 sheet。明细列按下方勾选输出。
+      </el-alert>
+      <div class="batch-fields">
+        <el-checkbox v-model="batchFields.request">请求体</el-checkbox>
+        <el-checkbox v-model="batchFields.response">响应体</el-checkbox>
+        <el-checkbox v-model="batchFields.assertions">断言</el-checkbox>
+        <el-checkbox v-model="batchFields.extract">提取结果</el-checkbox>
+      </div>
+      <template #footer>
+        <el-button @click="batchVisible = false">取消</el-button>
+        <el-button type="primary" :loading="batchLoading" @click="doBatchExport">导出 Excel</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -283,6 +305,42 @@ async function loadPlans() {
 const cleanupVisible = ref(false)
 const cleanupDays = ref(30)
 const cleanupLoading = ref(false)
+
+// 批量导出报告：勾选的执行记录 → 一个 xlsx（汇总 sheet + 每条执行一个明细 sheet，要素自选）
+const selectedIds = ref<number[]>([])
+const batchVisible = ref(false)
+const batchLoading = ref(false)
+const batchFields = reactive({ request: true, response: true, assertions: true, extract: true })
+
+function onSelectionChange(rows: ExecutionRecord[]) {
+  selectedIds.value = rows.map((r) => r.id)
+}
+
+function openBatchExport() {
+  batchVisible.value = true
+}
+
+async function doBatchExport() {
+  batchLoading.value = true
+  try {
+    const keys = ['request', 'response', 'assertions', 'extract'] as const
+    const fields = keys.filter((k) => batchFields[k])
+    const blob = await execApi.exportReportBatch(
+      selectedIds.value, fields.length === keys.length ? undefined : fields)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `report_batch_${new Date().toISOString().slice(0, 19).replace(/[-T:]/g, '')}.xlsx`
+    link.click()
+    URL.revokeObjectURL(url)
+    batchVisible.value = false
+    ElMessage.success(`已导出 ${selectedIds.value.length} 条执行报告`)
+  } catch (e: any) {
+    ElMessage.error(e.message || '批量导出失败')
+  } finally {
+    batchLoading.value = false
+  }
+}
 
 // 服务端分页：page/pageSize 下推 limit/offset，total 用后端同口径 count
 const page = ref(1)

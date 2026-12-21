@@ -8778,7 +8778,7 @@
           "报告"
         ],
         "summary": "Export Report",
-        "description": "导出执行报告（csv=Excel 兼容表格；html=自包含单文件报告）。\n导出逻辑在后端 services.report_export，CI/定时任务等非交互方可直接复用。",
+        "description": "导出执行报告（csv=Excel 兼容表格；html=自包含单文件报告）。\nfields 控制表格列（base 列恒在），HTML 报告恒为全量。",
         "operationId": "export_report_api_reports_executions__exec_id__export_get",
         "security": [
           {
@@ -8807,6 +8807,18 @@
             }
           },
           {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "要素自选（逗号分隔）：request,response,assertions,extract；空=全量",
+              "default": "",
+              "title": "Fields"
+            },
+            "description": "要素自选（逗号分隔）：request,response,assertions,extract；空=全量"
+          },
+          {
             "name": "X-API-Key",
             "in": "header",
             "required": false,
@@ -8823,6 +8835,69 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/executions/export-batch": {
+      "post": {
+        "tags": [
+          "报告"
+        ],
+        "summary": "Export Batch",
+        "description": "批量导出执行报告为一个 xlsx：首个 sheet「汇总」每条执行一行统计，\n其后每条执行一个明细 sheet（列随 fields 自选，与单条 CSV 同规格）。",
+        "operationId": "export_batch_api_reports_executions_export_batch_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportBatchExportIn"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -16236,6 +16311,37 @@
         ],
         "title": "ReorderResultOut",
         "description": "reorder / batch-move 家族：消息 + 实际更新条数"
+      },
+      "ReportBatchExportIn": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Ids"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fields"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "title": "ReportBatchExportIn",
+        "description": "批量导出报告入参：ids 勾选的执行记录；fields 要素自选（空=全量：请求/响应/断言/提取）"
       },
       "SimpleUserOut": {
         "properties": {

@@ -1,11 +1,14 @@
-"""报告 CSV 导出纯函数单测（导出逻辑从前端视图下沉后端）。
+"""报告导出纯函数单测（CSV / 批量 Excel；导出逻辑从前端视图下沉后端）。
 
 已知事实来自前端 exportCsv 原实现的独立复述：
 - BOM 头 + CRLF 行分隔
-- 12 列表头
+- 列表头（base 列 + 默认全量要素列，提取结果列 2026-12-21 起加入）
 - 值内逗号/引号/换行需 CSV 转义
 """
-from app.services.report_export import export_report_html, export_steps_csv
+import io
+from datetime import datetime
+
+from app.services.report_export import export_batch_excel, export_report_html, export_steps_csv
 
 
 class _Step:
@@ -40,9 +43,28 @@ class TestExportStepsCsv:
     def test_bom_and_header_row(self):
         csv = export_steps_csv([])
         assert csv.startswith("\ufeff")
-        # BOM 紧贴表头（与前端原实现一致：'\ufeff' + header）
+        # BOM 紧贴表头（与前端原实现一致：'\ufeff' + header）；默认全量含提取结果列
         lines = csv.split("\r\n")
-        assert lines[0] == "\ufeff序号,步骤名称,方法,路径,HTTP状态码,耗时(ms),步骤状态,断言通过,断言总数,断言详情,请求体,响应体"
+        assert lines[0] == ("\ufeff序号,步骤名称,方法,路径,HTTP状态码,耗时(ms),步骤状态,"
+                            "断言通过,断言总数,断言详情,请求体,响应体,提取结果")
+
+    def test_extract_column_contains_extracted_vars(self):
+        steps = [_Step(extracted_vars={"order_self_fee_ids": ["392", "393"], "symbols": [1, 1]})]
+        csv = export_steps_csv(steps)
+        # dict 值 JSON 化进「提取结果」列（JSON 内含双引号 → CSV 转义翻倍，这里只断关键内容在）
+        assert "order_self_fee_ids" in csv and "392" in csv and "393" in csv
+
+    def test_fields_filter_controls_columns(self):
+        steps = [_Step(extracted_vars={"a": 1})]
+        # 只要 base+断言：无请求体/响应体/提取结果列
+        csv = export_steps_csv(steps, ["assertions"])
+        assert csv.split("\r\n")[0] == ("\ufeff序号,步骤名称,方法,路径,HTTP状态码,耗时(ms),步骤状态,"
+                                        "断言通过,断言总数,断言详情")
+        assert "请求体" not in csv and "提取结果" not in csv
+        # 只要 base+提取
+        csv2 = export_steps_csv(steps, ["extract"])
+        assert csv2.split("\r\n")[0] == ("\ufeff序号,步骤名称,方法,路径,HTTP状态码,耗时(ms),步骤状态,提取结果")
+        assert "a" in csv2 and "请求体" not in csv2
 
     def test_step_row_contains_counts_and_assert_details(self):
         steps = [_Step(assertions=[_Assert(), _Assert(result=False, actual_value="1")])]
@@ -273,3 +295,58 @@ class TestExportReportHtml:
         csv = export_steps_csv([_Step(api_name="下单", api_path="/order")])
         assert "'下单" not in csv
         assert "'/order" not in csv
+
+
+class _BRec:
+    """批量 Excel 的执行记录最小载体（时间用 datetime 供耗时计算）"""
+
+    def __init__(self, **kw):
+        self.id = kw.get("id", 1)
+        self.status = kw.get("status", "success")
+        self.case_name = kw.get("case_name", "下单链路")
+        self.env_name = kw.get("env_name", "test")
+        self.project_name = kw.get("project_name", "订单系统")
+        self.plan_name = kw.get("plan_name", None)
+        self.trigger_type = kw.get("trigger_type", "plan")
+        self.started_at = kw.get("started_at", datetime(2026, 1, 1, 10, 0, 0))
+        self.ended_at = kw.get("ended_at", datetime(2026, 1, 1, 10, 0, 5))
+        self.dataset_row = kw.get("dataset_row", {"label": "第 1 套"})
+        self.steps = kw.get("steps", [])
+
+
+class TestExportBatchExcel:
+    def _load(self, data: bytes):
+        from openpyxl import load_workbook
+        return load_workbook(io.BytesIO(data))
+
+    def test_summary_sheet_one_row_per_record(self):
+        recs = [_BRec(id=11), _BRec(id=22, status="failed", plan_name="Excel触发")]
+        wb = self._load(export_batch_excel(recs))
+        ws = wb["汇总"]
+        assert ws.cell(1, 1).value == "执行ID"
+        assert ws.cell(2, 1).value == 11 and ws.cell(3, 1).value == 22
+        assert ws.cell(3, 7).value == "failed"
+        assert ws.cell(3, 5).value == "Excel触发"
+        assert ws.cell(2, 10).value == 5.0  # 总耗时(秒)
+        assert ws.cell(2, 15).value == "第 1 套"
+
+    def test_detail_sheet_per_record_with_aggregated_counts(self):
+        steps = [_Step(assertions=[_Assert()]), _Step(status="failed", assertions=[_Assert(result=False)])]
+        wb = self._load(export_batch_excel([_BRec(id=7, steps=steps)]))
+        assert wb.sheetnames == ["汇总", "下单链路-7"]
+        ws = wb["下单链路-7"]
+        assert ws.cell(1, 1).value == "序号" and ws.cell(1, 2).value == "步骤名称"
+        assert ws.cell(1, 13).value == "提取结果"   # 默认全量 13 列
+        assert ws.cell(2, 1).value == 1 and ws.cell(3, 1).value == 2
+        assert ws.cell(2, 8).value == 1 and ws.cell(2, 9).value == 1  # 断言通过/总数
+
+    def test_fields_filter_applies_to_detail_sheets(self):
+        wb = self._load(export_batch_excel([_BRec(id=7, steps=[_Step()])], ["extract"]))
+        ws = wb["下单链路-7"]
+        headers = [ws.cell(1, c).value for c in range(1, 20) if ws.cell(1, c).value]
+        assert headers == ["序号", "步骤名称", "方法", "路径", "HTTP状态码", "耗时(ms)", "步骤状态", "提取结果"]
+
+    def test_sheet_name_sanitized_and_unique(self):
+        recs = [_BRec(id=1, case_name='a/b:c*d?e[f]g'), _BRec(id=2, case_name='a/b:c*d?e[f]g')]
+        wb = self._load(export_batch_excel(recs))
+        assert wb.sheetnames == ["汇总", "a_b_c_d_e_f_g-1", "a_b_c_d_e_f_g-2"]

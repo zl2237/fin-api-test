@@ -1909,11 +1909,32 @@ export interface paths {
         /**
          * Export Report
          * @description 导出执行报告（csv=Excel 兼容表格；html=自包含单文件报告）。
-         *     导出逻辑在后端 services.report_export，CI/定时任务等非交互方可直接复用。
+         *     fields 控制表格列（base 列恒在），HTML 报告恒为全量。
          */
         get: operations["export_report_api_reports_executions__exec_id__export_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reports/executions/export-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Batch
+         * @description 批量导出执行报告为一个 xlsx：首个 sheet「汇总」每条执行一行统计，
+         *     其后每条执行一个明细 sheet（列随 fields 自选，与单条 CSV 同规格）。
+         */
+        post: operations["export_batch_api_reports_executions_export_batch_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4631,6 +4652,16 @@ export interface components {
              * @default 0
              */
             updated: number;
+        };
+        /**
+         * ReportBatchExportIn
+         * @description 批量导出报告入参：ids 勾选的执行记录；fields 要素自选（空=全量：请求/响应/断言/提取）
+         */
+        ReportBatchExportIn: {
+            /** Ids */
+            ids: number[];
+            /** Fields */
+            fields?: string[] | null;
         };
         /**
          * SimpleUserOut
@@ -9328,6 +9359,8 @@ export interface operations {
         parameters: {
             query?: {
                 format?: string;
+                /** @description 要素自选（逗号分隔）：request,response,assertions,extract；空=全量 */
+                fields?: string;
             };
             header?: {
                 "X-API-Key"?: string | null;
@@ -9338,6 +9371,41 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_batch_api_reports_executions_export_batch_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportBatchExportIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

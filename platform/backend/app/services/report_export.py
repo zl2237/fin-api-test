@@ -1,4 +1,4 @@
-"""报告导出：CSV/HTML 组装（纯函数，输入 ORM 记录，输出字符串）。
+"""报告导出：CSV/HTML/批量 Excel 组装（纯函数，输入 ORM 记录，输出文本/字节）。
 
 从前端 ReportDetail.vue 的 exportCsv/exportHtml 下沉，
 使 CI/定时任务等非交互方可复用导出能力。
@@ -11,9 +11,15 @@ HTML 报告为档案风（Dossier）导航布局（左侧卷内目录 + 右侧�
 - 单文件自包含，双击即可在浏览器打开
 """
 import html
+import io
 import json
+import re
 from datetime import datetime
 from typing import Any
+
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
 
 # ============ CSV ============
 
@@ -42,31 +48,140 @@ def _norm(v: Any) -> str:
     return str(v)
 
 
-def export_steps_csv(steps: list[Any]) -> str:
-    """步骤列表 → CSV 文本（BOM + CRLF，Excel 兼容 UTF-8）。字段契约与前端原实现一致。"""
-    header = ["序号", "步骤名称", "方法", "路径", "HTTP状态码", "耗时(ms)", "步骤状态", "断言通过", "断言总数", "断言详情", "请求体", "响应体"]
-    rows: list[str] = [",".join(header)]
-    for idx, s in enumerate(steps):
-        assertions = getattr(s, "assertions", None) or []
-        assert_details = " | ".join(
+# ============ 列规格（CSV 与批量 Excel 共用） ============
+
+# 要素自选白名单：base 列（序号/步骤/方法/路径/状态码/耗时/状态）恒在；
+# fields 为 None = 全量（向后兼容：默认比旧版多一列「提取结果」）
+REPORT_FIELDS = ("request", "response", "assertions", "extract")
+
+_FIELD_COLUMNS: dict[str, list[tuple[str, str]]] = {
+    "assertions": [("assert_ok", "断言通过"), ("assert_total", "断言总数"), ("assert_detail", "断言详情")],
+    "request": [("request", "请求体")],
+    "response": [("response", "响应体")],
+    "extract": [("extract", "提取结果")],
+}
+_BASE_COLUMNS: list[tuple[str, str]] = [
+    ("idx", "序号"), ("name", "步骤名称"), ("method", "方法"), ("path", "路径"),
+    ("status_code", "HTTP状态码"), ("time_ms", "耗时(ms)"), ("step_status", "步骤状态"),
+]
+
+# 文本列进 CSV 需转义；数值列原样
+_TEXT_KEYS = {"name", "path", "assert_detail", "request", "response", "extract"}
+
+
+def _columns(fields: list[str] | None) -> list[tuple[str, str]]:
+    selected = set(REPORT_FIELDS) if fields is None else set(fields)
+    cols = list(_BASE_COLUMNS)
+    for key, cc in _FIELD_COLUMNS.items():
+        if key in selected:
+            cols.extend(cc)
+    return cols
+
+
+def _cell(s: Any, key: str, idx: int) -> Any:
+    assertions = getattr(s, "assertions", None) or []
+    if key == "idx":
+        return idx + 1
+    if key == "name":
+        return s.api_name or s.node_id or ""
+    if key == "method":
+        return _norm(s.api_method)
+    if key == "path":
+        return s.api_path or ""
+    if key == "status_code":
+        return _norm(s.response_status)
+    if key == "time_ms":
+        return _norm(s.response_time_ms)
+    if key == "step_status":
+        return _norm(s.status)
+    if key == "assert_ok":
+        return sum(1 for a in assertions if a.result)
+    if key == "assert_total":
+        return len(assertions)
+    if key == "assert_detail":
+        return " | ".join(
             f"{a.rule_type}:{'通过' if a.result else '失败'}({a.actual_value or ''} vs {a.expected_value or ''})"
-            for a in assertions
-        )
-        rows.append(",".join([
-            str(idx + 1),
-            _csv_escape(s.api_name or s.node_id or ""),
-            _norm(s.api_method),
-            _csv_escape(s.api_path or ""),
-            _norm(s.response_status),
-            _norm(s.response_time_ms),
-            _norm(s.status),
-            str(sum(1 for a in assertions if a.result)),
-            str(len(assertions)),
-            _csv_escape(assert_details),
-            _csv_escape(_norm(s.request_body)),
-            _csv_escape(_norm(s.response_body)),
-        ]))
+            for a in assertions)
+    if key == "request":
+        return _norm(s.request_body)
+    if key == "response":
+        return _norm(s.response_body)
+    return _norm(getattr(s, "extracted_vars", None))  # extract
+
+
+def export_steps_csv(steps: list[Any], fields: list[str] | None = None) -> str:
+    """步骤列表 → CSV 文本（BOM + CRLF，Excel 兼容 UTF-8）。
+    fields 要素自选（request/response/assertions/extract），None = 全量。"""
+    cols = _columns(fields)
+    rows: list[str] = [",".join(label for _, label in cols)]
+    for idx, s in enumerate(steps):
+        vals = [_cell(s, key, idx) for key, _ in cols]
+        rows.append(",".join(
+            _csv_escape(v) if key in _TEXT_KEYS else _norm(v)
+            for (key, _), v in zip(cols, vals)))
     return "\ufeff" + "\r\n".join(rows)
+
+
+# ============ 批量 Excel（汇总 + 每条执行一个明细 sheet） ============
+
+BATCH_MAX = 50  # 一次批量导出的执行记录上限（防呆：勾选过多时提示拆分）
+
+_SUMMARY_COLUMNS = ["执行ID", "用例", "项目", "环境", "方案", "触发方式", "状态",
+                    "开始时间", "结束时间", "总耗时(秒)", "步骤数", "步骤成功", "断言通过", "断言总数", "数据套"]
+
+
+def _sheet_name(case_name: str | None, exec_id: int, used: set[str]) -> str:
+    """明细 sheet 名：用例名-执行id（非法字符替换、超长截断、重名加序号）"""
+    base = re.sub(r"[\\/*?:\[\]]", "_", case_name or "执行")[:24]
+    name = f"{base}-{exec_id}"
+    k = 2
+    while name in used:
+        name = f"{base}-{exec_id}({k})"
+        k += 1
+    used.add(name)
+    return name
+
+
+def export_batch_excel(records: list[Any], fields: list[str] | None = None) -> bytes:
+    """多条执行记录 → 一个 xlsx：首个 sheet「汇总」（每条执行一行统计），
+    其后每条执行一个明细 sheet（列 = _columns(fields)，与 CSV 同规格）。"""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "汇总"
+    head_font, head_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="2B6CB0")
+    for col, label in enumerate(_SUMMARY_COLUMNS, 1):
+        c = ws.cell(row=1, column=col, value=label)
+        c.font, c.fill = head_font, head_fill
+    for r, rec in enumerate(records, 2):
+        steps = rec.steps or []
+        assertions = [a for s in steps for a in (getattr(s, "assertions", None) or [])]
+        started, ended = rec.started_at, rec.ended_at
+        cost = round((ended - started).total_seconds(), 1) if started and ended else None
+        row_label = ((rec.dataset_row or {}) or {}).get("label")
+        vals = [rec.id, rec.case_name, rec.project_name, rec.env_name, rec.plan_name,
+                rec.trigger_type, rec.status, started, ended, cost,
+                len(steps), sum(1 for s in steps if s.status == "success"),
+                sum(1 for a in assertions if a.result), len(assertions), row_label]
+        for col, v in enumerate(vals, 1):
+            ws.cell(row=r, column=col, value=v)
+    for col in range(1, len(_SUMMARY_COLUMNS) + 1):
+        ws.column_dimensions[get_column_letter(col)].width = 16
+
+    used: set[str] = set()
+    cols = _columns(fields)
+    for rec in records:
+        sheet = wb.create_sheet(_sheet_name(rec.case_name, rec.id, used))
+        for col, (_, label) in enumerate(cols, 1):
+            c = sheet.cell(row=1, column=col, value=label)
+            c.font, c.fill = head_font, head_fill
+        for r, s in enumerate(rec.steps or [], 2):
+            for col, (key, _) in enumerate(cols, 1):
+                sheet.cell(row=r, column=col, value=_cell(s, key, r - 2))
+        for col in range(1, len(cols) + 1):
+            sheet.column_dimensions[get_column_letter(col)].width = 18
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 # ============ HTML ============

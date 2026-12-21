@@ -1103,6 +1103,12 @@ class ExecutionStatsOut(BaseModel):
     days: int
 
 
+class ReportBatchExportIn(BaseModel):
+    """批量导出报告入参：ids 勾选的执行记录；fields 要素自选（空=全量：请求/响应/断言/提取）"""
+    ids: list[int]
+    fields: list[str] | None = None
+
+
 class HomeRecentExecOut(BaseModel):
     """工作台最近执行条目（轻量：列表页只用的字段，不带请求快照等重列）"""
     id: int

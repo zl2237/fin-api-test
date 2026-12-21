@@ -827,6 +827,9 @@ export const execApi = {
   // 报告导出（后端组装：csv=Excel 兼容 BOM+CRLF；html=自包含单文件报告）
   exportReport: (id: number, format: 'csv' | 'html') =>
     http.get<Blob>(`/reports/executions/${id}/export`, { responseType: 'blob', params: { format } }).then((r) => r.data),
+  // 批量导出报告：一个 xlsx（汇总 sheet + 每条执行一个明细 sheet）；fields 要素自选，缺省=全量
+  exportReportBatch: (ids: number[], fields?: string[]) =>
+    http.post<Blob>('/reports/executions/export-batch', { ids, fields: fields ?? null }, { responseType: 'blob' }).then((r) => r.data),
   // 带 projectId 只清理这个项目（项目的创建人也能做）；不带是全部项目，仅管理员
   cleanup: (days: number, projectId?: number) => http.delete<{ message: string; deleted: number; days: number }>('/executions/cleanup', { params: { days, project_id: projectId } }).then((r) => r.data),
   // 报告页节点重放：bodyOverride 为编辑后的请求体（null=用原快照重发一次）。

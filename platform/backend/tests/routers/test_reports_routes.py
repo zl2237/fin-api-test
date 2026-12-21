@@ -15,7 +15,7 @@ from app import models
 
 TESTER = 1  # conftest 登录替身 tester 的 id
 CSV_HEADER = ["序号", "步骤名称", "方法", "路径", "HTTP状态码", "耗时(ms)", "步骤状态",
-              "断言通过", "断言总数", "断言详情", "请求体", "响应体"]
+              "断言通过", "断言总数", "断言详情", "请求体", "响应体", "提取结果"]
 
 
 @pytest.fixture()
@@ -143,10 +143,30 @@ class TestExportCsv:
         assert _csv_rows(response.content) == [
             CSV_HEADER,
             ["1", "创建订单", "POST", "/order", "200", "12", "success", "1", "1",
-             "json_path_equals:通过(0 vs 0)", '{"a": 1}', '{"code": 0}'],
+             "json_path_equals:通过(0 vs 0)", '{"a": 1}', '{"code": 0}', "{}"],
             ["2", "查单", "GET", "/query", "500", "30", "failed", "0", "1",
-             "status_equals:失败(500 vs 200)", '{"id": 7}', '{"code": 500}'],
+             "status_equals:失败(500 vs 200)", '{"id": 7}', '{"code": 500}', "{}"],
         ]
+
+    def test_fields_filter_controls_columns(self, app_client, tester):
+        seeded = _seed_execution(app_client)
+
+        response = app_client.client.get(f"/api/reports/executions/{seeded.execution_id}/export",
+                                         params={"fields": "assertions"})
+
+        rows = _csv_rows(response.content)
+        assert rows[0] == CSV_HEADER[:10]
+        assert rows[1] == ["1", "创建订单", "POST", "/order", "200", "12", "success", "1", "1",
+                           "json_path_equals:通过(0 vs 0)"]
+
+    def test_unknown_field_is_400_with_allowed_list(self, app_client, tester):
+        seeded = _seed_execution(app_client)
+
+        response = app_client.client.get(f"/api/reports/executions/{seeded.execution_id}/export",
+                                         params={"fields": "request,secret"})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "不支持的导出要素：secret（可选：request、response、assertions、extract）"}
 
     def test_an_execution_without_steps_has_only_the_header_row(self, app_client, tester):
         seeded = _seed_execution(app_client, with_steps=False)
@@ -221,3 +241,70 @@ class TestExportValidation:
 
         assert response.status_code == 404
         assert response.json() == {"detail": "执行记录不存在"}
+
+
+class TestExportBatch:
+    """批量导出：勾选多条执行 → 一个 xlsx（汇总 sheet + 每条执行一个明细 sheet）"""
+
+    def _export(self, app_client, ids, **payload):
+        return app_client.client.post("/api/reports/executions/export-batch",
+                                      json={"ids": ids, **payload})
+
+    def test_returns_an_xlsx_with_summary_and_per_execution_sheets(self, app_client, tester):
+        a = _seed_execution(app_client)
+        b = _seed_execution(app_client)
+
+        response = self._export(app_client, [a.execution_id, b.execution_id])
+
+        assert response.status_code == 200
+        assert (response.headers["content-type"]
+                == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        assert response.headers["content-disposition"].startswith("attachment; filename=report_batch_")
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(response.content))
+        assert wb.sheetnames == ["汇总", f"下单链路-{a.execution_id}", f"下单链路-{b.execution_id}"]
+        ws = wb["汇总"]
+        assert ws.cell(1, 1).value == "执行ID" and ws.cell(1, 7).value == "状态"
+        assert [ws.cell(2, 1).value, ws.cell(3, 1).value] == [a.execution_id, b.execution_id]
+        assert [ws.cell(2, 7).value, ws.cell(3, 7).value] == ["failed", "failed"]
+        assert ws.cell(2, 11).value == 2 and ws.cell(2, 12).value == 1  # 步骤数/步骤成功
+        detail = wb[f"下单链路-{a.execution_id}"]
+        assert detail.cell(1, 13).value == "提取结果"
+        assert detail.cell(2, 2).value == "创建订单"
+
+    def test_fields_filter_applies_to_detail_sheets(self, app_client, tester):
+        seeded = _seed_execution(app_client)
+
+        response = self._export(app_client, [seeded.execution_id], fields=["extract"])
+
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(response.content))
+        detail = wb[f"下单链路-{seeded.execution_id}"]
+        headers = [detail.cell(1, c).value for c in range(1, 20) if detail.cell(1, c).value]
+        assert headers == ["序号", "步骤名称", "方法", "路径", "HTTP状态码", "耗时(ms)", "步骤状态", "提取结果"]
+
+    def test_empty_ids_is_400(self, app_client, tester):
+        response = self._export(app_client, [])
+        assert response.status_code == 400
+        assert response.json() == {"detail": "请先勾选要导出的执行记录"}
+
+    def test_more_than_50_ids_is_400(self, app_client, tester):
+        response = self._export(app_client, list(range(1, 52)))
+        assert response.status_code == 400
+        assert "一次最多导出 50 条" in response.json()["detail"]
+
+    def test_missing_ids_are_404_listing_all_of_them(self, app_client, tester):
+        seeded = _seed_execution(app_client)
+
+        response = self._export(app_client, [seeded.execution_id, 998, 999])
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "执行记录不存在：998、999"}
+
+    def test_unknown_field_is_400(self, app_client, tester):
+        seeded = _seed_execution(app_client)
+
+        response = self._export(app_client, [seeded.execution_id], fields=["nope"])
+
+        assert response.status_code == 400
+        assert "不支持的导出要素：nope" in response.json()["detail"]
