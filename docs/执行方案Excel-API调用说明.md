@@ -80,7 +80,7 @@ curl "http://<平台地址>:8088/api/executions/1818" \
   -H "Authorization: Bearer fin_你的API密钥（平台「API 密钥」页创建，或找管理员获取）"
 ```
 
-**终态响应示例**（节选）：
+**终态响应示例**（节选，末步「批量确认完成」带录入结果的关键字段）：
 
 ```json
 {
@@ -90,18 +90,24 @@ curl "http://<平台地址>:8088/api/executions/1818" \
   "ended_at": "2026-12-18T18:59:06",
   "steps": [
     {
-      "node_id": "node_1797564456072",
-      "api_name": "查询客户列表",
+      "node_id": "node_1797563803725",
+      "api_name": "批量确认完成",
       "status": "success",
       "response_status": 200,
-      "response_time_ms": 46,
-      "response_body": {"msg": "成功", "code": 200, "data": {"data": [], "total": 0}}
+      "response_time_ms": 312,
+      "response_body": {"msg": "成功", "code": 200},
+      "extracted_vars": {
+        "order_self_fee_ids": ["392256234536829952", "392256234545218560"],
+        "symbols": [1, 1]
+      }
     }
   ]
 }
 ```
 
-`steps[]` = 每个节点的执行结果；失败的那条，`response_body` 里就是业务系统返回的错误信息。
+- `steps[]` = 每个节点的执行结果；失败的那条，`response_body` 里就是业务系统返回的错误信息
+- 末步「批量确认完成」的 `extracted_vars`：`order_self_fee_ids`（费用行 id 列表）与
+  `symbols`（0=应付，1=应收）**按下标一一对应**
 
 ## 五、换一批单子怎么填
 
@@ -123,6 +129,7 @@ curl "http://<平台地址>:8088/api/executions/1818" \
 | 400 `修改自营订单供应商失败` | 并发冲突或单据刚维护过：方案并发调成 1 顺序执行后重跑 |
 | 明细区数据混进同一套 | 明细区 #套 行的套名必须唯一，重名套会被解析合并成一列 |
 | 执行一直 `running` | 被测系统响应慢；等终态，不要重复提交 |
+| 费用 id 列表比本轮填的行数多 | 列表是单据名下**累计**的全部费用行（含历次执行追加的）；要干净数据换一个新提单号 |
 
 ## 七、安全须知
 
