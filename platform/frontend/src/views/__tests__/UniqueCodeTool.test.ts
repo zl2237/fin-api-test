@@ -8,6 +8,11 @@ import { ElMessage } from 'element-plus'
  * 内核与账本各自的算法细节见 utils/__tests__/uniqueCode*.test.ts，这里不重复。
  */
 
+// 真实挂载 + Element Plus 在满载的 CI 跑步机上（同 DatasetManage.transfer.test.ts）：
+// 5s 默认超时随机打挂任意一个用例（先「默认规则」后「输出格式切换」，轮着挂）。
+// 断言的是行为而非耗时，整文件放宽——真卡死仍会在上限处失败。
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 })
+
 const LEDGER_KEY = 'toolbox:unique-code:issued'
 const RULE_KEY = 'toolbox:unique-code:rule'
 
@@ -103,7 +108,7 @@ describe('UniqueCodeTool 生成', () => {
     expect(new Set(out).size).toBe(10)
     for (const c of out) expect(c).toMatch(/^[0-9a-zA-Z]{8}$/)
     expect(div.querySelector('.out-head')?.textContent).toContain('共 10 个')
-  }, 15000)
+  })
 
   it('规则读数随输入变化：示例码呈现前缀/分组/后缀的拼装效果', async () => {
     const { vm, div } = await mountTool()

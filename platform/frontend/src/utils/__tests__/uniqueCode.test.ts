@@ -1,4 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+// MAX_COUNT（5 万）全量生成是重负载：满载 CI 上偶发超 5s 默认值（本地恒定几百 ms）。
+// 断言防的是退化成 O(n²)（自有耗时断言），上限放宽只防 CI 抖动误伤。
+vi.setConfig({ testTimeout: 60_000 })
+
 import {
   AMBIGUOUS_CHARS, BUILTIN_CHARSETS, DEFAULT_RULE_FORM, MAX_COUNT,
   countIssuedInSpace, formatCodes, formatSpace, generateUniqueCodes, parseRuleForm,
@@ -173,7 +178,7 @@ describe('generateUniqueCodes：批次内', () => {
       expect(generateUniqueCodes(rule, bad).ok).toBe(false)
     }
     expect(generateUniqueCodes(rule, MAX_COUNT).ok).toBe(true)
-  }, 20000)
+  })
 
   it('规则非法时直接返回原因', () => {
     expect(generateUniqueCodes({ charset: '', length: 8 }, 10)).toEqual({ ok: false, reason: '字符集不能为空' })
@@ -193,7 +198,7 @@ describe('generateUniqueCodes：批次内', () => {
     expect(new Set(r.codes).size).toBe(MAX_COUNT)
     // 经验值百毫秒级；断言只防退化成 O(n²)
     expect(Date.now() - t0).toBeLessThan(5000)
-  }, 20000)
+  })
 })
 
 describe('generateUniqueCodes：跨批次', () => {
