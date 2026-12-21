@@ -96,3 +96,40 @@ def test_db_no_rows_retry_exhausted_reports_attempts():
     out = ex.extract({}, [{"name": "v1", "source": "db", "sql": "SELECT 1"}], reg, "n1")
     assert is_extract_error(out["v1"]) and "查询无结果（含重查 2 次）" in out["v1"]["__error__"]
     assert reg.read("n1", "v1") is None
+
+
+class TestDbAllColumn:
+    """db 提取 all=true：整列全要（费用 id ↔ symbol 两条同排序规则按下标对齐）"""
+
+    def _rule(self, **kw):
+        base = {"name": "v1", "source": "db", "sql": "SELECT order_self_fee_id, symbol FROM t",
+                "field": "order_self_fee_id", "all": True}
+        base.update(kw)
+        return [base]
+
+    ROWS = [{"order_self_fee_id": "f1", "symbol": "1"}, {"order_self_fee_id": "f2", "symbol": "0"}]
+
+    def test_all_returns_whole_column(self):
+        reg = VariableRegistry()
+        ex = Extractor(db_client=_DbStub(rows=self.ROWS))
+        out = ex.extract({}, self._rule(), reg, "n1")
+        assert out["v1"] == ["f1", "f2"]
+        assert reg.read("n1", "v1") == ["f1", "f2"]
+
+    def test_all_requires_field(self):
+        reg = VariableRegistry()
+        ex = Extractor(db_client=_DbStub(rows=self.ROWS))
+        out = ex.extract({}, self._rule(field=""), reg, "n1")
+        assert is_extract_error(out["v1"]) and "all=true 需要配置 field" in out["v1"]["__error__"]
+
+    def test_all_field_missing_reports_columns(self):
+        reg = VariableRegistry()
+        ex = Extractor(db_client=_DbStub(rows=[{"a": 1}]))
+        out = ex.extract({}, self._rule(field="b"), reg, "n1")
+        assert is_extract_error(out["v1"]) and "结果列无 b" in out["v1"]["__error__"]
+
+    def test_all_no_rows_still_errors_after_retry(self):
+        reg = VariableRegistry()
+        ex = Extractor(db_client=_DbLazyStub(9, []), retry=2, interval=0.01)
+        out = ex.extract({}, self._rule(), reg, "n1")
+        assert is_extract_error(out["v1"]) and "查询无结果（含重查 2 次）" in out["v1"]["__error__"]

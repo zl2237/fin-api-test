@@ -25,6 +25,12 @@
 把列表响应转成 {key_field值: value_field值} 映射（如 中文费用名→cost_id），
 供参数 translate 来源按中文查编码。查表接口由用例编排的节点发起（本规则只做
 纯转换），重名条目后者覆盖；key/value 为空的条目跳过。
+
+db 提取整列（all=true，2026-12-21）：{"name": "fee_ids", "source": "db",
+  "sql": "SELECT ... WHERE order_id='{{n_q.order_id}}' ORDER BY id", "field": "order_self_fee_id", "all": true}
+返回整列值列表（如按单据查 sys_order_self_fee 的费用 id / symbol）；field 必填
+（单值口径的「首行首列」无法成列），查询无结果仍按 retry/interval 重查后报错。
+同一查询的 id 列与 symbol 列各提取一条、排序一致即按下标一一对应。
 """
 from typing import Any
 
@@ -175,6 +181,18 @@ class Extractor:
             return _err(f"查询无结果{suffix}")
         # field 去除首尾空格，避免配置 "audit_id " 带空格导致取不到值
         field = (rule.get("field") or "").strip() or None
+        # all=true：整列全要（同一查询的 id 列 / symbol 列各提取一条、排序一致即按下标对齐）；
+        # field 必填——单值口径的「首行首列」无法成列。查询无结果的重查逻辑对整列同样适用
+        if rule.get("all"):
+            if not field:
+                return _err("db 提取 all=true 需要配置 field")
+            first = rows[0]
+            if not isinstance(first, dict):
+                return _err("db 提取 all=true 需要 field（结果行不是字典）")
+            if field not in first:
+                cols = ", ".join(list(first)[:8])
+                return _err(f"结果列无 {field}（可用列：{cols}）")
+            return [r.get(field) for r in rows]
         first = rows[0]
         if isinstance(first, dict):
             if field:

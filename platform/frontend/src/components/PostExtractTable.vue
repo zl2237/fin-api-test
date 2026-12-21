@@ -47,13 +47,17 @@
           <span v-else class="muted">—</span>
         </template>
       </el-table-column>
-      <el-table-column label="全部" width="60" align="center" v-if="hasResponse">
+      <el-table-column label="全部" width="60" align="center" v-if="hasResponse || hasDb">
         <template #default="{ row }">
           <el-tooltip
-            content="多命中全要：jsonpath 命中多个值时提取为列表（如 $.data[*].order_self_fee_id → 多个费用id）；关闭只取第一个命中（默认）"
+            content="多命中全要：响应体提取命中多个值时提取为列表（如 $.data[*].order_self_fee_id → 多个费用id）；数据库提取返回整列列表（field 必填，如按单据查费用 id 列与 symbol 列、排序一致即按下标对应）。关闭只取第一个/首行（默认）"
             placement="top"
           >
-            <el-switch v-if="row.source === 'response'" v-model="row.all" size="small" />
+            <el-switch
+              v-if="row.source === 'response' || row.source === 'db'"
+              v-model="row.all"
+              size="small"
+            />
             <span v-else class="muted">—</span>
           </el-tooltip>
         </template>
