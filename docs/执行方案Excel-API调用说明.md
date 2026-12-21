@@ -109,6 +109,18 @@ curl "http://<平台地址>:8088/api/executions/1818" \
 - 末步「批量确认完成」的 `extracted_vars`：`order_self_fee_ids`（费用行 id 列表）与
   `symbols`（0=应付，1=应收）**按下标一一对应**
 
+**批量获取**（多条记录一次拉全，不用一条条轮询）：
+
+```bash
+curl "http://<平台地址>:8088/api/executions?plan_id=10&status=success&limit=100" \
+  -H "Authorization: Bearer fin_你的API密钥（平台「API 密钥」页创建，或找管理员获取）"
+```
+
+返回 `{"items": [...], "total": N}`：`items[]` 每条与单条轮询同结构（含 `steps[].extracted_vars`）。
+常用过滤：`plan_id`（执行方案）/ `case_id` / `status` / `start_time` + `end_time`；`limit` + `offset` 分页
+（列表默认按 id 倒序）。跑完一批后按方案 + 时间窗一次拉全，从末步「批量确认完成」的
+`extracted_vars` 里取费用 id 与 symbol 列表即可。
+
 ## 五、换一批单子怎么填
 
 1. **提单号**：改「查询自营订单列表」sheet 的 `bl_no` 值列（每套一列，一列一个单子）
