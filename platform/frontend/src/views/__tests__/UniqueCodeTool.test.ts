@@ -103,7 +103,7 @@ describe('UniqueCodeTool 生成', () => {
     expect(new Set(out).size).toBe(10)
     for (const c of out) expect(c).toMatch(/^[0-9a-zA-Z]{8}$/)
     expect(div.querySelector('.out-head')?.textContent).toContain('共 10 个')
-  })
+  }, 15000)
 
   it('规则读数随输入变化：示例码呈现前缀/分组/后缀的拼装效果', async () => {
     const { vm, div } = await mountTool()

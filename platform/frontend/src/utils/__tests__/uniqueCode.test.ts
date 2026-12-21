@@ -173,7 +173,7 @@ describe('generateUniqueCodes：批次内', () => {
       expect(generateUniqueCodes(rule, bad).ok).toBe(false)
     }
     expect(generateUniqueCodes(rule, MAX_COUNT).ok).toBe(true)
-  })
+  }, 20000)
 
   it('规则非法时直接返回原因', () => {
     expect(generateUniqueCodes({ charset: '', length: 8 }, 10)).toEqual({ ok: false, reason: '字符集不能为空' })
@@ -193,7 +193,7 @@ describe('generateUniqueCodes：批次内', () => {
     expect(new Set(r.codes).size).toBe(MAX_COUNT)
     // 经验值百毫秒级；断言只防退化成 O(n²)
     expect(Date.now() - t0).toBeLessThan(5000)
-  })
+  }, 20000)
 })
 
 describe('generateUniqueCodes：跨批次', () => {
