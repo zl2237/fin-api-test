@@ -1,6 +1,6 @@
 # =============================================================================
 # fin-api-test GitLab CI/CD 配置
-# 触发：main 分支的 push / merge
+# 触发：master 分支的 push / merge
 # 流水线：lint → build → deploy → 企微通知
 # -----------------------------------------------------------------------------
 # 前置准备（GitLab 项目 → Settings → CI/CD → Variables）：
@@ -53,10 +53,10 @@ variables:
   # git clone 深度
   GIT_DEPTH: "1"
 
-# 仅 main 分支触发（push 和 merge request 合并后都会触发 push 事件）
+# 仅 master 分支触发（push 和 merge request 合并后都会触发 push 事件）
 workflow:
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
 
 # ---------------------------------------------------------------------------
 # SSH 公共准备（锚点，供 deploy 复用）。alpine 镜像用 apk，不能用 apt-get。
@@ -86,7 +86,7 @@ backend-lint:
     # 依赖锁文件必须覆盖 requirements.txt，且每一项都带哈希（改了依赖忘了重新生成会在这里失败）
     - python scripts/check_lock.py
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
 
 # 后端检查：mypy（blocking，0 错误基线）+ pytest 全量单测（blocking，带覆盖率）
 # 依赖按锁文件安装（带哈希校验）：测的就是部署时会装的那一份
@@ -122,7 +122,7 @@ backend-check:
     # 接口文档入库：接口有变动而没重新导出 openapi.json 时失败
     - python ../../scripts/export_openapi.py --check
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
 
 frontend-lint:
   stage: lint
@@ -149,7 +149,7 @@ frontend-lint:
     # vitest 单测（utils 纯函数 + composables，blocking）
     - npm run test
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
 
 # 依赖漏洞审计：只报告，不阻塞部署（allow_failure）。要看的不是「此刻有没有」，
 # 而是「和上次比有没有新增」。修复方式通常是重新生成锁文件 / npm audit fix，见 scripts/check_lock.py。
@@ -168,7 +168,7 @@ backend-audit:
     # 漏洞库只有官方源（PyPI / OSV）：有已知漏洞、或者连不上，都只报告，见上面的输出
     - pip-audit -r locked.txt --no-deps --disable-pip || echo "[audit] 后端依赖存在已知漏洞，或漏洞库连不上，见上表"
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
 
 frontend-audit:
   stage: audit
@@ -181,7 +181,7 @@ frontend-audit:
     # npm audit 的数据端点只有官方源有，npmmirror 不支持
     - npm audit --registry=https://registry.npmjs.org --audit-level=moderate || echo "[audit] 前端依赖存在已知漏洞，或漏洞库连不上，见上表"
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
 
 # ===========================================================================
 # 2. Build 前端构建（后端为 Python 无需构建，部署时 pip install）
@@ -210,7 +210,7 @@ frontend-build:
       - platform/frontend/dist
     expire_in: 1 day
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
 
 # ===========================================================================
 # 3. Deploy 部署到服务器
@@ -301,8 +301,8 @@ deploy:
         set -e
         set -o pipefail
         cd "$DEPLOY_DIR"
-        git fetch origin main
-        git reset --hard origin/main
+        git fetch origin master
+        git reset --hard origin/master
 
         # 前端产物解压：先解到 dist 同级的临时目录再整体替换——同文件系统下 mv 是原子
         # rename，tar / mv 任一失败都不毁现有 dist（nginx 继续用旧文件）。
@@ -364,7 +364,7 @@ deploy:
         echo "[deploy] 部署完成"
       REMOTE
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
   environment:
     name: production
     url: http://$SSH_HOST
@@ -409,7 +409,7 @@ notify-success:
         -H 'Content-Type: application/json' \
         -d "$PAYLOAD"
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
       when: on_success
 
 notify-failure:
@@ -482,5 +482,5 @@ notify-failure:
         exit 1
       fi
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
       when: on_failure

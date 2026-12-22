@@ -22,7 +22,7 @@
 | 服务管理 | `systemctl status|restart|stop fin-api-test` |
 | 服务日志 | `journalctl -u fin-api-test -n 100 -f` |
 
-## 发布流程（GitLab CI，main 分支 push 触发）
+## 发布流程（GitLab CI，master 分支 push 触发）
 
 ```
 lint（backend-lint: ruff + 依赖锁文件体检；
