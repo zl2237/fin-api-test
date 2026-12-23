@@ -1179,9 +1179,13 @@ class TestWholeBatchAdmission:
     出错时，前面成员的「排队中」记录已经提交，却永远不会被提交执行"""
 
     @pytest.fixture(autouse=True)
-    def idle_workers(self, monkeypatch):
-        """执行线程起来后什么都不做，记录停在「排队中」：受理与拒绝的判定照常走真实的执行主管"""
+    def idle_workers(self, monkeypatch, own_threads):
+        """执行线程起来后什么都不做，记录停在「排队中」：受理与拒绝的判定照常走真实的执行主管。
+        被受理的那几条会真的起线程：响应发出时它可能还没退出，conftest 的线程守卫会判成泄漏，
+        所以声明 own_threads、由这里在夹具收尾时等它结束（它不碰数据库，等一下就退）"""
         monkeypatch.setattr(launch.get_supervisor(), "_run", lambda *args: None)
+        yield
+        assert _wait_until(lambda: not launch.get_supervisor().in_flight_ids())
 
     @pytest.fixture()
     def two_cases(self, app_client):
