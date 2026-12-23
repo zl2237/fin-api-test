@@ -376,6 +376,66 @@ class TestDetailSheet:
         assert [second[f"put_amount.standard_list.{i}.cost_id"]["value"] for i in range(1)] == ["仓储费"]
         assert "put_amount.standard_list.1.cost_id" not in second  # 套2 只有一条
 
+    def test_import_detail_blank_cell_does_not_inherit_base(self, app_client, world, tester):
+        """明细行留空的单元格 = 该条目没有这个字段：不从底版同下标继承，也不进请求体。
+
+        底版第 2 条带 specs=20GP；Excel 第 2 条 specs 留空 → 合并后不得出现 20GP"""
+        _set_detail_row(app_client, world)
+        with app_client.factory() as db:
+            ds = db.query(models.DataSet).filter(models.DataSet.case_id == world.case_id,
+                                                 models.DataSet.bound == True).first()
+            row = db.query(models.DataSetRow).filter(models.DataSetRow.dataset_id == ds.id).first()
+            body = row.data["nodes"]["n1"]["params"]["body"]
+            body["put_amount.standard_list"] = {"source": "constant", "value": [
+                {"cost_id": "报关费", "unit_price": 10, "rowIndex": 0},
+                {"cost_id": "仓储费", "unit_price": 5, "specs": "20GP", "rowIndex": 1},
+            ]}
+            body["put_amount.standard_list.1.specs"] = {"source": "constant", "value": "20GP"}
+            from sqlalchemy.orm.attributes import flag_modified
+            flag_modified(row, "data")
+            db.commit()
+
+        excel = _build_excel({"创建订单": [
+            ("明细:put_amount.standard_list",),
+            ("#套", "值", "值", "值", "值"),
+            ("#字段", "cost_id", "unit_price", "specs", "rowIndex"),
+            ("", "报关费", 10, "40GP", 0),
+            ("", "报关费", 40, None, 1),   # specs 留空
+        ]})
+
+        response = _import(app_client.client, world.case_id, excel, filename="留空.xlsx")
+
+        assert response.status_code == 200, response.text
+        body = _case_datasets(app_client, world.case_id)[1]["rows"][0]["nodes"]["n1"]["params"]["body"]
+        assert body["put_amount.standard_list.0.specs"] == {"source": "constant", "value": "40GP"}
+        assert "put_amount.standard_list.1.specs" not in body
+        bare = body["put_amount.standard_list"]
+        assert bare["source"] == "constant"
+        assert bare["value"] == [{"cost_id": "报关费", "unit_price": 10, "specs": "40GP", "rowIndex": 0},
+                                {"cost_id": "报关费", "unit_price": 40, "rowIndex": 1}]
+
+    def test_import_detail_row_with_every_fillable_cell_blank_keeps_the_entry(self, app_client, world, tester):
+        """明细行可填字段全部留空（只有 func 键在执行期补）：条目仍在，条数不缩"""
+        _set_detail_row(app_client, world)
+        excel = _build_excel({"创建订单": [
+            ("明细:put_amount.standard_list",),
+            ("#套", "值", "值", "值"),
+            ("#字段", "cost_id", "unit_price", "rowIndex"),
+            ("", "报关费", 10, 0),
+            ("", None, None, None),
+            ("", "仓储费", 5, 2),
+        ]})
+
+        response = _import(app_client.client, world.case_id, excel, filename="全空行.xlsx")
+
+        assert response.status_code == 200, response.text
+        body = _case_datasets(app_client, world.case_id)[1]["rows"][0]["nodes"]["n1"]["params"]["body"]
+        assert "put_amount.standard_list.1.cost_id" not in body
+        assert "put_amount.standard_list.1.unit_price" not in body
+        assert body["put_amount.standard_list.2.cost_id"]["value"] == "仓储费"
+        assert body["put_amount.standard_list.2.unit_price"]["value"] == 5
+        assert body["put_amount.standard_list.2.rowIndex"]["value"] == 2
+
     def test_import_detail_without_field_row_is_rejected(self, app_client, world, tester):
         excel = _build_excel({"创建订单": [
             ("明细:put_amount.standard_list",),

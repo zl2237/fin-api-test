@@ -51,6 +51,8 @@ _DETAIL_MARK = "明细:"
 _ARRAY_KEY_RE = re.compile(r"^(?P<root>.+)\.(?P<idx>\d+)\.(?P<field>.+)$")
 _ROW_INDEX_FIELD = "rowIndex"
 _FILLABLE_SOURCES = ("constant", "translate")  # 会进 Excel 的来源（可填值字段）
+# 明细区单元格留空的标记：与「这行没这一列」区分开——留空的字段合并时不从底版继承
+_BLANK = object()
 
 
 def check_import_size(content: bytes) -> None:
@@ -481,7 +483,7 @@ def _sets_from_sheets(sheets: dict[str, dict],
                         break
                     v = cells[j] if j < len(cells) else None
                     if v is None:
-                        continue
+                        v = _BLANK  # 留空 = 这条明细没有这个字段，合并期不得从底版继承
                     entry.setdefault(set_cols[j], {})[field] = v
                 for k, e in entry.items():
                     per_set_rows.setdefault(k, []).append(e)
@@ -593,6 +595,8 @@ def _merge_set(base: dict | None, st: dict[str, dict[str, Any]], ftmap: dict[str
             if m2 and m2.group("root") in roots and body[k].get("source") in _FILLABLE_SOURCES:
                 del body[k]
         for key, raw in fields.items():
+            if raw is _BLANK:
+                continue  # 明细区留空：这条没有该字段，不写点路径；继承/兜底按 blank_cells 排除
             base_spec = _lookup_base_spec(base, nid, key)
             if base_spec and base_spec.get("source") == "translate":
                 spec = {"source": "translate", "value": raw}
@@ -629,19 +633,28 @@ def _merge_set(base: dict | None, st: dict[str, dict[str, Any]], ftmap: dict[str
         # （translate 带通道，执行期翻译覆盖裸容器里的中文名；常量原值兜底）。
         # 只按精确下标继承，不跨行推测——Excel 行数就是权威
         excel_cells: dict[str, set[tuple[int, str]]] = {}
-        for key in fields:
+        excel_rows: dict[str, set[int]] = {}
+        blank_cells: set[tuple[int, str]] = set()
+        for key, raw in fields.items():
             m_i = _ARRAY_KEY_RE.match(key)
-            if m_i:
-                excel_cells.setdefault(m_i.group("root"), set()).add(
-                    (int(m_i.group("idx")), m_i.group("field")))
+            if not m_i:
+                continue
+            cell = (int(m_i.group("idx")), m_i.group("field"))
+            excel_rows.setdefault(m_i.group("root"), set()).add(cell[0])
+            if raw is _BLANK:
+                blank_cells.add(cell)
+            else:
+                excel_cells.setdefault(m_i.group("root"), set()).add(cell)
         for root, cells in excel_cells.items():
-            idx_set = {i for i, _ in cells}
+            idx_set = excel_rows[root]
             for (b_root, idx, field), spec in base_fillable.items():
-                if b_root == root and idx in idx_set and (idx, field) not in cells:
+                if b_root == root and idx in idx_set and (idx, field) not in cells \
+                        and (idx, field) not in blank_cells:
                     body.setdefault(f"{root}.{idx}.{field}", deepcopy(spec))
         # 重建裸数组常量键（容器主值）：接口字段表没有数组字段时骨架不建占位，
         # 请求体容器靠它提供——按转换后的点路径条目组装，base 裸键同下标元素兜底
-        # Excel 未填的字段（unique_id 等非可填键由 func 点路径在执行期补）
+        # Excel 未填的字段（unique_id 等非可填键由 func 点路径在执行期补）；
+        # 留空的格子同样从 base 元素里剔除，条数按 Excel 展开的行号为准
         for r in sorted(roots):
             bare = body.get(r)
             if not (isinstance(bare, dict) and bare.get("source") == "constant"):
@@ -654,9 +667,12 @@ def _merge_set(base: dict | None, st: dict[str, dict[str, Any]], ftmap: dict[str
                 if m3 and m3.group("root") == r and spec.get("source") in _FILLABLE_SOURCES:
                     by_idx.setdefault(int(m3.group("idx")), {})[m3.group("field")] = spec.get("value")
             out: list[Any] = []
-            for i in sorted(by_idx):
-                base_e = base_entries[i] if i < len(base_entries) and isinstance(base_entries[i], dict) else {}
-                e = {**base_e, **by_idx[i]}
+            for i in sorted(excel_rows.get(r, set()) | set(by_idx)):
+                base_e = dict(base_entries[i]) if i < len(base_entries) and isinstance(base_entries[i], dict) else {}
+                for b_idx, b_field in blank_cells:
+                    if b_idx == i:
+                        base_e.pop(b_field, None)
+                e = {**base_e, **by_idx.get(i, {})}
                 out.append(e)
             body[r] = {"source": "constant", "value": out}
         params["body"] = body
