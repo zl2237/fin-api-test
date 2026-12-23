@@ -15,4 +15,4 @@ httpx2==2.18.1
 pre-commit==4.7.0
 # 界面冒烟（scripts/ui_smoke.py，Playwright + Vite 开发服务器 + 拦截全部接口）；CI 不需要。
 # 装完依赖还要装浏览器：python -m playwright install chromium
-playwright==1.55.0
+playwright==1.66.0
