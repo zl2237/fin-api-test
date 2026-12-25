@@ -815,7 +815,7 @@ export const projectVersionApi = {
 
 // ============ Execution / Report ============
 export const execApi = {
-  list: (params?: { case_id?: number; project_id?: number; created_by?: number; limit?: number; offset?: number; case_name?: string; status?: string; start_time?: string; end_time?: string; sort_by?: string; order?: string; plan_id?: number }) =>
+  list: (params?: { case_id?: number; project_id?: number; created_by?: number; limit?: number; offset?: number; case_name?: string; status?: string; start_time?: string; end_time?: string; sort_by?: string; order?: string; plan_id?: number; env_id?: number }) =>
     http.get<{ items: ExecutionRecord[]; total: number }>('/executions', { params }).then((r) => r.data),
   // 近 N 天执行统计（工作台）：全量聚合口径，不受列表翻页截断影响
   stats: (params?: { days?: number; project_id?: number }) =>

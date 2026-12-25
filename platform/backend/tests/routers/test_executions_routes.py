@@ -494,6 +494,7 @@ def _seed_history(app_client):
             ids.append(record.id)
         db.commit()
         return SimpleNamespace(r=ids, a_id=a.id, b_id=b.id, c_id=c.id, env_id=env.id,
+                               other_env_id=other_env.id,
                                project_id=project.id, other_project_id=other_project.id, plan_id=plan.id)
 
 
@@ -551,6 +552,17 @@ class TestListExecutions:
         page = _list(app_client.client, plan_id=history.plan_id)
 
         assert (_ids(page), page["total"]) == ([r[5], r[4]], 2)
+
+    def test_filters_by_env(self, app_client):
+        history = _seed_history(app_client)
+        r = history.r
+
+        page = _list(app_client.client, env_id=history.env_id)
+        other_page = _list(app_client.client, env_id=history.other_env_id)
+
+        # 环境是记录自身的快照列（执行时落库），只筛本环境记录，不联表
+        assert (_ids(page), page["total"]) == ([r[5], r[4], r[2], r[1], r[0]], 5)
+        assert (_ids(other_page), other_page["total"]) == ([r[3]], 1)
 
     def test_filters_by_project(self, app_client):
         history = _seed_history(app_client)

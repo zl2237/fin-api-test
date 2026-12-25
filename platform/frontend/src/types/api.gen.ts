@@ -1716,7 +1716,7 @@ export interface paths {
         };
         /**
          * List Executions
-         * @description 筛选（状态/时间范围/执行方案）与排序全部服务端处理，返回 {items, total} 信封：
+         * @description 筛选（状态/时间范围/执行方案/环境）与排序全部服务端处理，返回 {items, total} 信封：
          *     分页组件翻页/整页排序口径才正确；total 与列表同口径过滤
          */
         get: operations["list_executions_api_executions_get"];
@@ -9064,6 +9064,7 @@ export interface operations {
                 start_time?: string | null;
                 end_time?: string | null;
                 plan_id?: number | null;
+                env_id?: number | null;
                 sort_by?: string;
                 order?: string;
             };
