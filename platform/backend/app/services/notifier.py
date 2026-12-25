@@ -56,6 +56,35 @@ def _request_error_text(step) -> str:
     return ""
 
 
+def _step_reason(step) -> str:
+    """单个失败步骤的首条原因：断言失败 → 提取未取到 → 请求异常 → 接口请求失败。"""
+    bad_asserts = [a for a in (step.assertions or []) if a.result is False]
+    if bad_asserts:
+        a = bad_asserts[0]
+        detail = a.message or f"{a.rule_type} 期望 {a.expected_value} 实际 {a.actual_value}"
+        return f"断言失败：{detail}"
+    bad_extracts = [(k, v["__error__"])
+                    for k, v in (getattr(step, "extracted_vars", None) or {}).items()
+                    if isinstance(v, dict) and "__error__" in v]
+    if bad_extracts:
+        k, reason = bad_extracts[0]
+        return f"提取 {k} 未取到：{reason}"
+    err = _request_error_text(step)
+    return f"请求异常：{err}" if err else "接口请求失败或响应异常"
+
+
+def _append_member_fail_steps(record, lines: list[str], budget: list[int],
+                              max_steps: int = 2) -> None:
+    """失败成员的失败步骤明细（紧凑单行/步，共用调用方的字节预算）。"""
+    steps = [s for s in (record.steps or []) if s.status != "success"]
+    for step in steps[:max_steps]:
+        status = f"HTTP {step.response_status}" if step.response_status is not None else "HTTP -"
+        _line(f"> 　　· 「{step.api_name or step.node_id}」{status}："
+              f"{_clip(_step_reason(step), 120)}", lines, budget)
+    if len(steps) > max_steps:
+        _line(f"> 　　· …另有 {len(steps) - max_steps} 个失败步骤已省略，详见执行报告", lines, budget)
+
+
 def _build_fail_section(record) -> str:
     """组装失败原因区块：失败步骤（接口/状态码/断言消息/请求异常）+ 执行异常 + 未执行节点。
 
@@ -320,7 +349,9 @@ def send_plan_notify(db, plan_id: int | None, record_ids: list) -> None:
                 if summary.get("error"):
                     reason = f"：{_clip(str(summary['error']), 120)}"
                 member = r.case_name or f"用例#{r.case_id}"
-                _line(f"> ❌ {member}（#{r.id}）{_clip(reason, 140)}", lines, budget)
+                status_label = "已中断" if r.status == "interrupted" else "失败"
+                _line(f"> ❌ {member}（#{r.id}，{status_label}）{_clip(reason, 140)}", lines, budget)
+                _append_member_fail_steps(r, lines, budget, max_steps=2)
             if len(failed_records) > _PLAN_FAIL_LIST_MAX:
                 _line(f"> …另有 {len(failed_records) - _PLAN_FAIL_LIST_MAX} 条失败已省略，"
                       f"详见平台报告", lines, budget)

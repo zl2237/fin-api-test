@@ -465,11 +465,12 @@ class TestEmailChannel:
 # ===== 方案聚合通知（send_plan_notify / all_terminal） =====
 
 def _plan_record(rid, case_id=1, env_id=1, status="success", trigger_type="plan",
-                 summary=None, started=None, ended=None):
+                 summary=None, started=None, ended=None, steps=None):
     return SimpleNamespace(
         id=rid, case_id=case_id, env_id=env_id, status=status,
         trigger_type=trigger_type, summary=summary or {},
         started_at=started, ended_at=ended, case_name=f"用例{case_id}",
+        steps=list(steps or []),
     )
 
 
@@ -568,8 +569,8 @@ class TestSendPlanNotify:
             send_plan_notify(db, 5, [21, 22, 23])
             content = MockRobot.return_value.send_markdown.call_args[0][1]
             assert "❌ 存在失败" in content
-            assert "用例2（#22）" in content and "断言失败" in content
-            assert "用例3（#23）" in content
+            assert "用例2（#22，失败）" in content and "断言失败" in content
+            assert "用例3（#23，失败）" in content
             assert "方案定时" in content  # trigger_type=plan_schedule 覆盖
 
     def test_interrupted_members_count_as_failures(self):
@@ -584,7 +585,7 @@ class TestSendPlanNotify:
             send_plan_notify(db, 5, [24, 25])
             content = MockRobot.return_value.send_markdown.call_args[0][1]
         assert "❌ 存在失败" in content and "1/1/0" in content
-        assert "用例2（#25）" in content and "被中断" in content
+        assert "用例2（#25，已中断）" in content and "被中断" in content
 
     def test_dispatch_per_distinct_env(self):
         env1 = _env(name="环境A", notify_config=WEBHOOK_CFG)
@@ -635,3 +636,103 @@ class TestSendPlanNotify:
         _, _, payload = _FakeSMTP.instances[0].sent[0]
         body = _mime_body(payload)
         assert "邮件冒烟" in body and "用例2" in body
+
+    # ===== 失败成员带失败步骤明细（节点级原因直达通知） =====
+
+    @staticmethod
+    def _member_step(api_name, response_status=500, response_body=None, asserts=(),
+                     extracted_vars=None):
+        return SimpleNamespace(
+            status="failed", api_name=api_name, node_id="n1",
+            response_status=response_status, response_body=response_body,
+            assertions=list(asserts), extracted_vars=extracted_vars,
+        )
+
+    def test_failed_member_lists_failed_steps(self):
+        """失败成员下带失败步骤行：步骤名 + HTTP 状态 + 断言消息"""
+        env = _env(notify_config=WEBHOOK_CFG)
+        rec = _plan_record(81, case_id=2, status="failed", steps=[
+            self._member_step("批量添加费用", response_status=400,
+                              response_body={"error": "存在锁定的费用，暂不支持删除"}),
+            self._member_step("批量确认完成",
+                              asserts=[TestSendNotify._failed_assert("状态码应为200")]),
+        ])
+        db = _PlanDb([rec], plan=self._plan(name="明细方案"), env_by_id={1: env})
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
+            send_plan_notify(db, 5, [81])
+            content = MockRobot.return_value.send_markdown.call_args[0][1]
+        assert "「批量添加费用」HTTP 400" in content
+        assert "存在锁定的费用" in content
+        assert "「批量确认完成」HTTP 500" in content
+        assert "状态码应为200" in content
+
+    def test_member_step_reason_priority_extract_before_error(self):
+        """同一步骤断言/提取/请求异常并存 → 断言优先、提取次之；无断言时提取原因直达"""
+        env = _env(notify_config=WEBHOOK_CFG)
+        rec = _plan_record(82, case_id=1, status="failed", steps=[
+            self._member_step("查询订单", response_body={"error": "连接超时"},
+                              extracted_vars={"order_id": {"__error__": "jsonpath 未命中"}}),
+        ])
+        db = _PlanDb([rec], plan=self._plan(), env_by_id={1: env})
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
+            send_plan_notify(db, 5, [82])
+            content = MockRobot.return_value.send_markdown.call_args[0][1]
+        assert "提取 order_id 未取到：jsonpath 未命中" in content
+        assert "连接超时" not in content  # 有提取原因时不再展示请求异常
+
+    def test_member_steps_capped_with_omission_note(self):
+        """失败步骤超过 2 个：列 2 个 + 省略说明，通知不超长"""
+        env = _env(notify_config=WEBHOOK_CFG)
+        rec = _plan_record(83, case_id=1, status="failed", steps=[
+            self._member_step(f"步骤{i}", response_body={"error": f"原因{i}"})
+            for i in range(4)
+        ])
+        db = _PlanDb([rec], plan=self._plan(), env_by_id={1: env})
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
+            send_plan_notify(db, 5, [83])
+            content = MockRobot.return_value.send_markdown.call_args[0][1]
+        assert "步骤0" in content and "步骤1" in content
+        assert "步骤2" not in content and "步骤3" not in content
+        assert "另有 2 个失败步骤已省略" in content
+
+    def test_success_member_has_no_step_lines(self):
+        """成功成员不出现步骤明细行"""
+        env = _env(notify_config=WEBHOOK_CFG)
+        rec = _plan_record(84, case_id=1, status="success",
+                           steps=[self._member_step("查询订单")])
+        db = _PlanDb([rec], plan=self._plan(), env_by_id={1: env})
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
+            send_plan_notify(db, 5, [84])
+            content = MockRobot.return_value.send_markdown.call_args[0][1]
+        assert "失败成员" not in content
+        assert "「查询订单」" not in content
+
+    def test_plan_notify_byte_budget_held_with_step_details(self, monkeypatch):
+        """成员步骤明细也受字节预算约束：极端信息量下通知不超企微 4096 字节"""
+        env = _env(notify_config=WEBHOOK_CFG)
+        recs = [
+            _plan_record(90 + i, case_id=i + 1, status="failed",
+                         summary={"error": "错" * 300},
+                         steps=[self._member_step(f"步骤{j}", response_body={"error": "因" * 400})
+                                for j in range(3)])
+            for i in range(7)
+        ]
+        db = _PlanDb(recs, plan=self._plan(name="名" * 60), env_by_id={1: env})
+        with patch("app.services.notifier.WeComRobot") as MockRobot:
+            send_plan_notify(db, 5, [r.id for r in recs])
+            content = MockRobot.return_value.send_markdown.call_args[0][1]
+        assert len(content.encode("utf-8")) <= 4096
+        assert "已截断" in content or "已省略" in content
+
+    def test_member_step_detail_reaches_email(self, monkeypatch):
+        """邮件渠道同样带失败步骤明细（同一份 markdown 渲染）"""
+        monkeypatch.setattr(smtplib, "SMTP_SSL", _FakeSMTP)
+        _FakeSMTP.instances.clear()
+        env = _env(notify_config={"email": EMAIL_CFG})
+        rec = _plan_record(95, case_id=2, status="failed", steps=[
+            self._member_step("费用清空", response_body={"error": "存在锁定的费用，暂不支持删除"}),
+        ])
+        db = _PlanDb([rec], plan=self._plan(name="邮件明细"), env_by_id={1: env})
+        send_plan_notify(db, 5, [95])
+        body = _mime_body(_FakeSMTP.instances[0].sent[0][2])
+        assert "「费用清空」" in body and "存在锁定的费用" in body
