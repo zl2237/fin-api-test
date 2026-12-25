@@ -176,7 +176,13 @@
                       @change="(v: any) => onCrossEnvChange(row, v || null)"
                       @clear="() => onCrossEnvChange(row, null)"
                     >
-                      <el-option v-for="e in store.environments" :key="e.id" :label="e.name" :value="e.id" />
+                      <!-- 选项与选中回显都带环境色点：测试/预发/生产一眼可辨（与执行记录同源） -->
+                      <el-option v-for="e in store.environments" :key="e.id" :label="e.name" :value="e.id">
+                        <EnvBadge :name="e.name" :id="e.id" />
+                      </el-option>
+                      <template #label="{ label, value }">
+                        <EnvBadge :name="label" :id="value" />
+                      </template>
                     </el-select>
                   </el-tooltip>
                   <el-tag
@@ -195,7 +201,13 @@
                   class="env-bind-select"
                   @change="(v: number) => onEnvChange(row, v)"
                 >
-                  <el-option v-for="e in store.environments" :key="e.id" :label="e.name" :value="e.id" />
+                  <!-- 选项与选中回显都带环境色点：测试/预发/生产一眼可辨（与执行记录同源） -->
+                  <el-option v-for="e in store.environments" :key="e.id" :label="e.name" :value="e.id">
+                    <EnvBadge :name="e.name" :id="e.id" />
+                  </el-option>
+                  <template #label="{ label, value }">
+                    <EnvBadge :name="label" :id="value" />
+                  </template>
                 </el-select>
               </template>
             </el-table-column>
@@ -343,7 +355,13 @@
                       @change="(v: any) => onCrossEnvChange(row, v || null)"
                       @clear="() => onCrossEnvChange(row, null)"
                     >
-                      <el-option v-for="e in store.environments" :key="e.id" :label="e.name" :value="e.id" />
+                      <!-- 选项与选中回显都带环境色点：测试/预发/生产一眼可辨（与执行记录同源） -->
+                      <el-option v-for="e in store.environments" :key="e.id" :label="e.name" :value="e.id">
+                        <EnvBadge :name="e.name" :id="e.id" />
+                      </el-option>
+                      <template #label="{ label, value }">
+                        <EnvBadge :name="label" :id="value" />
+                      </template>
                     </el-select>
                   </el-tooltip>
                   <el-tag
@@ -362,7 +380,13 @@
                   class="env-bind-select"
                   @change="(v: number) => onEnvChange(row, v)"
                 >
-                  <el-option v-for="e in store.environments" :key="e.id" :label="e.name" :value="e.id" />
+                  <!-- 选项与选中回显都带环境色点：测试/预发/生产一眼可辨（与执行记录同源） -->
+                  <el-option v-for="e in store.environments" :key="e.id" :label="e.name" :value="e.id">
+                    <EnvBadge :name="e.name" :id="e.id" />
+                  </el-option>
+                  <template #label="{ label, value }">
+                    <EnvBadge :name="label" :id="value" />
+                  </template>
                 </el-select>
               </template>
             </el-table-column>
@@ -605,6 +629,7 @@ import { debounce } from '@/utils/ui'
 import { useClientSort } from '@/composables/useClientSort'
 import { useLoadErrors } from '@/composables/useLoadErrors'
 import EllipsisTip from '@/components/EllipsisTip.vue'
+import EnvBadge from '@/components/EnvBadge.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const favicon = useFaviconStatus()

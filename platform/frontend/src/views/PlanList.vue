@@ -72,9 +72,10 @@
               placement="top"
               popper-class="app-tip"
             >
-              <el-tag v-for="name in row.env_names" :key="name" size="small" effect="plain" class="env-tag">
-                {{ name }}
-              </el-tag>
+              <!-- 色点徽标与执行记录同源：测试/预发/生产一眼可辨，不再是无差别 tag -->
+              <span class="env-badges">
+                <EnvBadge v-for="name in row.env_names" :key="name" :name="name" />
+              </span>
             </el-tooltip>
             <span v-else class="no-schedule">—</span>
           </template>
@@ -143,14 +144,17 @@
           </template>
         </el-table-column>
       </el-table>
-      <!-- 客户端分页（方案列表量级小，筛选后本地切页） -->
-      <div v-if="filtered.length > pageSize" class="pager">
+      <!-- 客户端分页（方案列表量级小，筛选后本地切页）：组件形态与用例/接口列表统一 -->
+      <div v-if="filtered.length" class="pagination-wrap">
         <el-pagination
           v-model:current-page="page"
-          :total="filtered.length"
-          :page-size="pageSize"
-          layout="prev, pager, next"
+          v-model:page-size="pageSize"
+          small
           background
+          :total="filtered.length"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="page = 1"
         />
       </div>
     </el-card>
@@ -196,6 +200,7 @@ import { storeToRefs } from 'pinia'
 import { formatTime, formatRelativeTime } from '@/utils/format'
 import { useExecutionRunner } from '@/composables/useExecutionRunner'
 import EmptyState from '@/components/EmptyState.vue'
+import EnvBadge from '@/components/EnvBadge.vue'
 
 const router = useRouter()
 const store = useAppStore()
@@ -209,7 +214,7 @@ const filterProjectId = ref<number | null>(currentProjectId.value)
 const filterKeyword = ref('')
 const filterEnv = ref<string | null>(null)
 const page = ref(1)
-const pageSize = 10
+const pageSize = ref(10)
 
 // 名称/描述关键字 + 环境（成员用例绑定环境聚合）客户端过滤；项目筛选走服务端
 const filtered = computed(() => {
@@ -220,7 +225,7 @@ const filtered = computed(() => {
     return true
   })
 })
-const paged = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const paged = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 const envOptions = computed(() =>
   [...new Set(list.value.flatMap((row) => row.env_names || []))])
 
@@ -421,13 +426,17 @@ watch(currentProjectId, (newId) => {
   font-variant-numeric: tabular-nums;
   color: var(--app-text-muted);
 }
-.env-tag {
-  margin-right: 4px;
+/* 多个环境徽标并排（色点 + 名称，与执行记录同款） */
+.env-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
 }
-.pager {
+/* 分页条：与用例/接口列表统一（右对齐，带 total 与每页条数） */
+.pagination-wrap {
   display: flex;
   justify-content: flex-end;
-  margin-top: 10px;
+  margin-top: 12px;
 }
 .no-schedule {
   font-size: var(--fs-sm);
