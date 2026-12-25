@@ -3,6 +3,10 @@
 
 历史行为是静默 None（SQL 写错也无从排查），改为错误可见 + DagExecutor 判节点失败。
 """
+import json
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+
 from app.engine.extractor import Extractor, is_extract_error
 from app.engine.variables import VariableRegistry
 
@@ -133,3 +137,48 @@ class TestDbAllColumn:
         ex = Extractor(db_client=_DbLazyStub(9, []), retry=2, interval=0.01)
         out = ex.extract({}, self._rule(), reg, "n1")
         assert is_extract_error(out["v1"]) and "查询无结果（含重查 2 次）" in out["v1"]["__error__"]
+
+
+class TestDbValuesJsonSafe:
+    """db 提取结果必须 JSON 可序列化：pymysql 把 DECIMAL/DATETIME/DATE/TIME/BLOB
+    还原成 Python 对象，原样进 extracted_vars 会在步骤记录落库时炸
+    （实测：unit_price 是 DECIMAL → Object of type Decimal is not JSON serializable）。"""
+
+    ROWS = [{"unit_price": Decimal("88.00"), "created": datetime(2026, 12, 25, 9, 0, 0),
+             "day": date(2026, 12, 25), "elapsed": timedelta(seconds=90), "blob": b"ab"},
+            {"unit_price": Decimal("66.50"), "created": datetime(2026, 12, 25, 9, 1, 0),
+             "day": date(2026, 12, 25), "elapsed": timedelta(seconds=30), "blob": None}]
+
+    def test_all_column_decimal_becomes_number(self):
+        reg = VariableRegistry()
+        ex = Extractor(db_client=_DbStub(rows=self.ROWS))
+        rule = {"name": "v1", "source": "db", "sql": "SELECT unit_price FROM t",
+                "field": "unit_price", "all": True}
+        out = ex.extract({}, [rule], reg, "n1")
+        assert out["v1"] == [88, 66.5]
+        json.dumps(out["v1"])  # 不抛 TypeError
+
+    def test_single_value_decimal_becomes_number(self):
+        reg = VariableRegistry()
+        ex = Extractor(db_client=_DbStub(rows=[{"unit_price": Decimal("88.00")}]))
+        rule = {"name": "v1", "source": "db", "sql": "SELECT unit_price FROM t", "field": "unit_price"}
+        out = ex.extract({}, [rule], reg, "n1")
+        assert out["v1"] == 88 and json.dumps(out["v1"]) == "88"
+
+    def test_datetime_date_time_become_iso_and_blob_decoded(self):
+        reg = VariableRegistry()
+        ex = Extractor(db_client=_DbStub(rows=self.ROWS))
+        for field, expect in (("created", "2026-12-25T09:00:00"), ("day", "2026-12-25"),
+                              ("elapsed", "00:01:30"), ("blob", "ab")):
+            rule = {"name": "v1", "source": "db", "sql": "SELECT 1", "field": field, "all": True}
+            out = ex.extract({}, [rule], reg, "n1")
+            assert out["v1"][0] == expect, field
+            json.dumps(out)  # 整包可序列化
+
+    def test_none_and_plain_values_untouched(self):
+        reg = VariableRegistry()
+        rows = [{"specs": None, "num": 1, "name": "x"}]
+        ex = Extractor(db_client=_DbStub(rows=rows))
+        rule = {"name": "v1", "source": "db", "sql": "SELECT specs FROM t", "field": "specs", "all": True}
+        out = ex.extract({}, [rule], reg, "n1")
+        assert out["v1"] == [None]

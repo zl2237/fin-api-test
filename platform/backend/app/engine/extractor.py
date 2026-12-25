@@ -33,6 +33,8 @@ db 提取整列（all=true，2026-12-21）：{"name": "fee_ids", "source": "db",
 同一查询的 id 列与 symbol 列各提取一条、排序一致即按下标一一对应。
 """
 from typing import Any
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 
 from jsonpath_ng import parse
 
@@ -46,6 +48,29 @@ EXTRACT_MISS_KEY = "__miss__"
 
 def _err(reason: str) -> dict[str, Any]:
     return {EXTRACT_ERROR_KEY: reason}
+
+
+def _db_value(v: Any) -> Any:
+    """DB 驱动还原的 Python 对象 → JSON 可序列化值。
+
+    extracted_vars 与步骤记录落库都是 JSON：pymysql 会把 DECIMAL/DATETIME/DATE/TIME/BLOB
+    还原成 Decimal/datetime/date/timedelta/bytes，原样塞进提取结果会在落库时
+    「Object of type Decimal is not JSON serializable」（2026-12-25 费用更新实测踩中）。
+    """
+    if v is None or isinstance(v, (str, int, float, bool)):
+        return v
+    if isinstance(v, Decimal):
+        return int(v) if v == v.to_integral_value() else float(v)
+    if isinstance(v, (datetime, date, time)):
+        return v.isoformat()
+    if isinstance(v, timedelta):
+        total = int(round(v.total_seconds()))
+        h, rem = divmod(abs(total), 3600)
+        m, s = divmod(rem, 60)
+        return f"{'-' if total < 0 else ''}{h:02d}:{m:02d}:{s:02d}"
+    if isinstance(v, (bytes, bytearray)):
+        return v.decode("utf-8", errors="replace")
+    return v
 
 
 def is_extract_error(v: Any) -> bool:
@@ -192,18 +217,18 @@ class Extractor:
             if field not in first:
                 cols = ", ".join(list(first)[:8])
                 return _err(f"结果列无 {field}（可用列：{cols}）")
-            return [r.get(field) for r in rows]
+            return [_db_value(r.get(field)) for r in rows]
         first = rows[0]
         if isinstance(first, dict):
             if field:
                 if field not in first:
                     cols = ", ".join(list(first)[:8])
                     return _err(f"结果列无 {field}（可用列：{cols}）")
-                val = first[field]
+                val = _db_value(first[field])
             else:
-                val = next(iter(first.values())) if first else None
+                val = _db_value(next(iter(first.values()))) if first else None
         else:
-            val = first
+            val = _db_value(first)
         if val is None:
             return _err("结果值为 NULL")
         return val
