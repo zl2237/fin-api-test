@@ -378,6 +378,10 @@ def _read_sheets(content: bytes) -> dict[str, dict]:
                                      "（请用平台导出的文件填写）")
                 if not cur.get("sets"):
                     raise ValueError(f"sheet「{ws.title}」明细区「{cur['root']}」缺少 #套 行")
+                # 末尾连续的整行空行是手误拖出来的，不算费用条目（2866 事故）；
+                # 中部的整行空行是刻意构造（条目仍在、条数不缩，执行期由 func 键补值），保留
+                while cur["rows"] and all(v is None for v in cur["rows"][-1]):
+                    cur["rows"].pop()
                 cur["sets"] = _detail_set_row(tuple(cur["sets"]), ws.title)
                 details.append(cur)
                 cur = None

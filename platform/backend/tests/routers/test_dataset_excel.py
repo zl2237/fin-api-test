@@ -376,6 +376,57 @@ class TestDetailSheet:
         assert [second[f"put_amount.standard_list.{i}.cost_id"]["value"] for i in range(1)] == ["仓储费"]
         assert "put_amount.standard_list.1.cost_id" not in second  # 套2 只有一条
 
+    def test_parse_trims_trailing_blank_rows_not_interior_ones(self, app_client, world, tester):
+        """末尾整行空行是手误，裁掉不算费用条目；中部整行空行是刻意构造，保留（2866 回归）"""
+        from app.services import dataset_excel as de
+        excel = _build_excel({"创建订单": [
+            ("明细:put_amount.standard_list",),
+            ("#套", "值", "值", "值"),
+            ("#字段", "cost_id", "unit_price", "rowIndex"),
+            ("", "报关费", 10, 0),
+            ("", None, None, None),   # 中部整行空：条目仍在，条数不缩
+            ("", "仓储费", 5, 1),
+            ("", None, None, None),   # 末尾整行空：手误，裁掉
+        ]})
+
+        sheets = de._read_sheets(excel)
+
+        detail = sheets["创建订单"]["details"][0]
+        assert len(detail["rows"]) == 3  # 中部空行保留，末尾空行已裁
+        assert detail["rows"][0] == ("报关费", 10, 0)
+        assert detail["rows"][1] == (None, None, None)
+        assert detail["rows"][2] == ("仓储费", 5, 1)
+
+    def test_merge_drops_trailing_blank_fee_entries(self, app_client, world, tester):
+        """合并产物不带末尾空行费用元素：容器重建只按 Excel 实际数据行展开（2866 回归）。
+
+        空元素进容器后，执行期被系统键/通道参数补成缺字段的费用行，被测系统 403 拒收"""
+        from app.services import dataset_excel as de
+        base = {"nodes": {"n1": {"params": {"body": {
+            "put_amount.standard_list": {"source": "constant", "value": [
+                {"cost_id": "报关费", "unit_price": 10, "rowIndex": 0},
+                {"cost_id": "仓储费", "unit_price": 5, "rowIndex": 1},
+            ]},
+            "put_amount.standard_list.0.cost_id": {"source": "translate", "value": "报关费", "map": _COST_MAP},
+            "put_amount.standard_list.0.unit_price": {"source": "constant", "value": 10},
+            "put_amount.standard_list.0.rowIndex": {"source": "constant", "value": 0},
+        }}}}}
+        excel = _build_excel({"创建订单": [
+            ("明细:put_amount.standard_list",),
+            ("#套", "值", "值", "值"),
+            ("#字段", "cost_id", "unit_price", "rowIndex"),
+            ("", "报关费", 10, 0),
+            ("", None, None, None),   # 末尾整行空
+        ]})
+        sheets = de._read_sheets(excel)
+        sets = de._sets_from_sheets(sheets, {"创建订单": "n1"})
+
+        merged = de._merge_set(base, sets[0], {}, "第1套", {})
+
+        body = merged["nodes"]["n1"]["params"]["body"]
+        bare = body["put_amount.standard_list"]["value"]
+        assert len(bare) == 1 and bare[0] == {"cost_id": "报关费", "unit_price": 10, "rowIndex": 0}
+
     def test_import_detail_blank_cell_does_not_inherit_base(self, app_client, world, tester):
         """明细行留空的单元格 = 该条目没有这个字段：不从底版同下标继承，也不进请求体。
 
