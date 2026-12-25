@@ -151,6 +151,26 @@ class TestListPlans:
         assert response.status_code == 200
         assert response.json() == []
 
+    def test_env_names_aggregate_member_case_environments(self, app_client):
+        """列表聚合 env_names：成员用例绑定环境的去重名称（环境跟用例走，方案本身不存环境）"""
+        with app_client.factory() as db:
+            project, env1 = _project_with_env(db, "订单系统")
+            env2 = models.Environment(project_id=project.id, name="库存系统", base_url="http://sut2")
+            db.add(env2)
+            db.flush()
+            c1 = _case(db, env1, "用例-订单")
+            c2 = _case(db, env2, "用例-库存")
+            c3 = _case(db, env1, "用例-未绑环境", bind_env=False)
+            _plan(db, "跨环境方案", items=[(c1, None, 1), (c2, None, 1), (c3, None, 1)])
+            _plan(db, "无成员方案")
+            db.commit()
+
+        rows = app_client.client.get(PLANS).json()
+        by_name = {r["name"]: r for r in rows}
+
+        assert by_name["跨环境方案"]["env_names"] == ["test", "库存系统"]  # 去重；未绑环境不贡献
+        assert by_name["无成员方案"]["env_names"] == []
+
     def test_newest_first_with_member_count_and_creator_name(self, app_client, seeded):
         client = app_client.client
         first = _create_plan(client, "夜间回归")

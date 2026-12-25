@@ -1306,7 +1306,8 @@ export interface paths {
         };
         /**
          * List All
-         * @description 方案列表（新→旧）：item_count 数据库端聚合，next_run_at 由调度器回写
+         * @description 方案列表（新→旧）：item_count 数据库端聚合，next_run_at 由调度器回写；
+         *     env_names = 成员用例绑定环境的去重名称（环境跟用例走，方案本身不存环境）
          */
         get: operations["list_all_api_plans_get"];
         put?: never;
@@ -3701,6 +3702,11 @@ export interface components {
              * @default 0
              */
             item_count: number;
+            /**
+             * Env Names
+             * @default []
+             */
+            env_names: string[];
             /** Created At */
             created_at?: string | null;
             /** Updated At */
@@ -3750,6 +3756,11 @@ export interface components {
              * @default 0
              */
             item_count: number;
+            /**
+             * Env Names
+             * @default []
+             */
+            env_names: string[];
             /** Created At */
             created_at?: string | null;
             /** Updated At */

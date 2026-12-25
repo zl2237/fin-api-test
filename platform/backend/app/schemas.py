@@ -1460,6 +1460,7 @@ class ExecutionPlanOut(ORMBase):
     last_run_at: datetime | None = None
     next_run_at: datetime | None = None
     item_count: int = 0  # 列表聚合填充
+    env_names: list[str] = []  # 成员用例绑定环境的去重名称（列表聚合填充）
     created_at: datetime | None = None
     updated_at: datetime | None = None
     created_by: int | None = None

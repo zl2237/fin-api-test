@@ -684,6 +684,7 @@ export interface ExecutionPlan {
   schedule_enabled: boolean
   last_run_at?: string | null; next_run_at?: string | null
   item_count?: number             // 列表聚合
+  env_names?: string[]            // 成员用例绑定环境的去重名称（列表聚合）
   created_at?: string | null; updated_at?: string | null
   created_by?: number | null; created_by_name?: string | null
   updated_by?: number | null; updated_by_name?: string | null

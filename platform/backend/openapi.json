@@ -6099,7 +6099,7 @@
           "执行方案"
         ],
         "summary": "List All",
-        "description": "方案列表（新→旧）：item_count 数据库端聚合，next_run_at 由调度器回写",
+        "description": "方案列表（新→旧）：item_count 数据库端聚合，next_run_at 由调度器回写；\nenv_names = 成员用例绑定环境的去重名称（环境跟用例走，方案本身不存环境）",
         "operationId": "list_all_api_plans_get",
         "security": [
           {
@@ -13638,6 +13638,14 @@
             "title": "Item Count",
             "default": 0
           },
+          "env_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Env Names",
+            "default": []
+          },
           "created_at": {
             "anyOf": [
               {
@@ -13830,6 +13838,14 @@
             "type": "integer",
             "title": "Item Count",
             "default": 0
+          },
+          "env_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Env Names",
+            "default": []
           },
           "created_at": {
             "anyOf": [

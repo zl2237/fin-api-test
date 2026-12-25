@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from .. import crud, models, schemas
 from ..auth import get_current_user
-from ..crud.plans import get_plan, list_plans
+from ..crud.plans import attach_env_names, get_plan, list_plans
 from ..database import get_db
 from ..core.settings import settings
 from ..services import plan_executor
@@ -71,10 +71,12 @@ def _fill_detail(db: Session, obj: models.ExecutionPlan) -> schemas.ExecutionPla
 @router.get("", response_model=list[schemas.ExecutionPlanOut])
 def list_all(project_id: int | None = None, db: Session = Depends(get_db),
              user: models.User = Depends(get_current_user)):
-    """方案列表（新→旧）：item_count 数据库端聚合，next_run_at 由调度器回写"""
+    """方案列表（新→旧）：item_count 数据库端聚合，next_run_at 由调度器回写；
+    env_names = 成员用例绑定环境的去重名称（环境跟用例走，方案本身不存环境）"""
     objs = list_plans(db, project_id)
     for o in objs:
         crud.fill_audit_names(db, o)
+    attach_env_names(db, objs)
     return objs
 
 
