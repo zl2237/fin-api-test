@@ -8,7 +8,7 @@
 pytest==9.2.0
 pytest-cov==7.1.0
 mypy==2.4.1
-ruff==0.17.6
+ruff==0.17.8
 # starlette 1.10 起 TestClient 依赖 httpx2：路由层测试（tests/routers/）要用
 httpx2==2.18.1
 # 本地提交前检查（.pre-commit-config.yaml）；CI 不需要
